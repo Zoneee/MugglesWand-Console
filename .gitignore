@@ -1,0 +1,41 @@
+# Local Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+build/
+dist/
+
+# Device configuration and developer-local material
+.env
+.env.*
+*.local.json
+private-assets/
+local-config/
+last-wand.json
+pending-ota.json
+pov-library*.json
+effect-presets.json
+wand-assets.json
+*.log
+logs/
+*.pem
+*.key
+
+# Recordings, training and firmware builds
+my-gesture-data/
+.gesture-trainer/
+*.csv
+*.tflite
+*.keras
+*.h5
+*.np[yz]
+training-result.json
+firmware.json
+*.bin
+*.elf
+.pio/

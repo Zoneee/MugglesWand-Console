@@ -1,0 +1,48 @@
+from __future__ import annotations
+import json
+from pathlib import Path
+import shutil
+import sys
+import unittest
+
+TOOL=Path(__file__).resolve().parents[1]
+if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
+import test_model_package as fixtures
+from test_training_recipe_v3 import personal
+from workflow import atomic_json,current_model_v3,diagnostic_model
+
+
+class WorkflowV3Tests(unittest.TestCase):
+    def setUp(self):
+        fixture = fixtures.PackageTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.data, self.run = fixture.data, fixture.run
+        self.selected=self.data/'.gesture-trainer/runs/20260101-fixture'
+        shutil.copytree(self.run,self.selected)
+        self.result=self.selected/'training-result.json'
+        self.state=self.data/'.gesture-trainer/state.json'
+        atomic_json(self.state,{'status':'complete','result':str(self.result.relative_to(self.data))})
+
+    def test_valid_package_is_independent_of_current_dataset(self):
+        path,_=current_model_v3(self.data)
+        self.assertEqual(path,self.result)
+        personal(self.data)
+        path,_=current_model_v3(self.data)
+        self.assertIsNone(path)
+        historical,reason=diagnostic_model(self.data)
+        self.assertEqual(historical,self.result)
+        self.assertIn('诊断',reason)
+
+    def test_failed_training_blocks_upload_but_keeps_diagnostic_package(self):
+        atomic_json(self.state,{'status':'failed','result':'.gesture-trainer/runs/missing/training-result.json'})
+        self.assertIsNone(current_model_v3(self.data)[0])
+        result,reason=diagnostic_model(self.data)
+        self.assertEqual(result,self.result)
+        self.assertIn('历史模型',reason)
+
+    def test_runtime_duration_alone_does_not_invalidate_numeric_model(self):
+        self.assertEqual(current_model_v3(self.data,max_seconds=4)[0],self.result)
+
+
+if __name__=='__main__':unittest.main()
