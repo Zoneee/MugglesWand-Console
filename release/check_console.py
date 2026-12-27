@@ -31,7 +31,8 @@ def main():
     print("Console-only test run. Tests requiring the companion firmware or training checkout:", flush=True)
     for name in sorted(missing):
         print(f"  {name}", flush=True)
-    print("The Windows ZIP job separately requires the public companion inputs and exercises real training and compilation.", flush=True)
+    print("The Windows ZIP smoke separately opens the Console, trains on CPU and tests the model protocol on loopback.",
+          flush=True)
 
     suite = unittest.TestSuite()
     for path in sorted(directory.glob("test_*.py")):

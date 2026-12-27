@@ -77,4 +77,10 @@ Windows 日志验证了 GCC 8.4.0 的 `esp-2021r2-patch5` 工具链。Espressif 
 
 同一次 CI 在 runner 重取了 Community CRT 组件，五个文件与正式渠道 runner REDIST 原件逐个哈希一致。runner 临时整包实测 1,106,700,139 字节。223 条出站规则生效后，解压出的 Console 成功开窗，TensorFlow CPU 验证从包内加载了 CRT。整包冒烟曾在光绘元数据读取时提前引入 Pillow 并停止。已将 Pillow 导入移至需要渲染的代码，并使用无 Pillow 的 Python 实测从候选清单生成光绘编译目录。同一整包冒烟仍需在 Windows CI 复跑。 [整包演练日志](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665037)
 
-正式候选仍需要上游合入的兼容固件提交、最终工具链和对应源码清单、发行者确认 Community 条款及对外分发安排，以及完成依赖许可材料收录。演练中发现 Keras 3.16.0 的 wheel 缺少打包器可识别的许可文件，已核对该版本公开标签中的 Apache 许可证来源，正式包须纳入对应文本并复核其他轮包的声明。整包冒烟的通过也不能替代干净 Windows 和真机 OTA 闭环验收。 [Keras 3.16.0 对应许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE)
+## 拆分后的软件发布验收
+
+正式 Windows 程序包只包含 Console 与离线训练运行依赖。基础固件及其工具链由固件项目管理。程序 ZIP 发布仍需发行者确认 Community 条款及对外分发安排，并收录随包依赖的许可材料。演练中发现 Keras 3.16.0 的 wheel 缺少打包器可识别的许可文件，已核对该版本公开标签中的 Apache 许可证来源，正式包须纳入对应文本并复核其他轮包的声明。 [Keras 3.16.0 对应许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE)
+
+Linux 和 Windows 单测通过后，发布任务校验同一正式 ZIP 的开窗、断网 CPU 训练和模型协议回环回执。回执必须与实际 ZIP 的 SHA-256、打包指纹和 Console 提交一致。
+
+[软件验收记录](windows-acceptance.json) 记录两个公开候选的主机联调。真实 Console 客户端对固件的 HTTP、模型存储和启动推理代码完成六组测试、55 次回环请求，覆盖写入待激活、重启回读、丢响应、重试和拒绝。主机适配层用回环 HTTP、文件模拟闪存和进程重启提供运行环境。验收记录的 `host_integration.firmware_commit` 是实测提交，顶层 `firmware_commit` 是正式固件锁，目前为空。上游合入实测提交后可固定该 SHA；如上游采用不同 SHA，须用新提交复测并更新联调证据。打包源码变化后也须刷新联调证据。真机 OTA、离线识别和掉电恢复标为未验证。 [配套固件草稿](https://github.com/zou-shui/MugglesWand-src/pull/2)

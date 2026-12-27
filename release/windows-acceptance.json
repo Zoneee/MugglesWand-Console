@@ -1,0 +1,19 @@
+{
+  "scope": "software",
+  "physical_hardware": "unverified",
+  "firmware_commit": null,
+  "host_integration": {
+    "console_commit": "78f2ea005931c3da0083631ed0553e41d2e1d3f2",
+    "console_source_sha256": "649f30d81bd5f6ccce3651021396a74b06d56d663a34484753ecc57618135dbe",
+    "firmware_commit": "f644da2d6745e05948f8814e01a621e8c565c392",
+    "model_install_sha256": "4c92a76cd07365a58946658b2836a4991f4efb84182920791e1f5d34ead16995",
+    "scenarios": {
+      "normal": "passed",
+      "lost_after_write": "passed",
+      "lost_reboot_reply": "passed",
+      "resume_pending": "passed",
+      "conflict": "passed",
+      "rejections": "passed"
+    }
+  }
+}

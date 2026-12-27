@@ -64,10 +64,44 @@ class ReleaseGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rehearsal ZIP cannot be published"):
                 release.validated_candidate(self.folder, commit)
 
-    def test_missing_physical_acceptance_and_direct_push_block_publication(self):
-        with patch.object(release, "RELEASE", self.folder):
-            with self.assertRaisesRegex(ValueError, "real-wand"):
-                release.verify_acceptance("a" * 64, "b" * 40)
+    def test_software_acceptance_requires_current_sources_and_official_firmware(self):
+        record = self.folder / "windows-acceptance.json"
+        firmware = "a" * 40
+        source = "b" * 64
+        host = {"console_commit": "c" * 40, "console_source_sha256": source,
+                "firmware_commit": firmware, "model_install_sha256": "d" * 64,
+                "scenarios": dict.fromkeys(release.HOST_SCENARIOS, "passed")}
+        evidence = {"scope": "software", "physical_hardware": "unverified",
+                    "firmware_commit": firmware, "host_integration": host}
+        on_main = {"status": "ahead", "merge_base_commit": {"sha": firmware}}
+        with (patch.object(release, "RELEASE", self.folder),
+              patch.object(release, "console_source_fingerprint", return_value=source),
+              patch.object(release, "gh", return_value=json.dumps(on_main)) as gh):
+            with self.assertRaisesRegex(ValueError, "Missing companion firmware host integration"):
+                release.verify_acceptance()
+            build.write(record, dict(evidence, firmware_commit=None))
+            with self.assertRaisesRegex(ValueError, "Missing official merged"):
+                release.verify_acceptance()
+            build.write(record, dict(evidence, firmware_commit="f" * 40))
+            with self.assertRaisesRegex(ValueError, "did not test the locked"):
+                release.verify_acceptance()
+            for invalid in (
+                dict(evidence, physical_hardware="passed"),
+                dict(evidence, host_integration=dict(host, console_source_sha256="0" * 64)),
+                dict(evidence, host_integration=dict(host, scenarios=dict(host["scenarios"], conflict="failed"))),
+            ):
+                build.write(record, invalid)
+                with self.assertRaisesRegex(ValueError, "Host integration evidence is incomplete"):
+                    release.verify_acceptance()
+            gh.assert_not_called()
+            build.write(record, evidence)
+            release.verify_acceptance()
+            gh.assert_called_once_with("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main")
+            gh.return_value = json.dumps({"status": "behind", "merge_base_commit": {"sha": "0" * 40}})
+            with self.assertRaisesRegex(ValueError, "official firmware main branch"):
+                release.verify_acceptance()
+
+    def test_direct_push_blocks_publication(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="push"), patch.object(release, "gh") as gh:
             with self.assertRaisesRegex(ValueError, "requires a merged pull request"):
                 release.publish("Zoneee/MugglesWand-Console", "a" * 40, self.folder, 0, "b" * 64)

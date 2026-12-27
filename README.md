@@ -309,5 +309,6 @@ python3 -m unittest discover -s 3.Software/4.GestureTrainer/tests -v
 
 - `release/build_windows.py` 制作程序 ZIP，`release/windows-inputs.json` 记录默认资源、嵌入式 Python 和获准使用的 x64 Visual C++ 文件。基础固件、固件源码、编译器、SDK 与 PlatformIO 由各自的固件交付流程管理。
 - PR 测试从 Windows runner 的临时内部程序 ZIP 验证中文和空格路径下的开窗、CPU 合成样本训练及模型安装 v1 回环模拟。受测程序的出站规则只保留回环可达。测试附件在 runner 暂存。 [Windows 构建与许可取证](release/windows-dependencies.md)
-- 正式发布需要通过程序 ZIP 的输入与实测校验，验收记录要对应该 ZIP 的 SHA-256、上游已合入的基础固件提交和独立 `.bin` 的 SHA-256。先在干净 Windows 切断互联网、保留魔杖局域网，实测本地固件 OTA、采集训练、模型上传和激活摘要回读。关闭软件并断开电脑、重启魔杖，再用未参与训练的动作验证杖上反馈。测试模拟覆盖协议与异常分支，真实设备闭环单独核验。
+- 正式发布要求 Linux 与 Windows 测试通过，以及正式 ZIP 在隔离的 Windows 解包环境下完成开窗、阻断互联网的 CPU 训练和模型协议回环。发布门禁校验测试回执中的 Console 提交、包指纹和 ZIP SHA-256。
+- [软件验收记录](release/windows-acceptance.json) 固定 Console 源码和配套固件的主机联调证据，正式固件锁要求使用同一个受测且已合入上游 `main` 的提交。实机 OTA、离线手势识别和掉电恢复标为未验证。独立基础固件 `.bin` 由固件提供方管理。
 - 发布 job 只接受合并到 `main` 的提交与通过所有门禁的正式 ZIP。每个正式附件必须小于 2 GiB。

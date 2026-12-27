@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import subprocess
 from zipfile import ZipFile
 
-from build_windows import (ARCHIVE, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, git, is_digest,
-                           package_fingerprint, read, sha, validate_package_members)
+from build_windows import (ARCHIVE, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, ROOT, git, is_digest,
+                           package_fingerprint, read, sha, source_paths, validate_package_members)
+
+HOST_SCENARIOS = ("normal", "lost_after_write", "lost_reboot_reply",
+                  "resume_pending", "conflict", "rejections")
 
 
 def validated_candidate(folder, commit):
@@ -41,29 +45,38 @@ def validated_candidate(folder, commit):
             or provenance.get("layout") != PACKAGE_LAYOUT
             or "firmware" in provenance or "platformio" in provenance):
         raise ValueError("ZIP provenance differs from the Windows receipt or source checkout")
-    return zip_path, size, digest, fingerprint
+    return zip_path, size, digest
 
 
-def verify_acceptance(fingerprint, zip_sha256):
+def console_source_fingerprint():
+    paths = [path.relative_to(ROOT).as_posix() for path in source_paths()]
+    return sha256(git("ls-tree", "-r", "HEAD", "--", *paths).encode("utf-8")).hexdigest()
+
+
+def verify_acceptance():
     path = RELEASE / "windows-acceptance.json"
     if not path.is_file():
-        raise ValueError("Missing clean Windows and real-wand release acceptance record")
+        raise ValueError("Missing companion firmware host integration record")
     evidence = read(path)
-    steps = ("clean_windows", "internet_disconnected_lan_available", "capture_and_cpu_training",
-             "separate_base_firmware_ota_and_identity_readback", "model_install_v1_and_active_digest_readback",
-             "console_closed_pc_disconnected_wand_rebooted", "unseen_gestures_with_wand_feedback")
-    if (evidence.get("package_fingerprint") != fingerprint
-            or evidence.get("tested_zip_sha256") != zip_sha256
-            or not is_digest(evidence.get("firmware_commit"), 40)
-            or not is_digest(evidence.get("standalone_firmware_sha256"))
-            or not all(evidence.get(key) is True for key in steps)
-            or not all(isinstance(evidence.get(key), str) and evidence[key].strip()
-                       for key in ("accepted_by", "accepted_at", "evidence"))):
-        raise ValueError("Clean Windows or real-wand acceptance is incomplete or for different build inputs")
-    firmware = evidence["firmware_commit"]
+    host = evidence.get("host_integration", {})
+    scenarios = host.get("scenarios", {})
+    if (evidence.get("scope") != "software"
+            or evidence.get("physical_hardware") != "unverified"
+            or not is_digest(host.get("console_commit"), 40)
+            or host.get("console_source_sha256") != console_source_fingerprint()
+            or not is_digest(host.get("firmware_commit"), 40)
+            or not is_digest(host.get("model_install_sha256"))
+            or not all(scenarios.get(name) == "passed" for name in HOST_SCENARIOS)):
+        raise ValueError("Host integration evidence is incomplete or for different Console sources")
+    firmware = evidence.get("firmware_commit")
+    if not is_digest(firmware, 40):
+        raise ValueError("Missing official merged companion firmware commit")
+    if firmware != host["firmware_commit"]:
+        raise ValueError("Host integration did not test the locked companion firmware commit")
     comparison = json.loads(gh("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main"))
     if comparison.get("status") not in ("identical", "ahead") or comparison.get("merge_base_commit", {}).get("sha") != firmware:
-        raise ValueError("Accepted base firmware commit is not on the official firmware main branch")
+        raise ValueError("Locked companion firmware commit is not on the official firmware main branch")
+    print(f"Host integration verified for companion firmware {firmware}; physical hardware unverified.")
 
 
 def gh(*args):
@@ -119,7 +132,10 @@ def publish(repo, commit, zip_path, size, digest):
     if release is None:
         gh("release", "create", tag, "-R", repo, "--draft", "--target", commit,
            "--title", f"MugglesWand Console Windows ({commit[:12]})",
-           "--notes", f"Windows x64 offline Console build for commit {commit}.\n\nSHA-256: `{digest}`")
+           "--notes", f"Windows x64 offline Console build for commit {commit}.\n\nSHA-256: `{digest}`"
+           "\n\nSoftware validation covers Linux and Windows tests, isolated ZIP launch and offline CPU "
+           "training, model protocol loopback, and companion firmware host integration. "
+           "Physical hardware is unverified, including OTA, offline gesture recognition, and power loss.")
         release = release_record(repo, tag)
     if release is None or release["tag_name"] != tag or release["target_commitish"] != commit:
         raise ValueError("Could not verify the exact draft release")
@@ -145,8 +161,8 @@ if __name__ == "__main__":
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     try:
-        zip_path, size, digest, fingerprint = validated_candidate(args.candidate, args.commit)
-        verify_acceptance(fingerprint, digest)
+        zip_path, size, digest = validated_candidate(args.candidate, args.commit)
+        verify_acceptance()
         if args.publish:
             publish(os.environ["GITHUB_REPOSITORY"], args.commit, zip_path, size, digest)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:

@@ -109,7 +109,8 @@ jobs:
         with:
           name: offline-windows-${{ env.CANDIDATE_SHA }}
           path: candidate
-      - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
+      - name: Verify the tested ZIP and companion firmware software evidence
+        run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
 

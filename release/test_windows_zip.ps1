@@ -42,7 +42,7 @@ try {
     }
     Write-Host "outbound_block_rules=$($Rules.Count); training_scope=Internet; other_executables=Any; isolated_windows_zip=$Bundle"
     # Isolate the application data and PATH. Run executables directly from the ZIP extraction.
-    # No real device is used here. Human acceptance preserves the device LAN.
+    # A loopback peer exercises the model protocol in the isolated ZIP smoke.
     $Gui = Start-Process -FilePath (Join-Path $Bundle 'MugglesWand-Console.exe') -WorkingDirectory $Bundle -PassThru
     $Deadline = (Get-Date).AddSeconds(40)
     do {
