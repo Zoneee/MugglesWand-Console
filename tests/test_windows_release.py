@@ -36,6 +36,9 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             build.validate_package_members(
                 ["python/Lib/site-packages/numpy.libs/msvcp140-" + "a" * 32 + ".dll"], training=True)
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            build.validate_package_members(["python/Lib/site-packages/setuptools/cli-32.exe"], training=True)
+        build.validate_package_members(["python/python.exe"], training=True)
 
     def test_pinned_fetch_retries_a_transient_error_and_partial_download(self):
         url = "https://example.test/input"

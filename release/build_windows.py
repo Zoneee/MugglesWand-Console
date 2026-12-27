@@ -224,6 +224,8 @@ def validate_package_members(names, *, training=False):
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
                        for part in path.parts)
                 or path.suffix in {".bin", ".elf", ".obj", ".lib", ".whl"}
+                or (training and path.suffix == ".exe"
+                    and path.as_posix() not in {"python/python.exe", "python/pythonw.exe"})
                 or (not training and any(part.startswith(("tensorflow", "numpy", "keras", "libclang"))
                                          or part in {"site-packages", "python"} for part in path.parts))):
             raise ValueError(f"Windows ZIP contains an unexpected member: {name}")
@@ -289,10 +291,13 @@ def stage_training(inputs, work, commit, output):
     shutil.copy2(RELEASE / "windows-requirements.txt", notices)
     wheels = licenses_for_wheels(distributions(path=[str(site)]), notices / "training",
                                   pins=inputs["wheel_licenses"], pip_report=read(pip_report))
-    for pattern in ("*.lib", "*.whl"):
-        for path in site.rglob(pattern):
+    removed = []
+    for pattern in ("*.exe", "*.lib", "*.whl"):
+        for path in sorted(site.rglob(pattern)):
+            removed.append(path.relative_to(stage).as_posix())
             path.unlink()
     native, requirements = stage_system_runtime(stage)
+    native["removed_build_files"] = removed
     write(stage / COMPONENT, {"console_commit": commit, "python_version": metadata["version"]})
     write(notices / "training-provenance.json", {"python": metadata, "wheels": wheels, "system_runtime": native})
     validate_package_members((path.relative_to(stage).as_posix() for path in stage.rglob("*")), training=True)
