@@ -10,6 +10,7 @@ import tempfile
 from zipfile import ZipFile
 
 from build_windows import BOARD, MAX_BYTES, RELEASE, ROOT, download, read, run, sha, stage_public_source, zip_release
+from compiler_paths import compiler_workspace
 
 BASELINE = "dfa0328f081970271dfa4071a8a0bcbd7d5819ac"
 INI_SHA256 = "2f7b53235a3c7ab8e127bcd1d7d590b5219b5fba0f904b0caae2b6cab69ee054"
@@ -19,9 +20,7 @@ def environment(core):
     env = {name: value for name, value in os.environ.items()
            if not name.upper().startswith(("PLATFORMIO_", "PYTHON"))}
     env.update(PLATFORMIO_CORE_DIR=str(core), PLATFORMIO_SETTING_ENABLE_TELEMETRY="false",
-               PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL="0",
-               PLATFORMIO_SETTING_CHECK_PLATFORMS_INTERVAL="0",
-               PLATFORMIO_SETTING_CHECK_LIBRARIES_INTERVAL="0", PLATFORMIO_DISABLE_PROGRESSBAR="true")
+               PLATFORMIO_DISABLE_PROGRESSBAR="true")
     return env
 
 
@@ -92,6 +91,7 @@ def stage_baseline(destination):
         run(sys.executable, "-m", "pip", "--isolated", "install", "--only-binary=:all:",
             "--index-url", "https://pypi.org/simple", "--target", python.parent / "Lib/site-packages",
             "--report", temp / "python-packages.json", "platformio==6.1.18")
+        shutil.copy2(ROOT / "portable_site.py", python.parent / "Lib/site-packages/sitecustomize.py")
         for package in read(temp / "python-packages.json")["install"]:
             print(json.dumps({"python_package": package["metadata"]["name"],
                               "version": package["metadata"]["version"],
@@ -106,9 +106,8 @@ def stage_baseline(destination):
                 compiler_probe(core, temp / "direct", env)
             except subprocess.CalledProcessError as error:
                 print(f"ASCII-path direct compiler probe failed: exit {error.returncode}", flush=True)
-            result = subprocess.run([sys.executable, "-m", "platformio", "run", "-j", "2",
-                                     "-d", str(firmware), "-e", BOARD], env=env, check=False)
-            print(f"Online full public baseline compile exit code: {result.returncode}", flush=True)
+            run(sys.executable, "-m", "platformio", "pkg", "install", "--global",
+                "--tool", "platformio/tool-scons@4.40801.0", env=env)
             if not (core / "packages/tool-scons/package.json").is_file():
                 raise ValueError("Online staging did not install SCons; a self-contained build is unavailable")
         finally:
@@ -129,22 +128,24 @@ def stage_baseline(destination):
 
 
 def compile_moved(directory):
+    with compiler_workspace(directory) as short:
+        compile_mapped_baseline(short)
+
+
+def compile_mapped_baseline(directory):
     python = directory / "python/python.exe"
     firmware = directory / "firmware"
     if (firmware / ".pio/build").exists() or (directory / "platformio/.cache").exists():
         raise ValueError("Moved baseline contains prior binaries or a network cache")
     core = directory / "platformio"
     env = environment(core)
-    run(python, ROOT / "pio_offline.py", "pkg", "list", "-d", firmware, "-e", BOARD, env=env)
+    run(python, "-X", "utf8", ROOT / "pio_offline.py", "pkg", "list", "-d", firmware, "-e", BOARD, env=env)
     print("Relocated component ZIP dependency readback passed with network blocked", flush=True)
-    try:
-        compiler_probe(core, directory / "direct", env)
-    except subprocess.CalledProcessError as error:
-        print(f"Moved-path direct compiler probe failed: exit {error.returncode}", flush=True)
+    compiler_probe(core, directory / "direct", env)
 
     minimal = directory / "minimal"
     minimal_project(firmware, minimal)
-    common = [str(python), str(ROOT / "pio_offline.py"), "run", "-j", "2", "-e", BOARD, "-d"]
+    common = [str(python), "-X", "utf8", str(ROOT / "pio_offline.py"), "run", "-j", "2", "-e", BOARD, "-d"]
     failures = []
     for label, project in (("minimal same-board Arduino", minimal), ("full public baseline", firmware)):
         result = subprocess.run([*common, str(project)], env=env, check=False)

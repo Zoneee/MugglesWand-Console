@@ -22,6 +22,7 @@ from urllib.parse import urlencode, urlsplit
 import uuid
 
 from app_paths import BUNDLE, CONSOLE_SCRIPTS, bundled_python, python_environment
+from compiler_paths import compiler_workspace
 from process_job import tool_process
 
 
@@ -412,14 +413,10 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
             raise DeploymentError("离线工具链、开发平台或固件库缺失。请重新解压完整的 Windows ZIP。")
         if not launcher.is_file():
             raise DeploymentError("离线编译入口缺失。请重新解压完整的 Windows ZIP。")
-        command = [str(bundled_python()), str(launcher)]
+        command = [str(bundled_python()), "-X", "utf8", str(launcher)]
         env = {key: value for key, value in python_environment().items()
                if not key.upper().startswith("PLATFORMIO_")}
-        env.update(PLATFORMIO_SETTING_ENABLE_TELEMETRY="false",
-                   PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL="0",
-                   PLATFORMIO_SETTING_CHECK_PLATFORMS_INTERVAL="0",
-                   PLATFORMIO_SETTING_CHECK_LIBRARIES_INTERVAL="0",
-                   PLATFORMIO_DISABLE_PROGRESSBAR="true")
+        env["PLATFORMIO_DISABLE_PROGRESSBAR"] = "true"
     else:
         command = local_pio_command()
     before = _source_hashes(firmware_dir)
@@ -506,19 +503,22 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     _cancelled(cancel)
     with ExitStack() as stack:
         log = stack.enter_context(logfile.open("wb"))
+        project = snapshot
         if BUNDLE:
             def copy_component(source, destination):
                 _cancelled(cancel)
                 return shutil.copy2(source, destination)
 
-            toolchain = build_dir / "platformio"
+            short = stack.enter_context(compiler_workspace(build_dir))
+            project = short / "source"
+            toolchain = short / "platformio"
             toolchain.mkdir()
             stack.callback(shutil.rmtree, toolchain)
             for name in ("packages", "platforms"):
                 shutil.copytree(core / name, toolchain / name, copy_function=copy_component)
             env["PLATFORMIO_CORE_DIR"] = str(toolchain)
         _cancelled(cancel)
-        with tool_process([*command, "run", "-j", str(build_jobs), "-d", str(snapshot), "-e", FIRMWARE_ENV],
+        with tool_process([*command, "run", "-j", str(build_jobs), "-d", str(project), "-e", FIRMWARE_ENV],
                           stdout=log, stderr=subprocess.STDOUT, env=env) as process:
             while process.poll() is None:
                 if cancel.wait(0.2):

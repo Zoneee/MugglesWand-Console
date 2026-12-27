@@ -187,7 +187,7 @@ def train_dataset(data_dir: Path, target: int, cancel: threading.Event, emit, re
         if cancel.is_set():
             raise CancelledError("训练已取消")
         emit("phase", message="正在训练并验证量化模型；小样本结果不代表真机识别效果")
-        run_logged([str(python), "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
+        run_logged([str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
                     "--output-dir", str(run), "--classes", "13", "--seed", "42"],
                    run / "training.log", cancel, emit)
         result_path = run / "training-result.json"
@@ -239,7 +239,7 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
             emit("frozen",message="快照已固定，可以继续采集。新增样本将在下一轮训练中使用。")
         count_personal = sum(value["source"] == "personal" for value in recipe["class_sources"].values())
         emit("phase", message=f"本轮 {count_personal} 类个人数据、{13-count_personal} 类默认数据；正在训练并评估触发结果")
-        run_logged([str(python), "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
+        run_logged([str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
                     "--output-dir", str(run), "--classes", "13", "--seed", "42",
                     "--epochs", str(epochs), "--recipe", str(recipe_path), *snapshot], run / "training.log", cancel, emit)
         result = run / "training-result.json"

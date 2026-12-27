@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from compiler_paths import compiler_workspace
 RELEASE = ROOT / "release"
 ARCHIVE = "MugglesWand-Console-windows-x64.zip"
 MAX_BYTES = 2 * 1024**3
@@ -185,6 +187,10 @@ def stage_msvc(record, python_home, gui_home, notices):
     import os
     if not record.get("source", "").startswith("https://") or not record.get("version"):
         raise ValueError("Missing Visual C++ runtime version or source")
+    if (not re.fullmatch(r"Microsoft\.VC[0-9]+\.CRT", record.get("toolset_directory", ""))
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", record.get("redist_directory_version", ""))
+            or not record.get("redistribution_basis")):
+        raise ValueError("The publisher must pin the licensed Visual Studio REDIST directory and applicable grant")
     if set(record["files"]) != MSVC_DLLS | {"vcruntime140.dll", "vcruntime140_1.dll"}:
         raise ValueError("The x64 Visual C++ runtime lock must cover the complete DLL set")
     directory = Path(os.environ["MUGGLESWAND_MSVC_REDIST"])
@@ -194,7 +200,13 @@ def stage_msvc(record, python_home, gui_home, notices):
             raise ValueError(f"Visual C++ {record['version']} x64 DLL missing or wrong digest: {name}")
         shutil.copy2(path, python_home / name)
         shutil.copy2(path, gui_home / name)
-    license_path = notices / "MSVC-redistribution.html"
+    terms = urlsplit(record["license_url"])
+    if terms.scheme != "https" or not terms.netloc:
+        raise ValueError("Visual C++ redistribution terms need a traceable HTTPS source")
+    suffix = Path(terms.path).suffix.lower()
+    if suffix not in (".docx", ".pdf", ".txt", ".htm", ".html"):
+        suffix = ".html"
+    license_path = notices / ("MSVC-redistribution" + suffix)
     download(record["license_url"], license_path)
     if sha(license_path) != record["license_sha256"]:
         raise ValueError("Visual C++ redistribution terms differ from the reviewed copy")
@@ -205,11 +217,14 @@ def stage_platformio(firmware, bundle, temporary, expected):
     core = temporary / "platformio"
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(("PLATFORMIO_", "PYTHON"))}
-    env.update(PLATFORMIO_CORE_DIR=str(core), PLATFORMIO_SETTING_ENABLE_TELEMETRY="false",
+    env.update(PLATFORMIO_SETTING_ENABLE_TELEMETRY="false",
                PYTHONPATH=str(bundle / "python/Lib/site-packages"))
     # esptool installs its contrib wheels through pip during provisioning.
     # The build interpreter supplies pip, while the release interpreter stays self-contained.
-    run(sys.executable, "-m", "platformio", "run", "-e", BOARD, "-d", firmware, env=env)
+    with compiler_workspace(temporary) as short:
+        env["PLATFORMIO_CORE_DIR"] = str(short / core.relative_to(temporary))
+        project = short / firmware.relative_to(temporary)
+        run(sys.executable, "-m", "platformio", "run", "-e", BOARD, "-d", project, env=env)
     libs = firmware / ".pio" / "libdeps" / BOARD
     stores = {"packages": core / "packages", "platforms": core / "platforms", "libraries": libs}
     actual = {f"{kind}/{package.name}": package for kind, directory in stores.items()
@@ -298,6 +313,7 @@ def build(inputs, output):
         run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
             "--no-compile", "--only-binary=:all:", "--require-hashes", "--target", site,
             "-r", RELEASE / "windows-requirements.txt")
+        shutil.copy2(ROOT / "portable_site.py", site / "sitecustomize.py")
         (python_home / "python312._pth").write_text(
             "python312.zip\n.\nLib/site-packages\n"
             "../project/3.Software/4.GestureTrainer\nimport site\n",

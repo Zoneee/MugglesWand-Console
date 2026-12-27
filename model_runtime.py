@@ -35,7 +35,7 @@ class InferenceClient:
         env = python_environment()
         env.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", CUDA_VISIBLE_DEVICES="-1",
                    TF_CPP_MIN_LOG_LEVEL="3", TF_NUM_INTRAOP_THREADS="1", TF_NUM_INTEROP_THREADS="1")
-        self.process = subprocess.Popen([str(python), "-B", "-u", str(CONSOLE_SCRIPTS / "model_runtime.py"),
+        self.process = subprocess.Popen([str(python), "-X", "utf8", "-B", "-u", str(CONSOLE_SCRIPTS / "model_runtime.py"),
                                          "--worker", str(Path(result_path).resolve())],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
