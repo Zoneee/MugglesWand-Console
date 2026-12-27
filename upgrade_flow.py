@@ -9,6 +9,7 @@ import time
 import deployment as dep
 from deployment_v4 import preservation_pov_library, referenced_assets, verify_pov_build
 from model_package import validate_model_package, validate_recipe_current
+from app_paths import DATA_ROOT
 from workflow import PROJECT_ROOT, FIRMWARE_DIR, current_model_v3, atomic_json, make_run_dir
 from pov_library import validate_library, load_library
 from binding_drafts import inspect_device
@@ -80,7 +81,8 @@ def inventory(directory, storage):
     except (OSError, ValueError):
         hints = {}
     files = set()
-    for start in {Path(directory), PROJECT_ROOT / "my-gesture-data", Path(storage) / "builds"}:
+    history = DATA_ROOT if os.name == "nt" else PROJECT_ROOT / "my-gesture-data"
+    for start in {Path(directory), history, Path(storage) / "builds"}:
         if not start.is_dir():
             continue
         for base, children, names in os.walk(start):
@@ -111,9 +113,10 @@ def inventory(directory, storage):
             models.append(model_record(path))
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    builtin = dep.source_model_identity(FIRMWARE_DIR)
     known = {r["bundle"]: r for r in models}
-    known[builtin["model_bundle_sha256"]] = dict(title="原厂识别", profile="legacy100-v1", seconds=1)
+    if (FIRMWARE_DIR / "src/Model/gesture_model.h").is_file():
+        builtin = dep.source_model_identity(FIRMWARE_DIR)
+        known[builtin["model_bundle_sha256"]] = dict(title="原厂识别", profile="legacy100-v1", seconds=1)
     images = []
     for path in sorted(files):
         if path.suffix != ".bin":
@@ -174,7 +177,7 @@ def capture_device(client, ident, *, verification=False):
 def build(target, action, directory, seconds, storage, library, model_path, cancel, emit):
     """Freeze selected inputs. Never request OTA, even on a successful compile."""
     directory = Path(directory)
-    roots = [directory, PROJECT_ROOT / "my-gesture-data", Path(storage)]
+    roots = [directory, DATA_ROOT, Path(storage)]
     caps = target["caps"] if target else None
     if not caps and action not in ("builtin", "combo", "history"):
         raise Error("此构建需要先连接设备，以保留杖上模型或光绘")
@@ -416,6 +419,8 @@ def verification_report(job, client):
         "device_id": now["id"],
         "boot_id": now["boot"],
         "firmware": telemetry.get("firmware"),
+        "firmware_build_id": telemetry.get("elf_sha256"),
+        "model_bundle_sha256": caps.get("model_bundle_sha256"),
         "model": caps.get("model_kind"),
         "seconds": caps.get("inference_max_motion_ms"),
     }

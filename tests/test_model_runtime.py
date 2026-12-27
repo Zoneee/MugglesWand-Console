@@ -6,10 +6,12 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 TOOL=Path(__file__).resolve().parents[1]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
 import test_model_package as fixtures
+import model_runtime
 from model_runtime import InferenceClient
 
 
@@ -21,7 +23,7 @@ class RuntimeCancellationTests(unittest.TestCase):
         self.cancel=threading.Event()
 
     def worker(self, ready=False):
-        executable=self.root/'python-stub'
+        executable=self.root/'model_runtime.py'
         self.pid_path=self.root/'child.pid';self.request_path=self.root/'request-received'
         source=f'#!{sys.executable}\nimport os,time,json,sys\nfrom pathlib import Path\n'
         source+=f'Path({str(self.pid_path)!r}).write_text(str(os.getpid()))\n'
@@ -30,8 +32,11 @@ class RuntimeCancellationTests(unittest.TestCase):
             source+='sys.stdin.readline()\n'
             source+=f'Path({str(self.request_path)!r}).write_text("received")\n'
         source+='while True: time.sleep(.1)\n'
-        executable.write_text(source);executable.chmod(0o700)
-        return executable
+        executable.write_text(source)
+        scripts = patch.object(model_runtime, 'CONSOLE_SCRIPTS', self.root)
+        scripts.start()
+        self.addCleanup(scripts.stop)
+        return Path(sys.executable)
 
     def wait_for(self, predicate):
         deadline=time.monotonic()+3
@@ -49,7 +54,9 @@ class RuntimeCancellationTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(),'startup ignored cancellation')
         self.assertLess(time.monotonic()-began,2)
         self.assertEqual(len(errors),1);self.assertIn('取消',str(errors[0]))
-        with self.assertRaises(ProcessLookupError):os.kill(pid,0)
+        if os.name == "posix":
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
     def test_pending_inference_cancellation_closes_session_and_prevents_reuse(self):
         worker=self.worker(ready=True)

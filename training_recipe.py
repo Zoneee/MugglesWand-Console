@@ -15,8 +15,7 @@ import struct
 
 from preprocessing_v3 import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
 
-TOOL_DIR = Path(__file__).resolve().parent
-DEFAULT_ORIGINAL_DIR = TOOL_DIR.parent / "1.OriginalData/13分类手势数据集"
+from app_paths import BUNDLE, DEFAULT_ORIGINAL_DIR
 RECIPE_VERSION = 1
 _RECIPE_CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
@@ -347,8 +346,9 @@ def validate_source_snapshot(summary, directory, target=None, max_seconds=None):
             sorted(personal.get("recollect_required", [])) != recorded.get("recollect_required", [])):
         raise ValueError("本轮个人样本或重采选择已变化，请重新训练")
     defaults = summary["sources"]["default"]
+    original = DEFAULT_ORIGINAL_DIR if BUNDLE else Path(defaults["path"])
     for filename, expected in defaults["files"].items():
-        if file_hash(Path(defaults["path"]) / filename) != expected:
+        if file_hash(original / filename) != expected:
             raise ValueError("实际采用的默认数据已变化，请重新训练")
     if target is not None or max_seconds is not None:
         source_overview(directory, summary["target_count"] if target is None else target,

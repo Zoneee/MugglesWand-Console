@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from urllib.parse import urlsplit
 
+from app_paths import DEFAULT_ORIGINAL_DIR, round_directory
 from capture import GESTURES, GestureStatus
 from capture_v2 import CaptureSession
 from dataset_v2 import is_v2, load_attempts, scan_dataset_v2
@@ -21,7 +22,7 @@ from deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepa
 from gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from sound import FeedbackSound
 from trace_view import TraceView, legacy_attempts
-from workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, PROJECT_ROOT, current_model,
+from workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, current_model,
                       make_run_dir, train_dataset, training_problem)
 
 
@@ -276,7 +277,7 @@ class GestureApp:
         self.source_image = self.crop_image = self.display_image = None
         self.guide_key = None
         try:
-            self.source_image = tk.PhotoImage(file=str(PROJECT_ROOT / "3.Software/1.OriginalData/13分类手势数据集/手势图解.png"))
+            self.source_image = tk.PhotoImage(file=str(DEFAULT_ORIGINAL_DIR / "手势图解.png"))
         except tk.TclError:
             pass
 
@@ -387,7 +388,7 @@ class GestureApp:
         value = self.directory.get().strip()
         if not value:
             raise ValueError("请选择本轮手势目录")
-        directory = Path(value).expanduser().resolve()
+        directory = round_directory(value)
         target = int(self.target.get())
         if target < 1:
             raise ValueError("采集次数必须是正整数")

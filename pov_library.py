@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+from app_paths import app_data
 from pathlib import Path
 import re
 import uuid
@@ -95,7 +96,7 @@ def _checked_assets(library):
 
 
 def private_root():
-    return Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'MugglesWand' / 'private-assets'
+    return app_data() / 'private-assets'
 
 
 def _read_json(path):

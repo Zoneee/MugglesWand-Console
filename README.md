@@ -296,3 +296,20 @@ python3 -m unittest discover -s 3.Software/4.GestureTrainer/tests -v
 图形测试需要可用的桌面显示。测试使用临时目录及本地模拟服务，不连接魔杖。固件共享向量测试使用本机 C++ 编译器。模型、配方与固件各有摘要；模型包自身完整性与当前数据是否过期分开检查。
 
 软件测试、编译通过、OTA 成功、正常控制台恢复和实机识别效果是独立验收结果。
+
+## Windows 离线便携包
+
+`MugglesWand-Console-windows-x64.zip` 解压后双击 `MugglesWand-Console.exe`。个人样本、训练结果、个人固件和待核验的 OTA 记录位于 `%LOCALAPPDATA%\MugglesWand`。移动或重新解压程序时可继续使用该目录。设备地址变化时，可以手填 IP 后点击「检查」。Windows 无法使用系统的 Linux 局域网发现工具时也可通过这个入口连接。
+
+退出外网时保留电脑到魔杖的局域网连接。先采集手势，再进入「手势训练」启动 CPU 训练。开始采集或标为重采的类别必须采足现有样本规则要求的数量。其余类别可使用随包提供的原版数据。训练结果位于本轮的 `.gesture-trainer/runs` 下。使用「模型与固件 → 安装本轮个人模型 → 仅编译固件」生成镜像。先核对目标与摘要，再显式确认安装。切回原 Wi-Fi 或手填新地址复连后，在「查看核验详情」查看实读的固件和模型包标识。写入中断时保留待核验记录，先确认设备当前状态。
+
+训练工具和 PlatformIO 随 ZIP 提供，因为电脑产出的个人模型必须编入固件，魔杖才能独立使用该模型。便携运行时使用包内 Python 3.12 CPU 依赖和预装的 `esp32-s3-fh4r2` 工具链，在本机应用数据下制作固件副本和临时工具目录。训练、编译日志各自保留。
+
+### 构建和发布验收
+
+- Windows 构建入口为 `python release/build_windows.py --output dist`。构建机需要联网取得锁定的公共来源，验证输入可先运行 `python release/build_windows.py --check-inputs`。依赖或许可证缺失、版本不符、构建失败、ZIP 达到 2 GiB 时拒绝产出候选包。
+- `release/windows-inputs.json` 锁定公开固件、默认数据、Windows 运行时和 PlatformIO 组件。固件填写公开的仓库、完整提交、随包源码路径和许可证文件。PlatformIO 清单按 `packages/<name>`、`platforms/<name>`、`libraries/<name>` 记录准确版本、HTTPS 来源和包内许可证文件。Visual C++ 运行时指定获准再分发的 x64 文件、每个 DLL 的 SHA-256 和对应许可。构建时由 `MUGGLESWAND_MSVC_REDIST` 指定该已核对目录。`BUNDLE.json` 与 `licenses/` 记录实际输入。
+- 公共固件 `zou-shui/MugglesWand-src` 的 `main` 在 `dfa0328f081970271dfa4071a8a0bcbd7d5819ac` 缺少此 Console 要求的模型配置头文件和光绘清单。更新锁之前必须取得可匿名访问的配套固件版本并核对协议。工具链和运行时的再分发清单也需在 Windows 上核对。
+- PR 与 main 更新会执行 Linux 和 Windows Console 测试及代码检查。ZIP 验收用中文和空格路径、隔离的应用数据目录和出站防火墙规则运行候选 ZIP，打开真实窗口，用生成的样本执行 CPU 训练并编译个人模型固件。此步骤会写入同一个 ZIP 的 SHA-256 和测试结果。Console 独立测试会逐项列出依赖仓库外源码的测试。
+- 发布前在干净 Windows 下载并解压候选 ZIP，切断互联网并保留魔杖局域网，依次实测采集、训练、编译、主动 OTA 和复连回读。关闭 Console、断开电脑并重启魔杖，再用未参与训练的动作验证杖上反馈。验收者把构建指纹、配套固件提交、实际测试 ZIP 的 SHA-256 和可核查记录写入 `release/windows-acceptance.json`，对应字段由 `verify_acceptance` 定义。硬件验收必须与发布包的构建输入相符。
+- 仅合并到 main 的 PR 事件可以进入发布 job。该 job 先在同一提交完成 CI 和 ZIP 验收，再校验首次发布验收记录。发布先创建草稿 Release 并确认唯一 ZIP 已上传且尺寸、摘要一致，随后公开。标签 `windows-<完整提交 SHA>` 对应一个提交，同一提交的重跑复用已验证文件，已有文件不一致时停止。

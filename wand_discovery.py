@@ -7,6 +7,7 @@ import http.client
 import ipaddress
 import json
 import os
+from app_paths import app_data
 from pathlib import Path
 import re
 import subprocess
@@ -61,8 +62,7 @@ class SearchResult:
 
 
 def cache_path():
-    base = os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config"
-    return Path(base)/"MugglesWand"/"last-wand.json"
+    return app_data() / "last-wand.json"
 
 
 def _ipv4(value):

@@ -30,7 +30,7 @@ class DeploymentV2Tests(unittest.TestCase):
         profile = source / "src/Model/gesture_model_profile.h"
         profile.write_text('#define GESTURE_MODEL_PREPROCESS_VERSION 1\n')
         before = deployment._source_hashes(source)
-        with patch.object(deployment, "PIO_EXECUTABLE", compiler):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]):
             artifact = deployment.prepare_capture_firmware(source, self.root/"support", self.cancel, self.emit)
         self.assertEqual(artifact.read_bytes(), fixtures.app_image(b"fresh"))
         for name in ("gesture_model.h", "gesture_inference.cpp", "gesture_model_profile.h"):
@@ -61,7 +61,7 @@ class DeploymentV2Tests(unittest.TestCase):
         profile = source / "src/Model/gesture_model_profile.h"
         profile.write_text('#define GESTURE_MODEL_PREPROCESS_VERSION 1\n')
         original = deployment._source_hashes(source)
-        with patch.object(deployment, "PIO_EXECUTABLE", compiler):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]):
             artifact = deployment.prepare_firmware(source, result, self.root/"model", self.cancel, self.emit)
         new_profile = (artifact.parent/"source/src/Model/gesture_model_profile.h").read_text()
         defines = dict(line.split(maxsplit=2)[1:] for line in new_profile.splitlines() if line.startswith("#define "))

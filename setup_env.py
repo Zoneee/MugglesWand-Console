@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prepare a project-local training environment, without changing system Python."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import sys
 def main():
     folder = Path(__file__).resolve().parent
     environment = folder / ".venv"
-    python = environment / "bin/python"
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     requirements = folder.parent / "2.TensorFlow/requirements.txt"
     print("请在有互联网连接时准备依赖；此操作不会连接魔杖。", flush=True)
     print(f"训练环境：{environment}", flush=True)

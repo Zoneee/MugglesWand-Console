@@ -1,6 +1,6 @@
 """MugglesWand control center. Selection is explicit, status reads are pinned."""
 
-import os
+from app_paths import app_data
 from pathlib import Path
 import queue
 import threading
@@ -40,7 +40,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         self.storage = (
             Path(storage)
             if storage
-            else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "MugglesWand"
+            else app_data()
         )
         self.drafts = self.storage / "bindings"
         self.library_dir = self.storage / "library"

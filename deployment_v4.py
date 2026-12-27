@@ -12,7 +12,8 @@ from deployment import (DeploymentError, LegacyFirmwareError, _get, _root_mode, 
 from model_package import validate_model_package, validate_recipe_current
 from pov_library import (MONO_HASH, builtin_library, mono_library, color_library, private_releases,
                          load_library, validate_library)
-from workflow import PROJECT_ROOT, FIRMWARE_DIR, make_run_dir, current_model_v3
+from app_paths import DATA_ROOT
+from workflow import FIRMWARE_DIR, make_run_dir, current_model_v3
 from preprocessing_v3 import validate_seconds
 
 
@@ -100,7 +101,7 @@ def deploy_v4(host, data_dir, seconds, cancel, emit, *, action='model', result_p
     if action in ('network','pov') and caps is not None:
         # Neither change may apply an unrelated pending duration from the UI.
         seconds = validate_seconds(caps.get('capture_max_motion_ms', caps.get('max_motion_ms', 3000))/1000)
-    roots = [directory, PROJECT_ROOT/'my-gesture-data']
+    roots = [directory, DATA_ROOT]
     installed_library = preservation_pov_library(caps, roots)
     library = validate_library(pov_library) if action == 'pov' and pov_library is not None else installed_library
     if action == 'color':

@@ -29,7 +29,8 @@ from network_panel import NetworkPanel, run_network_check
 from network_diagnostics import select_fields, STATUS_FIELDS, stamp
 import wand_discovery as discovery
 from discovery_dialog import FindWand
-from workflow import current_model_v3, PROJECT_ROOT
+from app_paths import DATA_ROOT
+from workflow import current_model_v3
 
 
 MODE_NAMES = {"stopped": "已停止", "recognition": "日常识别", "view": "查看运动数据",
@@ -933,7 +934,7 @@ class GestureApp(V3App):
             api = self._pov_api()
             library = self._pov_library
             device_generation = self._device_generation
-            roots = [Path(self.directory.get()).expanduser().resolve()/".gesture-trainer", PROJECT_ROOT/"my-gesture-data"]
+            roots = [Path(self.directory.get()).expanduser().resolve()/".gesture-trainer", DATA_ROOT]
             def resolve():
                 try:
                     asset = self._find_preview_asset(api, library, roots, *key)

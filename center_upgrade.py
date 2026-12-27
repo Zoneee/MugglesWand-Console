@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from center_panels import btn, block, line, table
+from app_paths import round_directory
 from workflow import atomic_json
 import upgrade_flow as flow
 from preprocessing_v3 import validate_seconds
@@ -253,7 +254,7 @@ class Upgrade:
         action = next(k for k, v in flow.ACTIONS.items() if v == self.job_action.get())
         try:
             seconds = validate_seconds(self.seconds.get())
-            directory = Path(self.directory.get()).expanduser().resolve()
+            directory = round_directory(self.directory.get())
             model = self.chosen if action == "history" else self.result_path
             assets = deepcopy(self._pov_library)
             ident = self._wand_id if self.linked else ""
@@ -354,6 +355,8 @@ class Upgrade:
             rows.append({True: "✓ ", False: "× ", None: "待核实 · "}[passed] + name)
             if name == "已安装固件核对":
                 rows.append("    " + result["detail"])
+            if name == "模型包" and result.get("model_bundle_sha256"):
+                rows.append("    设备回报 " + result["model_bundle_sha256"])
         self.report("安装核验详情", "\n".join(rows))
 
     def verify_pending(self, manual=False):

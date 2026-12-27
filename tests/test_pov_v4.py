@@ -214,7 +214,7 @@ class PovTests(unittest.TestCase):
         shutil.copy2(pov.FIRMWARE/'src/APP/APP_POVPatterns.h',app/'APP_POVPatterns.h')
         before=deployment._source_hashes(source)
         lib=pov.add_asset(self.library,pov.make_text_asset('F12'))
-        with patch.object(deployment,'PIO_EXECUTABLE',compiler):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]):
             artifact=deployment.prepare_firmware(source,result,fixture.root/'with-pov',fixture.cancel,fixture.emit,pov_library=lib)
         built=json.loads((artifact.parent/'firmware.json').read_text())
         deploy.verify_pov_build(built,lib)
