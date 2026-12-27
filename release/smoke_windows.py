@@ -146,6 +146,35 @@ def missing_runtime_guide(user, launcher):
                 process.kill()
 
 
+def startup_windows(user):
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    windows = []
+
+    def title(window):
+        text = ctypes.create_unicode_buffer(user.GetWindowTextLengthW(window) + 1)
+        user.GetWindowTextW(window, text, len(text))
+        return text.value
+
+    @callback_type
+    def collect(window, _):
+        caption = title(window)
+        if caption and user.IsWindowVisible(window):
+            process = wintypes.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(process))
+            labels = []
+            child = None
+            while child := user.FindWindowExW(window, child, "Static", None):
+                if label := title(child):
+                    labels.append(label)
+            windows.append({"pid": process.value, "title": caption, "labels": labels})
+        return True
+
+    user.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+    user.EnumWindows(collect, 0)
+    return windows
+
+
 def check_system_runtime(paths, *, require_cpp=False):
     expected = Path(os.environ["SystemRoot"]) / "System32"
     if not paths.get("vcruntime140.dll") or (require_cpp and not paths.get("msvcp140.dll")):
@@ -235,8 +264,13 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                 yield
             except Exception:
                 print(f"Windows GUI observation: {observe()()}", flush=True)
+                print(json.dumps({"launcher_pid": process.pid, "exit": process.poll(),
+                                  "visible_windows": startup_windows(user)}), flush=True)
                 raise
             finally:
+                if not first and process.poll() is None:
+                    subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                                   capture_output=True, timeout=10, check=False)
                 if first and process.poll() is None:
                     if observe(task=None)():
                         click("close")
