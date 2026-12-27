@@ -19,9 +19,13 @@ class ReleaseGateTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def test_missing_firmware_and_toolchain_stop_candidate(self):
-        with self.assertRaisesRegex(ValueError, "public firmware.*PlatformIO"):
+    def test_program_inputs_and_archive_exclude_firmware_tools(self):
+        with self.assertRaisesRegex(ValueError, r"Visual C\+\+"):
             build.check_inputs({"default_data": {"repository": "test/test"}})
+        for member in ("project/2.Firmware/src/Config.h", "python/Lib/site-packages/platformio/__init__.py",
+                       "assets/candidate.bin", "toolchain-xtensa/gcc.exe"):
+            with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unexpected"):
+                build.validate_package_members([member])
 
     def test_archive_reaching_the_single_asset_limit_is_not_left_behind(self):
         folder = self.folder / "stage"
@@ -34,17 +38,17 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertFalse(archive.exists())
 
     def test_exact_receipt_provenance_and_bytes_are_required(self):
-        commit, fingerprint, firmware = "a" * 40, "b" * 64, "c" * 40
+        commit, fingerprint = "a" * 40, "b" * 64
         candidate = self.folder / build.ARCHIVE
         with ZipFile(candidate, "x", compression=ZIP_STORED) as output:
             output.writestr("BUNDLE.json", json.dumps(
                 {"console_commit": commit, "package_fingerprint": fingerprint,
-                 "firmware": {"commit": firmware}}))
+                 "layout": build.PACKAGE_LAYOUT}))
         receipt = self.folder / "verified-windows.json"
-        proof = {"console_commit": commit, "package_fingerprint": fingerprint, "firmware_commit": firmware,
+        proof = {"console_commit": commit, "package_fingerprint": fingerprint, "package_layout": build.PACKAGE_LAYOUT,
                  "bytes": candidate.stat().st_size, "zip_sha256": build.sha(candidate),
-                 "gui": "passed", "offline_training_and_compile": "passed",
-                 "model_bundle_sha256": "d" * 64, "firmware_sha256": "e" * 64}
+                 "gui": "passed", "offline_training": "passed", "model_protocol": "passed",
+                 "protocol_evidence": {"model_install_version": 1}, "model_bundle_sha256": "d" * 64}
         build.write(receipt, proof)
         with (patch.object(release, "git", return_value=commit),
               patch.object(release, "package_fingerprint", return_value=fingerprint)):
@@ -55,7 +59,7 @@ class ReleaseGateTests(unittest.TestCase):
             with ZipFile(candidate, "w", compression=ZIP_STORED) as output:
                 output.writestr("BUNDLE.json", json.dumps(
                     {"console_commit": commit, "package_fingerprint": fingerprint,
-                     "firmware": {"commit": firmware}, "test_only": True}))
+                     "layout": build.PACKAGE_LAYOUT, "test_only": True}))
             build.write(receipt, dict(proof, bytes=candidate.stat().st_size, zip_sha256=build.sha(candidate)))
             with self.assertRaisesRegex(ValueError, "rehearsal ZIP cannot be published"):
                 release.validated_candidate(self.folder, commit)

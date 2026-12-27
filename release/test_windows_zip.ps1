@@ -27,14 +27,9 @@ try {
     $Executables = @(Get-ChildItem -LiteralPath $Bundle -Recurse -File -Filter '*.exe')
     if ($Executables.Count -eq 0) { throw 'ZIP did not contain any executables' }
     $Programs = @($Executables | ForEach-Object FullName)
-    $Toolchain = Join-Path $Bundle 'platformio'
-    $BuildTools = Join-Path $env:LOCALAPPDATA 'MugglesWand\my-gesture-data\离线验收 samples\build\platformio'
-    $Programs += @(Get-ChildItem -LiteralPath $Toolchain -Recurse -File -Filter '*.exe' | ForEach-Object {
-        Join-Path $BuildTools ([System.IO.Path]::GetRelativePath($Toolchain, $_.FullName))
-    })
     foreach ($Program in $Programs) {
         New-NetFirewallRule -DisplayName "$Group $([System.IO.Path]::GetFileName($Program))" -Group $Group `
-            -Direction Outbound -Program $Program -Action Block -Profile Any | Out-Null
+            -Direction Outbound -Program $Program -Action Block -Profile Any -RemoteAddress @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0') | Out-Null
     }
     if (@(Get-NetFirewallRule -Group $Group -PolicyStore ActiveStore).Count -ne $Programs.Count) {
         throw 'Unable to verify all ZIP executables are blocked by the local firewall'
@@ -64,23 +59,23 @@ try {
     }
     & $Python -X utf8 (Join-Path $PSScriptRoot 'smoke_windows.py') $Bundle $SmokeResult
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $SmokeResult)) {
-        throw 'Offline training and personal-model compile failed'
+        throw 'Offline training or model-install protocol simulation failed'
     }
     $Result = Get-Content -Raw -Encoding UTF8 $SmokeResult | ConvertFrom-Json
-    if ($Result.training_and_compile -ne 'passed' -or -not $Result.synthetic_samples) {
+    if ($Result.offline_training -ne 'passed' -or $Result.model_protocol -ne 'passed' -or -not $Result.synthetic_samples) {
         throw 'Offline smoke completion receipt missing'
     }
     $Manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $Bundle 'BUNDLE.json') | ConvertFrom-Json
     @{
         console_commit = $Manifest.console_commit
         package_fingerprint = $Manifest.package_fingerprint
-        firmware_commit = $Manifest.firmware.commit
+        package_layout = $Manifest.layout
         zip_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLowerInvariant()
         bytes = (Get-Item $Zip).Length
         gui = 'passed'
-        offline_training_and_compile = 'passed'
-        firmware_evidence = $Result.firmware_evidence
-        firmware_sha256 = $Result.firmware_sha256
+        offline_training = 'passed'
+        model_protocol = 'passed'
+        protocol_evidence = $Result.protocol_evidence
         model_bundle_sha256 = $Result.model_bundle_sha256
     } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $Receipt
 } finally {

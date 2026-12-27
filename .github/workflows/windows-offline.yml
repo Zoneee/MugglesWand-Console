@@ -41,39 +41,6 @@ jobs:
       - if: runner.os == 'Windows'
         run: python release/check_console.py
 
-  public-windows-pio:
-    if: github.event_name == 'pull_request'
-    runs-on: windows-2025
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install pillow==11.3.0
-      - name: Rebuild the public firmware draft and a synthetic-model image offline from relocated tools
-        shell: pwsh
-        run: release/probe_windows_pio.ps1
-
-  public-windows-msvc:
-    if: github.event_name == 'pull_request'
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Verify the official x64 CRT candidate and app-local TensorFlow load
-        shell: pwsh
-        run: release/probe_windows_msvc.ps1
-
   internal-windows-package:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025
@@ -91,7 +58,7 @@ jobs:
         run: release/rehearse_windows_package.ps1
 
   windows-zip:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -116,7 +83,7 @@ jobs:
           $env:MUGGLESWAND_MSVC_REDIST = Join-Path $VisualStudio "VC\Redist\MSVC\$($Lock.msvc.redist_directory_version)\x64\$($Lock.msvc.toolset_directory)"
           python release/build_windows.py --output dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Open, train and compile from the extracted ZIP with outbound traffic blocked
+      - name: Open, train and test model install from the extracted ZIP with external traffic blocked
         shell: pwsh
         run: release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip -Receipt dist/verified-windows.json
       - uses: actions/upload-artifact@v4
@@ -143,6 +110,8 @@ jobs:
           name: offline-windows-${{ env.CANDIDATE_SHA }}
           path: candidate
       - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   publish:
     if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true

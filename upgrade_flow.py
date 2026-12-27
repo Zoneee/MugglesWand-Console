@@ -48,11 +48,11 @@ def model_record(path):
         path=str(path),
         title=path.parent.name,
         bundle=m["model_bundle_sha256"],
-        seconds=m.get("runtime_policy", {}).get("max_seconds", 3),
+        seconds=m.get("runtime_policy", m.get("training_recipe", {}).get("runtime_policy", {})).get("max_seconds", 3),
         profile=m["preprocess_id"],
         note=f"{fresh} · 个人 {len(own)} 类 · 测试 {ev.get('correct_trigger', '—')}/{ev.get('tested', '—')}",
         source=own,
-        counts=m["counts"],
+        counts=m.get("counts", {label: entry["count"] for label, entry in sources.items()}),
     )
 
 

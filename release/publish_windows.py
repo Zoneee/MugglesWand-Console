@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 from zipfile import ZipFile
 
-from build_windows import ARCHIVE, MAX_BYTES, RELEASE, git, is_digest, package_fingerprint, read, sha
+from build_windows import (ARCHIVE, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, git, is_digest,
+                           package_fingerprint, read, sha, validate_package_members)
 
 
 def validated_candidate(folder, commit):
@@ -22,38 +23,47 @@ def validated_candidate(folder, commit):
             or digest != receipt.get("zip_sha256")
             or receipt.get("console_commit") != commit
             or receipt.get("gui") != "passed"
-            or receipt.get("offline_training_and_compile") != "passed"
-            or not is_digest(receipt.get("model_bundle_sha256"))
-            or not is_digest(receipt.get("firmware_sha256"))):
+            or receipt.get("package_layout") != PACKAGE_LAYOUT
+            or receipt.get("offline_training") != "passed"
+            or receipt.get("model_protocol") != "passed"
+            or receipt.get("protocol_evidence", {}).get("model_install_version") != 1
+            or not is_digest(receipt.get("model_bundle_sha256"))):
         raise ValueError("Windows ZIP size, digest, revision, or offline validation receipt does not match")
     with ZipFile(zip_path) as bundle:
         provenance = json.loads(bundle.read("BUNDLE.json"))
+        validate_package_members(bundle.namelist())
     if provenance.get("test_only"):
         raise ValueError("An internal rehearsal ZIP cannot be published")
     fingerprint = package_fingerprint()
     if (provenance.get("console_commit") != commit
             or receipt.get("package_fingerprint") != fingerprint
             or provenance.get("package_fingerprint") != fingerprint
-            or provenance.get("firmware", {}).get("commit") != receipt.get("firmware_commit")):
+            or provenance.get("layout") != PACKAGE_LAYOUT
+            or "firmware" in provenance or "platformio" in provenance):
         raise ValueError("ZIP provenance differs from the Windows receipt or source checkout")
-    return zip_path, size, digest, fingerprint, receipt["firmware_commit"]
+    return zip_path, size, digest, fingerprint
 
 
-def verify_acceptance(fingerprint, firmware_commit):
+def verify_acceptance(fingerprint, zip_sha256):
     path = RELEASE / "windows-acceptance.json"
     if not path.is_file():
         raise ValueError("Missing clean Windows and real-wand release acceptance record")
     evidence = read(path)
     steps = ("clean_windows", "internet_disconnected_lan_available", "capture_and_cpu_training",
-             "personal_model_compile", "explicit_ota_and_identity_readback",
+             "separate_base_firmware_ota_and_identity_readback", "model_install_v1_and_active_digest_readback",
              "console_closed_pc_disconnected_wand_rebooted", "unseen_gestures_with_wand_feedback")
     if (evidence.get("package_fingerprint") != fingerprint
-            or evidence.get("firmware_commit") != firmware_commit
-            or not is_digest(evidence.get("tested_zip_sha256"))
+            or evidence.get("tested_zip_sha256") != zip_sha256
+            or not is_digest(evidence.get("firmware_commit"), 40)
+            or not is_digest(evidence.get("standalone_firmware_sha256"))
             or not all(evidence.get(key) is True for key in steps)
             or not all(isinstance(evidence.get(key), str) and evidence[key].strip()
                        for key in ("accepted_by", "accepted_at", "evidence"))):
         raise ValueError("Clean Windows or real-wand acceptance is incomplete or for different build inputs")
+    firmware = evidence["firmware_commit"]
+    comparison = json.loads(gh("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main"))
+    if comparison.get("status") not in ("identical", "ahead") or comparison.get("merge_base_commit", {}).get("sha") != firmware:
+        raise ValueError("Accepted base firmware commit is not on the official firmware main branch")
 
 
 def gh(*args):
@@ -135,8 +145,8 @@ if __name__ == "__main__":
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     try:
-        zip_path, size, digest, fingerprint, firmware = validated_candidate(args.candidate, args.commit)
-        verify_acceptance(fingerprint, firmware)
+        zip_path, size, digest, fingerprint = validated_candidate(args.candidate, args.commit)
+        verify_acceptance(fingerprint, digest)
         if args.publish:
             publish(os.environ["GITHUB_REPOSITORY"], args.commit, zip_path, size, digest)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
