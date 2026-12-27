@@ -1,5 +1,6 @@
 """Publication cannot advance without the exact tested asset and release inputs."""
 import json
+from importlib.metadata import PathDistribution
 import os
 from pathlib import Path
 import sys
@@ -36,6 +37,55 @@ class ReleaseGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "2 GiB"):
                 build.zip_release(folder, archive)
         self.assertFalse(archive.exists())
+
+    def test_source_license_is_packaged_only_for_the_exact_locked_wheel(self):
+        dist_info = self.folder / "site/keras-3.16.0.dist-info"
+        dist_info.mkdir(parents=True)
+        (dist_info / "METADATA").write_text(
+            "Name: keras\nVersion: 3.16.0\nLicense: Apache License 2.0\n", encoding="utf-8")
+        installed = [PathDistribution(dist_info)]
+        stage = self.folder / "bundle"
+        output = stage / "licenses/training"
+        pin = build.read(build.RELEASE / "windows-inputs.json")["wheel_licenses"]["keras"]
+        report = {"install": [{"metadata": {"name": "keras", "version": "3.16.0"}, "download_info": {
+            "url": pin["wheel_url"], "archive_info": {"hashes": {"sha256": pin["wheel_sha256"]}},
+        }}]}
+        material = self.folder / "upstream-LICENSE"
+        # The fixture stands in for bytes received at the pinned HTTPS URL.
+        material.write_bytes(b"upstream license fixture\n")
+        fixture_pin = dict(pin, sha256=build.sha(material))
+
+        def download(url, path):
+            self.assertEqual(url, pin["source"])
+            path.write_bytes(material.read_bytes())
+
+        with patch.object(build, "download", side_effect=download):
+            inventory = build.licenses_for_wheels(
+                installed, output, upstream={"keras": fixture_pin}, pip_report=report)
+        build.write(stage / "BUNDLE.json", {"training_wheels": inventory})
+        archive = self.folder / build.ARCHIVE
+        build.zip_release(stage, archive)
+        with ZipFile(archive) as zipped:
+            evidence = json.loads(zipped.read("BUNDLE.json"))["training_wheels"][0]["upstream_license"]
+            self.assertEqual(evidence["wheel_sha256"], pin["wheel_sha256"])
+            self.assertEqual(evidence["source"], pin["source"])
+            self.assertEqual(evidence["sha256"], fixture_pin["sha256"])
+            self.assertEqual(zipped.read("licenses/" + evidence["path"]), material.read_bytes())
+
+        with self.assertRaisesRegex(ValueError, "No redistribution notice found for keras"):
+            build.licenses_for_wheels(installed, output, pip_report=report)
+        report["install"][0]["download_info"]["archive_info"]["hashes"]["sha256"] = "0" * 64
+        with patch.object(build, "download") as fetch:
+            with self.assertRaisesRegex(ValueError, "Installed wheel does not match"):
+                build.licenses_for_wheels(installed, output, upstream={"keras": fixture_pin}, pip_report=report)
+            fetch.assert_not_called()
+        report["install"][0]["download_info"]["archive_info"]["hashes"]["sha256"] = pin["wheel_sha256"]
+        with patch.object(build, "download", side_effect=download):
+            with self.assertRaisesRegex(ValueError, "Upstream license digest mismatch"):
+                build.licenses_for_wheels(installed, output, upstream={"keras": pin}, pip_report=report)
+        with patch.object(build, "download", side_effect=FileNotFoundError("upstream LICENSE unavailable")):
+            with self.assertRaisesRegex(FileNotFoundError, "LICENSE unavailable"):
+                build.licenses_for_wheels(installed, output, upstream={"keras": pin}, pip_report=report)
 
     def test_exact_receipt_provenance_and_bytes_are_required(self):
         commit, fingerprint = "a" * 40, "b" * 64

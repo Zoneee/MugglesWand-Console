@@ -5,6 +5,16 @@
     "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
   },
   "msvc": null,
+  "wheel_licenses": {
+    "keras": {
+      "version": "3.16.0",
+      "declared_license": "Apache License 2.0",
+      "wheel_url": "https://files.pythonhosted.org/packages/44/1b/a39e8a195097275c7afde76c67243b5db7dcd9bbafc4b7c5c94cb4fec22f/keras-3.16.0-py3-none-any.whl",
+      "wheel_sha256": "f79877ec97dd8c654dd1ac35f8ed4fa28f0bd35997789ee34d16543457089f88",
+      "source": "https://raw.githubusercontent.com/keras-team/keras/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE",
+      "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+    }
+  },
   "default_data": {
     "repository": "zou-shui/MugglesWand",
     "commit": "df62e089a2a4fc6270df12316f3fd0c74acd0cf4",

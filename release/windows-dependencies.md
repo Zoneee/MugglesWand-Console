@@ -36,6 +36,8 @@ Community 的 **Distributable Code** 条款允许将清单所列二进制随自�
 
 公开分发仍需由实际发布方确认 Community 条款适用和接受安排，并说明如何在对外提供 Console ZIP 时履行 REDIST 的分发要求。技术输入可在托管构建机获取，授权也不绑定到个人物理设备。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution#visual-c-runtime-files)
 
+技术记录的 `proposed_release_lock` 已固定实际 DLL 版本、REDIST 目录、Community 官方条款文档和文档摘要。拟锁的 `source` 采用同一记录的官方 VSIX URL，`files` 使用该记录中每个文件名及其 `sha256`。发行者核对适用条款和分发安排后才能补充 `redistribution_basis` 和启用正式 `windows-inputs.json` 的 `msvc` 条目。当前该条目为空，技术记录不参与正式打包门禁。 [VSIX 与拟锁数据](windows-community-redist-probe.json)
+
 ## PlatformIO 公开基线
 
 独立探针使用公开固件 `dfa0328f081970271dfa4071a8a0bcbd7d5819ac` 的 `esp32-s3-fh4r2` 环境，Core 6.1.18，平台 espressif32 7.0.1，板型 `esp32-s3-devkitc-1`，框架 Arduino。在线阶段使用构建机的 Python 和 pip 完成 esptool 的预装钩子。搬移阶段仅测试压缩到组件 ZIP 中的解释器、平台、工具、固件源码和板型库。测试不使用上一次构建、原下载缓存或安装到系统的 PlatformIO。包内 Python 禁止发起网络访问，Windows 出站规则阻止搬移后的可执行文件联网。 [公开固件配置](https://github.com/zou-shui/MugglesWand-src/blob/dfa0328f081970271dfa4071a8a0bcbd7d5819ac/platformio.ini) [Espressif32 平台定义](https://github.com/platformio/platform-espressif32/blob/11f8c40be7591c82858b6f7cd310cb166a5d2e3e/platform.json) [PlatformIO 预装入口](https://docs.platformio.org/en/latest/core/userguide/pkg/cmd_install.html)
@@ -79,7 +81,11 @@ Windows 日志验证了 GCC 8.4.0 的 `esp-2021r2-patch5` 工具链。Espressif 
 
 ## 拆分后的软件发布验收
 
-正式 Windows 程序包只包含 Console 与离线训练运行依赖。基础固件及其工具链由固件项目管理。程序 ZIP 发布仍需发行者确认 Community 条款及对外分发安排，并收录随包依赖的许可材料。演练中发现 Keras 3.16.0 的 wheel 缺少打包器可识别的许可文件，已核对该版本公开标签中的 Apache 许可证来源，正式包须纳入对应文本并复核其他轮包的声明。 [Keras 3.16.0 对应许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE)
+正式 Windows 程序包只包含 Console 与离线训练运行依赖。基础固件及其工具链由固件项目管理。程序 ZIP 发布仍需发行者确认 Community 条款及对外分发安排，并收录随包依赖的许可材料。
+
+Keras 3.16.0 的 PyPI wheel 和源码包均没有独立的 `LICENSE` 或 `NOTICE`，wheel 元数据声明 Apache License 2.0，项目链接指向 `keras-team/keras`。上游 `v3.16.0` 标签对应 `fc7249af7e57c4046aae39f0ac2edd3983ebe441`，包含 `LICENSE`，没有独立的 `NOTICE`。wheel 中 509 个 `keras/src` 下的 Python 文件与该提交逐字节一致。该标签的打包脚本只将 `pyproject.toml`、`README.md` 和库目录复制到构建目录。 [PyPI 发布与文档](https://pypi.org/project/keras/3.16.0/#files) [上游固定许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE) [上游打包脚本](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/pip_build.py)
+
+正式打包和内部演练均从 pip 安装回执核对 wheel 的固定 URL 和 SHA-256，再取回固定提交中未经改写的 `LICENSE`，校验其摘要后收录到 `licenses/training/keras-3.16.0/LICENSE`。清单 `BUNDLE.json` 记录原件来源、摘要和 ZIP 内路径。wheel 或许可来源缺失、摘要不符都会导致打包失败。 [固定输入](windows-inputs.json)
 
 Linux 和 Windows 单测通过后，发布任务校验同一正式 ZIP 的开窗、断网 CPU 训练和模型协议回环回执。回执必须与实际 ZIP 的 SHA-256、打包指纹和 Console 提交一致。
 

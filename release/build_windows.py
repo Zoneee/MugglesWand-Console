@@ -125,7 +125,26 @@ def stage_defaults(record, project):
     return {"url": base, "sha256_by_file": hashes, **record}
 
 
-def licenses_for_wheels(installed, output):
+def stage_upstream_license(metadata, record, report, target):
+    name, version = metadata["Name"], metadata["Version"]
+    wheel = next((item for item in report.get("install", [])
+                  if item["metadata"]["name"].casefold() == name.casefold()), {})
+    download_info = wheel.get("download_info", {})
+    if (wheel.get("metadata", {}).get("version") != version
+            or metadata["License"] != record["declared_license"]
+            or download_info.get("url") != record["wheel_url"]
+            or not is_digest(record["wheel_sha256"])
+            or download_info.get("archive_info", {}).get("hashes", {}).get("sha256") != record["wheel_sha256"]):
+        raise ValueError(f"Installed wheel does not match the upstream license pin for {name} {version}")
+    if not record["source"].startswith("https://") or not is_digest(record["sha256"]):
+        raise ValueError(f"Missing pinned upstream license source or digest for {name} {version}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    download(record["source"], target)
+    if sha(target) != record["sha256"]:
+        raise ValueError(f"Upstream license digest mismatch for {name} {version}")
+
+
+def licenses_for_wheels(installed, output, *, upstream=None, pip_report=None):
     recorded = []
     for distribution in installed:
         metadata = distribution.metadata
@@ -142,6 +161,14 @@ def licenses_for_wheels(installed, output):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item.locate(), target)
             entries.append(target.relative_to(output.parent).as_posix())
+        provenance = {}
+        pin = (upstream or {}).get(name.casefold())
+        if pin and pin["version"] == version:
+            target = output / f"{name}-{version}" / "LICENSE"
+            stage_upstream_license(metadata, pin, pip_report or {}, target)
+            relative = target.relative_to(output.parent).as_posix()
+            entries.append(relative)
+            provenance["upstream_license"] = {"path": relative, **pin}
         if not entries:
             license_text = metadata.get("License-Expression") or metadata.get("License")
             if not license_text or "\n" not in license_text:
@@ -151,7 +178,7 @@ def licenses_for_wheels(installed, output):
             target.write_text(license_text + "\n", encoding="utf-8")
             entries.append(target.relative_to(output.parent).as_posix())
         recorded.append({"name": name, "version": version, "source": f"https://pypi.org/project/{name}/{version}/",
-                         "licenses": sorted(entries)})
+                         "licenses": sorted(entries), **provenance})
     return sorted(recorded, key=lambda item: item["name"].casefold())
 
 
@@ -254,8 +281,9 @@ def assemble_portable(inputs, temporary, *, prepare_runtime, test_only=False):
     with ZipFile(embed) as zipped:
         zipped.extractall(python_home)
     site = python_home / "Lib/site-packages"
+    pip_report = temporary / "training-wheel-install.json"
     run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-        "--no-compile", "--only-binary=:all:", "--require-hashes", "--target", site,
+        "--no-compile", "--only-binary=:all:", "--require-hashes", "--report", pip_report, "--target", site,
         "-r", RELEASE / "windows-requirements.txt")
     (python_home / "python312._pth").write_text(
         "python312.zip\n.\nLib/site-packages\n"
@@ -271,21 +299,14 @@ def assemble_portable(inputs, temporary, *, prepare_runtime, test_only=False):
     gui_names = set(re.findall(r"(?m)^([\w-]+)==", (RELEASE / "windows-gui-requirements.txt").read_text()))
     gui_wheels = [dist for dist in distributions()
                   if dist.metadata["Name"].lower().replace("_", "-") in gui_names]
-    def wheel_notices(installed, group):
-        try:
-            return licenses_for_wheels(installed, notices / group)
-        except ValueError as error:
-            if not test_only:
-                raise
-            print(f"Rehearsal license inventory incomplete ({group}): {error}", flush=True)
-            return {"unverified": str(error)}
-
     write(bundle / "BUNDLE.json", {
         "console_commit": git("rev-parse", "HEAD"), "package_fingerprint": package_fingerprint(),
         "test_only": test_only, "layout": PACKAGE_LAYOUT, "python": metadata,
         "msvc": inputs["msvc"], "default_data": data_source,
-        "training_wheels": wheel_notices(distributions(path=[str(site)]), "training"),
-        "gui_wheels": wheel_notices(gui_wheels, "gui"),
+        "training_wheels": licenses_for_wheels(
+            distributions(path=[str(site)]), notices / "training",
+            upstream=inputs.get("wheel_licenses"), pip_report=read(pip_report)),
+        "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
     })
     validate_package_members(path.relative_to(bundle).as_posix() for path in bundle.rglob("*"))
     return bundle
