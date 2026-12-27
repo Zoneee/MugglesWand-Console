@@ -66,7 +66,8 @@ def source_paths():
 
 def package_fingerprint():
     paths = [*source_paths(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
-             RELEASE / "windows-inputs.json", Path(__file__).resolve()]
+             RELEASE / "windows-inputs.json", Path(__file__).resolve(),
+             *sorted((RELEASE / "pyinstaller-hooks").glob("hook-*.py"))]
     digest = sha256()
     for name in sorted(path.relative_to(ROOT).as_posix() for path in paths):
         blob = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:" + name])
@@ -288,6 +289,7 @@ def assemble_portable(inputs, temporary, *, prepare_runtime, prepare_toolchain, 
         raise ValueError("Build the ZIP from a clean, committed Console checkout")
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
         "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
+        "--additional-hooks-dir", RELEASE / "pyinstaller-hooks",
         "--workpath", temporary / "freeze", "--specpath", temporary,
         "--distpath", temporary / "dist", ROOT / "main.py", cwd=ROOT)
     bundle = temporary / "dist/MugglesWand-Console"
