@@ -67,3 +67,12 @@ Windows 日志验证了 GCC 8.4.0 的 `esp-2021r2-patch5` 工具链。Espressif 
 - esptool 的 PlatformIO 包 `2.41100.260830` 报告上游 `4.11.0`。应分别核对源码和预装钩子写入的 `_contrib` 轮包。Arduino ESP32、ESPAsyncWebServer 和 ElegantOTA 也需保留相应的许可材料和源码安排。Windows 基线同时安装了 ESPAsyncWebServer 3.12.0 与 3.12.1，最终清单要以兼容固件实际解析和随包分发的文件为准。 [esptool 4.11.0](https://github.com/espressif/esptool/releases/tag/v4.11.0) [Arduino ESP32 许可](https://github.com/espressif/arduino-esp32/blob/dcc1105b/LICENSE.md) [ESPAsyncWebServer 注册表](https://api.registry.platformio.org/v3/packages/esp32async/library/ESPAsyncWebServer) [ElegantOTA 注册表](https://api.registry.platformio.org/v3/packages/ayushsharma82/library/ElegantOTA)
 
 公开基线缺少模型配置头和光绘清单。它可验证共用工具链的准备和搬移，但无法验证最终的个人模型编译、完整 ZIP、OTA 与真机验收。对应发布锁保持空缺，正式 ZIP 仍检查所有必需输入。
+
+
+## 配套固件公开草稿的预发布验证
+
+上游 PR #2 公开候选 `d5f66e9fcc85c0b90927fab83c2cac74e0566375` 的 `platformio.ini` 与旧基线字节一致，候选新增了配套的模型配置头与光绘清单。Windows runner 从搬移后的组件 ZIP 在 202 条出站阻断规则下完成原始候选和合成模型固件的编译。原始候选 1,702,912 字节，合成模型镜像 1,709,680 字节，两套 OTA 分区各 1,966,080 字节。镜像检查确认合成的 TFLite 原始字节、模型 SHA-256、模型包 SHA-256、V3 预处理标识及摘要、光绘库标识均在最终镜像中。17 个已安装的平台、工具和库目录都匹配到注册表发布归档。该记录保留为测试证据。 [固件草稿](https://github.com/zou-shui/MugglesWand-src/pull/2) [Windows 断网验证](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665303) [版本、哈希及镜像证据](evidence/windows-firmware-draft-d5f66e9.json)
+
+同一次 CI 在 runner 重取了 Community CRT 组件，五个文件与正式渠道 runner REDIST 原件逐个哈希一致。runner 临时整包实测 1,106,700,139 字节。223 条出站规则生效后，解压出的 Console 成功开窗，TensorFlow CPU 验证从包内加载了 CRT。整包冒烟曾在光绘元数据读取时提前引入 Pillow 并停止。已将 Pillow 导入移至需要渲染的代码，并使用无 Pillow 的 Python 实测从候选清单生成光绘编译目录。同一整包冒烟仍需在 Windows CI 复跑。 [整包演练日志](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665037)
+
+正式候选仍需要上游合入的兼容固件提交、最终工具链和对应源码清单、发行者确认 Community 条款及对外分发安排，以及完成依赖许可材料收录。演练中发现 Keras 3.16.0 的 wheel 缺少打包器可识别的许可文件，已核对该版本公开标签中的 Apache 许可证来源，正式包须纳入对应文本并复核其他轮包的声明。整包冒烟的通过也不能替代干净 Windows 和真机 OTA 闭环验收。 [Keras 3.16.0 对应许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE)
