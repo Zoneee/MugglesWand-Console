@@ -13,6 +13,23 @@
       "wheel_sha256": "f79877ec97dd8c654dd1ac35f8ed4fa28f0bd35997789ee34d16543457089f88",
       "source": "https://raw.githubusercontent.com/keras-team/keras/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE",
       "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+    },
+    "tensorboard-data-server": {
+      "version": "0.7.2",
+      "declared_license": "Apache 2.0",
+      "wheel_url": "https://files.pythonhosted.org/packages/7a/13/e503968fefabd4c6b2650af21e110aa8466fe21432cd7c43a84577a89438/tensorboard_data_server-0.7.2-py3-none-any.whl",
+      "wheel_sha256": "7e0610d205889588983836ec05dc098e80f97b7e7bbff7e994ebb78f578d0ddb",
+      "source": "https://raw.githubusercontent.com/tensorflow/tensorboard/81150b898a306b89cde90e949358c2eefe018eaa/LICENSE",
+      "sha256": "d7c9068d896188264b60827b8cd1e25fdb9f5b5cad0b1589e90b96c87729c404"
+    },
+    "tensorflow-cpu": {
+      "version": "2.18.1",
+      "declared_license": "Apache 2.0",
+      "wheel_url": "https://files.pythonhosted.org/packages/ec/90/dbdcabae28c266b160142f7598a8b0ccf24077fe6928b645a27980e46a51/tensorflow_cpu-2.18.1-cp312-cp312-win_amd64.whl",
+      "wheel_sha256": "ed1821ea6f836d6738f4c6edc5338312067fbb7ad0e12a6b2335ea78aaf4f418",
+      "source": "https://files.pythonhosted.org/packages/ec/90/dbdcabae28c266b160142f7598a8b0ccf24077fe6928b645a27980e46a51/tensorflow_cpu-2.18.1-cp312-cp312-win_amd64.whl",
+      "wheel_member": "tensorflow/include/LICENSE",
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747"
     }
   },
   "default_data": {

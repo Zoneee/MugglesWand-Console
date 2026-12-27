@@ -125,7 +125,8 @@ def stage_defaults(record, project):
     return {"url": base, "sha256_by_file": hashes, **record}
 
 
-def stage_upstream_license(metadata, record, report, target):
+def stage_pinned_wheel_license(distribution, record, report, target):
+    metadata = distribution.metadata
     name, version = metadata["Name"], metadata["Version"]
     wheel = next((item for item in report.get("install", [])
                   if item["metadata"]["name"].casefold() == name.casefold()), {})
@@ -135,16 +136,20 @@ def stage_upstream_license(metadata, record, report, target):
             or download_info.get("url") != record["wheel_url"]
             or not is_digest(record["wheel_sha256"])
             or download_info.get("archive_info", {}).get("hashes", {}).get("sha256") != record["wheel_sha256"]):
-        raise ValueError(f"Installed wheel does not match the upstream license pin for {name} {version}")
+        raise ValueError(f"Installed wheel does not match the license pin for {name} {version}")
     if not record["source"].startswith("https://") or not is_digest(record["sha256"]):
-        raise ValueError(f"Missing pinned upstream license source or digest for {name} {version}")
+        raise ValueError(f"Missing pinned license source or digest for {name} {version}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    download(record["source"], target)
+    if member := record.get("wheel_member"):
+        original = source_file(distribution.locate_file(""), member)
+        shutil.copyfile(original, target)
+    else:
+        download(record["source"], target)
     if sha(target) != record["sha256"]:
-        raise ValueError(f"Upstream license digest mismatch for {name} {version}")
+        raise ValueError(f"Pinned license digest mismatch for {name} {version}")
 
 
-def licenses_for_wheels(installed, output, *, upstream=None, pip_report=None):
+def licenses_for_wheels(installed, output, *, pins=None, pip_report=None):
     recorded = []
     for distribution in installed:
         metadata = distribution.metadata
@@ -162,13 +167,13 @@ def licenses_for_wheels(installed, output, *, upstream=None, pip_report=None):
             shutil.copy2(item.locate(), target)
             entries.append(target.relative_to(output.parent).as_posix())
         provenance = {}
-        pin = (upstream or {}).get(name.casefold())
+        pin = (pins or {}).get(name.casefold().replace("_", "-"))
         if pin and pin["version"] == version:
             target = output / f"{name}-{version}" / "LICENSE"
-            stage_upstream_license(metadata, pin, pip_report or {}, target)
+            stage_pinned_wheel_license(distribution, pin, pip_report or {}, target)
             relative = target.relative_to(output.parent).as_posix()
             entries.append(relative)
-            provenance["upstream_license"] = {"path": relative, **pin}
+            provenance["pinned_license"] = {"path": relative, **pin}
         if not entries:
             license_text = metadata.get("License-Expression") or metadata.get("License")
             if not license_text or "\n" not in license_text:
@@ -305,7 +310,7 @@ def assemble_portable(inputs, temporary, *, prepare_runtime, test_only=False):
         "msvc": inputs["msvc"], "default_data": data_source,
         "training_wheels": licenses_for_wheels(
             distributions(path=[str(site)]), notices / "training",
-            upstream=inputs.get("wheel_licenses"), pip_report=read(pip_report)),
+            pins=inputs.get("wheel_licenses"), pip_report=read(pip_report)),
         "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
     })
     validate_package_members(path.relative_to(bundle).as_posix() for path in bundle.rglob("*"))

@@ -61,12 +61,12 @@ class ReleaseGateTests(unittest.TestCase):
 
         with patch.object(build, "download", side_effect=download):
             inventory = build.licenses_for_wheels(
-                installed, output, upstream={"keras": fixture_pin}, pip_report=report)
+                installed, output, pins={"keras": fixture_pin}, pip_report=report)
         build.write(stage / "BUNDLE.json", {"training_wheels": inventory})
         archive = self.folder / build.ARCHIVE
         build.zip_release(stage, archive)
         with ZipFile(archive) as zipped:
-            evidence = json.loads(zipped.read("BUNDLE.json"))["training_wheels"][0]["upstream_license"]
+            evidence = json.loads(zipped.read("BUNDLE.json"))["training_wheels"][0]["pinned_license"]
             self.assertEqual(evidence["wheel_sha256"], pin["wheel_sha256"])
             self.assertEqual(evidence["source"], pin["source"])
             self.assertEqual(evidence["sha256"], fixture_pin["sha256"])
@@ -77,15 +77,43 @@ class ReleaseGateTests(unittest.TestCase):
         report["install"][0]["download_info"]["archive_info"]["hashes"]["sha256"] = "0" * 64
         with patch.object(build, "download") as fetch:
             with self.assertRaisesRegex(ValueError, "Installed wheel does not match"):
-                build.licenses_for_wheels(installed, output, upstream={"keras": fixture_pin}, pip_report=report)
+                build.licenses_for_wheels(installed, output, pins={"keras": fixture_pin}, pip_report=report)
             fetch.assert_not_called()
         report["install"][0]["download_info"]["archive_info"]["hashes"]["sha256"] = pin["wheel_sha256"]
         with patch.object(build, "download", side_effect=download):
-            with self.assertRaisesRegex(ValueError, "Upstream license digest mismatch"):
-                build.licenses_for_wheels(installed, output, upstream={"keras": pin}, pip_report=report)
+            with self.assertRaisesRegex(ValueError, "Pinned license digest mismatch"):
+                build.licenses_for_wheels(installed, output, pins={"keras": pin}, pip_report=report)
         with patch.object(build, "download", side_effect=FileNotFoundError("upstream LICENSE unavailable")):
             with self.assertRaisesRegex(FileNotFoundError, "LICENSE unavailable"):
-                build.licenses_for_wheels(installed, output, upstream={"keras": pin}, pip_report=report)
+                build.licenses_for_wheels(installed, output, pins={"keras": pin}, pip_report=report)
+
+    def test_license_outside_dist_info_comes_from_the_pinned_wheel_member(self):
+        site = self.folder / "site"
+        dist_info = site / "tensorflow_cpu-2.18.1.dist-info"
+        dist_info.mkdir(parents=True)
+        (dist_info / "METADATA").write_text(
+            "Name: tensorflow_cpu\nVersion: 2.18.1\nLicense: Apache 2.0\n", encoding="utf-8")
+        installed = [PathDistribution(dist_info)]
+        pin = build.read(build.RELEASE / "windows-inputs.json")["wheel_licenses"]["tensorflow-cpu"]
+        report = {"install": [{"metadata": {"name": "tensorflow_cpu", "version": "2.18.1"}, "download_info": {
+            "url": pin["wheel_url"], "archive_info": {"hashes": {"sha256": pin["wheel_sha256"]}},
+        }}]}
+        member = site / pin["wheel_member"]
+        notices = self.folder / "licenses/training"
+        with patch.object(build, "download") as fetch:
+            with self.assertRaises(FileNotFoundError):
+                build.licenses_for_wheels(installed, notices, pins={"tensorflow-cpu": pin}, pip_report=report)
+            member.parent.mkdir(parents=True)
+            member.write_bytes(b"embedded license fixture\n")
+            with self.assertRaisesRegex(ValueError, "Pinned license digest mismatch"):
+                build.licenses_for_wheels(installed, notices, pins={"tensorflow-cpu": pin}, pip_report=report)
+            fixture = dict(pin, sha256=build.sha(member))
+            rows = build.licenses_for_wheels(
+                installed, notices, pins={"tensorflow-cpu": fixture}, pip_report=report)
+            fetch.assert_not_called()
+        evidence = rows[0]["pinned_license"]
+        self.assertEqual(evidence["wheel_member"], pin["wheel_member"])
+        self.assertEqual((notices.parent / evidence["path"]).read_bytes(), member.read_bytes())
 
     def test_exact_receipt_provenance_and_bytes_are_required(self):
         commit, fingerprint = "a" * 40, "b" * 64

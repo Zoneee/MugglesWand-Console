@@ -87,6 +87,8 @@ Keras 3.16.0 的 PyPI wheel 和源码包均没有独立的 `LICENSE` 或 `NOTICE
 
 正式打包和内部演练均从 pip 安装回执核对 wheel 的固定 URL 和 SHA-256，再取回固定提交中未经改写的 `LICENSE`，校验其摘要后收录到 `licenses/training/keras-3.16.0/LICENSE`。清单 `BUNDLE.json` 记录原件来源、摘要和 ZIP 内路径。wheel 或许可来源缺失、摘要不符都会导致打包失败。 [固定输入](windows-inputs.json)
 
+严格演练也覆盖 TensorBoard Data Server 0.7.2 与 TensorFlow CPU 2.18.1。TensorBoard Data Server 的 `py3-none-any` wheel 没有原生服务器和独立许可文件，唯一的 Python 文件与官方 0.7.2 发布提交逐字节一致。使用该提交的 Apache 2.0 `LICENSE` 原件。Windows 的 TensorFlow CPU wheel 将 `LICENSE` 放在 `tensorflow/include/LICENSE`，包内还带有 20 个位于原依赖目录的许可文件。打包器使用同一安装回执核验 wheel，复制已核对摘要的根许可到随包许可目录，原依赖目录和其中的许可仍随 wheel 保留。 [TensorBoard Data Server 发行](https://pypi.org/project/tensorboard-data-server/0.7.2/#files) [对应上游 LICENSE](https://github.com/tensorflow/tensorboard/blob/81150b898a306b89cde90e949358c2eefe018eaa/LICENSE) [TensorFlow CPU 发行](https://pypi.org/project/tensorflow-cpu/2.18.1/#files)
+
 Linux 和 Windows 单测通过后，发布任务校验同一正式 ZIP 的开窗、断网 CPU 训练和模型协议回环回执。回执必须与实际 ZIP 的 SHA-256、打包指纹和 Console 提交一致。
 
 [软件验收记录](windows-acceptance.json) 记录两个公开候选的主机联调。真实 Console 客户端对固件的 HTTP、模型存储和启动推理代码完成六组测试、55 次回环请求，覆盖写入待激活、重启回读、丢响应、重试和拒绝。主机适配层用回环 HTTP、文件模拟闪存和进程重启提供运行环境。验收记录的 `host_integration.firmware_commit` 是实测提交，顶层 `firmware_commit` 是正式固件锁，目前为空。上游合入实测提交后可固定该 SHA；如上游采用不同 SHA，须用新提交复测并更新联调证据。打包源码变化后也须刷新联调证据。真机 OTA、离线识别和掉电恢复标为未验证。 [配套固件草稿](https://github.com/zou-shui/MugglesWand-src/pull/2)

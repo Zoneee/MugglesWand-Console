@@ -60,7 +60,7 @@ def build_rehearsal(directory, runtime_probe):
         from collections import Counter
         sizes = Counter()
         for wheel in manifest["training_wheels"]:
-            if notice := wheel.get("upstream_license"):
+            if notice := wheel.get("pinned_license"):
                 digest = sha256(zipped.read("licenses/" + notice["path"])).hexdigest()
                 if digest != notice["sha256"]:
                     raise ValueError(f"Archived license differs from its pinned source: {notice['path']}")
