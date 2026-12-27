@@ -4,18 +4,10 @@ import sys
 import threading
 
 
-def exercise(bundle, report):
-    # Use the same resource resolver as the frozen executable, using its exact ZIP layout.
-    sys.frozen = True
-    sys.executable = str(bundle / "MugglesWand-Console.exe")
-    from app_paths import DATA_ROOT, FIRMWARE_DIR
+def seed_samples(directory):
     from dataset_v3 import save_attempt, validate_dataset
-    from deployment import _sha256, prepare_firmware, verify_built_identity
-    from model_package import validate_model_package
     from preprocessing_v3 import Filter
-    from workflow import atomic_json, train_dataset_v3
 
-    directory = DATA_ROOT / "离线验收 samples"
     directory.mkdir(parents=True)
     for label in range(13):
         for sample in range(3):
@@ -28,6 +20,19 @@ def exercise(bundle, report):
                 "mode": "manual", "frames": frames, "initial_state": Filter().state, "max_seconds": 3,
             }, save_sample=True)
     validate_dataset(directory, require_complete=True)
+
+
+def exercise(bundle, report):
+    # Use the same resource resolver as the frozen executable, using its exact ZIP layout.
+    sys.frozen = True
+    sys.executable = str(bundle / "MugglesWand-Console.exe")
+    from app_paths import DATA_ROOT, FIRMWARE_DIR
+    from deployment import _sha256, prepare_firmware, verify_built_identity
+    from model_package import validate_model_package
+    from workflow import atomic_json, train_dataset_v3
+
+    directory = DATA_ROOT / "离线验收 samples"
+    seed_samples(directory)
     cancel = threading.Event()
 
     def emit(event, **payload):

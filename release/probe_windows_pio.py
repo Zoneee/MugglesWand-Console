@@ -1,4 +1,4 @@
-"""Measure and relocate the public ESP32-S3 baseline without producing a release asset."""
+"""Measure the public firmware PR candidate without producing a release asset."""
 import argparse
 import json
 import os
@@ -7,12 +7,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from struct import Struct
 from zipfile import ZipFile
 
 from build_windows import BOARD, MAX_BYTES, RELEASE, ROOT, download, read, run, sha, stage_public_source, zip_release
 from compiler_paths import compiler_workspace
 
-BASELINE = "dfa0328f081970271dfa4071a8a0bcbd7d5819ac"
+PUBLIC_DRAFT = "d5f66e9fcc85c0b90927fab83c2cac74e0566375"
+PUBLIC_DRAFT_REPO = "Zoneee/MugglesWand-src"
 INI_SHA256 = "2f7b53235a3c7ab8e127bcd1d7d590b5219b5fba0f904b0caae2b6cab69ee054"
 
 
@@ -52,32 +55,20 @@ def compiler_probe(core, folder, env):
     print(f"Direct Xtensa compiler probe passed: {(folder / 'probe.o').stat().st_size} bytes", flush=True)
 
 
-def minimal_project(firmware, folder):
-    from configparser import ConfigParser
-
-    config = ConfigParser(interpolation=None, inline_comment_prefixes=(";",))
-    config.read(firmware / "platformio.ini", encoding="utf-8")
-    source = config[f"env:{BOARD}"]
-    keys = ("platform", "board", "framework", "board_build.partitions",
-            "board_upload.maximum_size", "board_upload.flash_size")
-    output = ConfigParser(interpolation=None)
-    output[f"env:{BOARD}"] = {key: source[key] for key in keys}
-    (folder / "src").mkdir(parents=True)
-    with (folder / "platformio.ini").open("w", encoding="ascii") as handle:
-        output.write(handle)
-    (folder / "src/main.cpp").write_text("#include <Arduino.h>\nvoid setup() {}\nvoid loop() {}\n", encoding="ascii")
-
-
-def stage_baseline(destination):
+def stage_candidate(destination):
     with tempfile.TemporaryDirectory(prefix="p-", dir=os.environ.get("RUNNER_TEMP")) as folder:
         temp = Path(folder)
         stage = temp / "staged"
         firmware = stage / "firmware"
-        stage_public_source({"repository": "zou-shui/MugglesWand-src", "commit": BASELINE,
+        source = stage_public_source({"repository": PUBLIC_DRAFT_REPO, "commit": PUBLIC_DRAFT,
                              "paths": ["platformio.ini", "src"], "licenses": ["LICENSE"]},
                             firmware, temp)
         if sha(firmware / "platformio.ini") != INI_SHA256:
-            raise ValueError("Public PlatformIO project does not match its pinned baseline")
+            raise ValueError("Public PlatformIO project does not match its pinned configuration")
+        for path in ("src/Model/gesture_model_profile.h", "src/APP/pov-library.json"):
+            if not (firmware / path).is_file():
+                raise ValueError(f"Public firmware candidate is missing {path}")
+        print(json.dumps({"probe_source": source, "platformio_ini_sha256": INI_SHA256}), flush=True)
         python = stage / "python/python.exe"
         embedding = read(RELEASE / "windows-inputs.json")["python"]
         archive = temp / "python.zip"
@@ -123,41 +114,125 @@ def stage_baseline(destination):
         if old_build.exists():
             shutil.rmtree(old_build)
         zip_release(staged, destination)
-        print(f"Baseline component ZIP: {destination.stat().st_size} bytes, "
+        print(f"Candidate component ZIP: {destination.stat().st_size} bytes, "
               f"below {MAX_BYTES} bytes, sha256:{sha(destination)}", flush=True)
 
 
-def compile_moved(directory):
-    with compiler_workspace(directory) as short:
-        compile_mapped_baseline(short)
+def partition_slots(path):
+    entry = Struct("<HBBLL16sL")
+    content = path.read_bytes()
+    slots = []
+    for offset in range(0, len(content) - entry.size + 1, entry.size):
+        magic, kind, subtype, address, size, label, _flags = entry.unpack_from(content, offset)
+        if magic in (0xffff, 0xebeb):
+            break
+        if magic != 0x50aa:
+            raise ValueError(f"Unexpected partition table record at {offset}: 0x{magic:x}")
+        if kind == 0 and subtype in (0x10, 0x11):
+            slots.append({"slot": subtype - 0x10, "label": label.rstrip(b"\0").decode("ascii"),
+                          "offset": address, "bytes": size})
+    if sorted(slot["slot"] for slot in slots) != [0, 1]:
+        raise ValueError("Expected exactly two ESP32 OTA application partitions")
+    return slots
 
 
-def compile_mapped_baseline(directory):
+def verify_image(image, partitions, identifiers, model=None):
+    from deployment import OTA_PARTITION_BYTES, _validate_firmware
+
+    slots = partition_slots(partitions)
+    _validate_firmware(image)
+    content = image.read_bytes()
+    for slot in slots:
+        if slot["bytes"] != OTA_PARTITION_BYTES or len(content) > slot["bytes"]:
+            raise ValueError(f"Firmware or Console capacity differs from OTA partition: {slot}")
+    for name, value in identifiers.items():
+        if not value or value.encode("ascii") + b"\0" not in content:
+            raise ValueError(f"Firmware missing exact embedded {name}: {value}")
+    if model is not None and model not in content:
+        raise ValueError("Firmware is missing the exact trained TFLite bytes")
+    return {"bytes": len(content), "sha256": sha(image), "ota_slots": slots,
+            "ota_margin_bytes": min(slot["bytes"] for slot in slots) - len(content),
+            "embedded": identifiers}
+
+
+def compile_public(directory):
+    from pov_library import load_library
+
     python = directory / "python/python.exe"
     firmware = directory / "firmware"
-    if (firmware / ".pio/build").exists() or (directory / "platformio/.cache").exists():
-        raise ValueError("Moved baseline contains prior binaries or a network cache")
+    build = firmware / ".pio" / "build"
     core = directory / "platformio"
+    if build.exists() or (core / ".cache").exists():
+        raise ValueError("Moved candidate contains prior binaries or a network cache")
     env = environment(core)
     run(python, "-X", "utf8", ROOT / "pio_offline.py", "pkg", "list", "-d", firmware, "-e", BOARD, env=env)
-    print("Relocated component ZIP dependency readback passed with network blocked", flush=True)
     compiler_probe(core, directory / "direct", env)
+    run(python, "-X", "utf8", ROOT / "pio_offline.py", "run", "-j", "2", "-e", BOARD,
+        "-d", firmware, env=env)
+    profile = load_library(firmware / "src/APP/pov-library.json")
+    evidence = verify_image(build / BOARD / "firmware.bin", build / BOARD / "partitions.bin",
+                            {"pov_library_sha256": profile["pov_library_sha256"]})
+    print(json.dumps({"offline_public_firmware": PUBLIC_DRAFT, **evidence}), flush=True)
 
-    minimal = directory / "minimal"
-    minimal_project(firmware, minimal)
-    common = [str(python), "-X", "utf8", str(ROOT / "pio_offline.py"), "run", "-j", "2", "-e", BOARD, "-d"]
-    failures = []
-    for label, project in (("minimal same-board Arduino", minimal), ("full public baseline", firmware)):
-        result = subprocess.run([*common, str(project)], env=env, check=False)
-        if result.returncode:
-            failures.append(f"{label} ({result.returncode})")
-            print(f"Offline compile failed: {failures[-1]}", flush=True)
-        else:
-            image = project / ".pio/build" / BOARD / "firmware.bin"
-            print(f"Offline {label}: {image.stat().st_size} bytes, sha256:{sha(image)}", flush=True)
-    if failures:
-        raise ValueError("Offline compilation failed: " + ", ".join(failures))
 
+def compile_synthetic(directory, training_site):
+    import deployment
+    from model_package import validate_model_package
+    from pov_library import load_library
+    from smoke_windows import seed_samples
+    from training_recipe import build_recipe
+    from workflow import atomic_json
+
+    data = directory / "synthetic-capture"
+    seed_samples(data)
+    training = directory / "synthetic-training"
+    training.mkdir()
+    recipe = training / "training-recipe.json"
+    atomic_json(recipe, build_recipe(data, 3))
+    env = environment(directory / "platformio")
+    env.update(PYTHONPATH=str(training_site), CUDA_VISIBLE_DEVICES="-1",
+               TF_NUM_INTRAOP_THREADS="2", TF_NUM_INTEROP_THREADS="1")
+    run(sys.executable, "-X", "utf8", ROOT / "train_offline.py", "--data-dir", data,
+        "--output-dir", training, "--recipe", recipe, "--epochs", "1",
+        "--snapshot-sha256", sha(recipe), env=env)
+    result = training / "training-result.json"
+    package = validate_model_package(result)
+    if {entry["source"] for entry in package["training_recipe"]["class_sources"].values()} != {"personal"}:
+        raise ValueError("Synthetic training did not use generated samples for all 13 classes")
+    print(json.dumps({"synthetic_training": "passed", "recipe_sha256": sha(recipe),
+                      "model_sha256": package["model_sha256"],
+                      "model_bundle_sha256": package["model_bundle_sha256"]}), flush=True)
+
+    # Exercise the same isolated build branch as the desktop, with the probe's
+    # interpreter and tools instead of a release bundle.
+    deployment.BUNDLE = directory
+    deployment.CONSOLE_SCRIPTS = ROOT
+    deployment.bundled_python = lambda: directory / "python/python.exe"
+    firmware = directory / "firmware"
+    output = directory / "synthetic-build"
+    profile = load_library(firmware / "src/APP/pov-library.json")
+
+    def emit(event, **payload):
+        print(event, payload.get("message", ""), flush=True)
+
+    try:
+        image = deployment.prepare_firmware(firmware, result, output, threading.Event(), emit,
+                                            max_seconds=3, pov_library=profile, build_jobs=2)
+    except RuntimeError:
+        logfile = output / "build.log"
+        if logfile.is_file():
+            print(logfile.read_text(encoding="utf-8", errors="replace"), flush=True)
+        raise
+    build = read(output / "firmware.json")
+    deployment.verify_built_identity(build, package, 3)
+    if build["firmware_sha256"] != sha(image):
+        raise ValueError("Desktop build receipt does not match its firmware bytes")
+    evidence = verify_image(image, output / "source/.pio/build" / BOARD / "partitions.bin",
+                            {key: package[key] for key in ("model_sha256", "model_bundle_sha256",
+                                                          "preprocess_id", "preprocess_hash")}
+                            | {"pov_library_sha256": profile["pov_library_sha256"]},
+                            model=(result.parent / package["model_file"]).read_bytes())
+    print(json.dumps({"offline_synthetic_model_firmware": PUBLIC_DRAFT, **evidence}), flush=True)
 
 
 if __name__ == "__main__":
@@ -165,8 +240,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--stage", type=Path)
     mode.add_argument("--compile-moved", type=Path)
+    mode.add_argument("--compile-synthetic", type=Path)
+    parser.add_argument("--training-site", type=Path)
     args = parser.parse_args()
     if args.stage:
-        stage_baseline(args.stage)
+        stage_candidate(args.stage)
+    elif args.compile_moved:
+        with compiler_workspace(args.compile_moved) as short:
+            compile_public(short)
     else:
-        compile_moved(args.compile_moved)
+        if args.training_site is None:
+            parser.error("--compile-synthetic requires --training-site")
+        compile_synthetic(args.compile_synthetic, args.training_site)

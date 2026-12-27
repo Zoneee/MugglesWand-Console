@@ -53,7 +53,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Preload and rebuild the public ESP32-S3 baseline from a relocated component ZIP
+      - name: Rebuild the public firmware draft and a synthetic-model image offline from relocated tools
         shell: pwsh
         run: release/probe_windows_pio.ps1
 
