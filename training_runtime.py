@@ -191,7 +191,7 @@ def fetch(asset, target, cancel, emit):
 
 
 def member_path(item):
-    name = item.filename
+    name = item.orig_filename
     parts = name.split("/")
     if item.is_dir():
         parts.pop()
@@ -278,6 +278,17 @@ def verify_runtime(python, cancel, log):
             raise RuntimeError(f"训练组件 CPU 自检失败（{process.returncode}）。请确认已安装微软 x64 Visual C++ 运行库。\n{details}")
 
 
+def storage_path(path):
+    if os.name != "nt":
+        return path
+    path = str(path.absolute())
+    if path.startswith("\\\\?\\"):
+        return Path(path)
+    if path.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + path[2:])
+    return Path("\\\\?\\" + path)
+
+
 def prepare_training(cancel, emit, *, asset=None, cache=None):
     asset = asset or selected_asset()
     cache = cache if cache is not None else app_data() / "training"
@@ -292,7 +303,7 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
             if python := installed_python(asset, cache):
                 check_cancel(cancel)
                 return python
-            with tempfile.TemporaryDirectory(prefix=".prepare-", dir=final.parent) as scratch:
+            with tempfile.TemporaryDirectory(prefix=".prepare-", dir=storage_path(final.parent)) as scratch:
                 work = Path(scratch)
                 archive = work / ASSET
                 stage = work / "component"
@@ -301,17 +312,19 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
                 unpack(asset, archive, stage, cancel)
                 check_cancel(cancel)
                 emit("phase", message="正在验证本机 CPU 训练环境…")
-                verify_runtime(stage / "python/python.exe", cancel, work / "runtime.log")
+                interpreter = final.parent / work.name / "component/python/python.exe"
+                verify_runtime(interpreter, cancel, work / "runtime.log")
                 (stage / INSTALL_RECORD).write_text(json.dumps(asdict(asset)), encoding="utf-8")
                 check_cancel(cancel)
                 old = work / "previous"
-                if final.exists():
-                    final.rename(old)
+                destination = storage_path(final)
+                if destination.exists():
+                    destination.rename(old)
                 try:
-                    stage.rename(final)
+                    stage.rename(destination)
                 except OSError:
                     if old.exists():
-                        old.rename(final)
+                        old.rename(destination)
                     raise
         emit("phase", message="训练组件已就绪，继续本次训练。")
         return final / "python/python.exe"

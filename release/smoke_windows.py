@@ -266,11 +266,13 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
         with gui(port):
             for scenario in ("interrupted", "corrupt", "slow"):
                 switch(scenario)
+                wait_for("enabled retry", observe(task=None, training_ready=True))
                 click("start")
                 wait_for(scenario + " HTTP request", lambda: any(mode == scenario for mode, _ in requests))
                 if scenario == "slow":
                     wait_for("initial download byte count", status_contains(f"{asset.bytes:,} 字节"))
                     click("cancel")
+                    wait_for("the Cancel button action", observe(cancelled=True))
                     unblock.set()
                     wait_for("cancelled download", status_contains("已取消训练", idle=True))
                 else:
@@ -280,6 +282,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                     raise RuntimeError(f"{scenario}: incomplete install or changed saved inputs")
                 print(f"{scenario} download recovered with samples intact", flush=True)
             switch("parallel")
+            wait_for("enabled retry after cancellation", observe(task=None, training_ready=True))
             click("start")
             wait_for("first training download", lambda: any(mode == "parallel" for mode, _ in requests))
             click("start")
@@ -298,6 +301,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
             time.sleep(.5)
             unblock.set()
             first_result = wait_for("first GUI CPU training completion", result_after(), timeout=400)
+            wait_for("first GUI training status", observe(task=None))
             thread.join(timeout=10)
             if (failures or waiter != [installed / "python/python.exe"]
                     or sum(mode == "parallel" for mode, _ in requests) != 1):
@@ -307,6 +311,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
         with gui(port):
             click("start")
             result = wait_for("CPU training after offline restart", result_after(first_result), timeout=350)
+            wait_for("offline GUI training status", observe(task=None))
         if len(requests) != count or sample_fingerprint(directory) != samples:
             raise RuntimeError("Offline restart attempted another download or changed saved samples")
 

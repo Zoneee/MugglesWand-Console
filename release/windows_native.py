@@ -8,7 +8,7 @@ import os
 RUNTIME = re.compile(
     r"(?:api-ms-win-crt-[\w-]+|"
     r"(?:msvcp|msvcr|vcruntime|vccorlib|concrt|vcomp|vcamp|atl|mfc[m]?)[0-9][\w-]*|"
-    r"ucrtbase[d]?)\.dll", re.IGNORECASE,
+    r"(?:ucrtbase|msvcrt)[d]?)\.dll", re.IGNORECASE,
 )
 MANGLED = re.compile(r"(?P<stem>\w+)-[a-f0-9]{32}\.dll", re.IGNORECASE)
 PE_SUFFIXES = {".exe", ".dll", ".pyd", ".ocx"}
@@ -115,7 +115,7 @@ def build_launcher(build_dir, target, requirements, *, simulate_missing=False):
         f'@call "{vcvars}" > nul\n'
         '@if errorlevel 1 exit /b 1\n'
         f'@cl /nologo /O1 /GS- /Zl /utf-8 {define} /I"{build_dir}" "{source}" '
-        f'/link /out:"{target}" /subsystem:windows /entry:console_entry /nodefaultlib '
+        f'/link /out:"{target}" /subsystem:windows /entry:console_entry /nodefaultlib /Brepro /incremental:no '
         'kernel32.lib user32.lib shell32.lib\n',
         encoding="utf-8",
     )

@@ -812,7 +812,7 @@ def _observe_windows_acceptance(app):
         try:
             atomic_json(report, {
                 "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
-                "task": app.background, "status": app.training_note.get(),
+                "task": app.background, "status": app.training_note.get(), "cancelled": app.app_cancel.is_set(),
                 "training_ready": app.train_button.instate(["!disabled"]),
             })
         except PermissionError:

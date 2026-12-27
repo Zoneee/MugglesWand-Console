@@ -11,8 +11,8 @@ import subprocess
 from zipfile import ZipFile
 
 from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, ROOT,
-                           TrainingAsset, asset_url, git, is_digest, package_fingerprint, read, sha,
-                           source_paths, validate_package_members)
+                           TrainingAsset, asset_url, audit_package, git, is_digest, package_fingerprint,
+                           read, sha, source_paths)
 
 HOST_SCENARIOS = ("normal", "lost_after_write", "lost_reboot_reply",
                   "resume_pending", "conflict", "rejections")
@@ -46,12 +46,12 @@ def validated_candidate(folder, commit):
             or receipt.get("protocol_evidence", {}).get("model_install_version") != 1
             or not is_digest(receipt.get("model_bundle_sha256"))):
         raise ValueError("Windows receipt failed release validation")
+    audit_package(folder / ARCHIVE)
+    audit_package(folder / ASSET, training=True)
     with ZipFile(folder / ARCHIVE) as console, ZipFile(folder / ASSET) as training:
         provenance = json.loads(console.read("BUNDLE.json"))
         if provenance.get("test_only") is not False:
             raise ValueError("An internal rehearsal ZIP cannot be published")
-        validate_package_members(console.namelist())
-        validate_package_members(training.namelist(), training=True)
         if (provenance.get("console_commit") != commit
                 or provenance.get("package_fingerprint") != fingerprint
                 or provenance.get("layout") != PACKAGE_LAYOUT):

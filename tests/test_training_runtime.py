@@ -41,9 +41,12 @@ class TrainingRuntimeTests(unittest.TestCase):
             for name in ("python.exe", "python312.dll", "python312._pth"):
                 archive.writestr("python/" + name, b"fixture")
             for member, content in extra:
-                archive.writestr(member, content)
-        raw = data.getvalue()
-        with ZipFile(data) as archive:
+                name = "python/backslash" if member == "python\\backslash" else member
+                archive.writestr(name, content)
+        # Windows ZipFile normalizes backslashes on write. Put the raw name
+        # in both headers to exercise what the installer receives.
+        raw = data.getvalue().replace(b"python/backslash", b"python\\backslash")
+        with ZipFile(io.BytesIO(raw)) as archive:
             unpacked = sum(item.file_size for item in archive.infolist())
         return raw, runtime.TrainingAsset(self.commit, runtime.asset_url(self.commit), len(raw),
                                          sha256(raw).hexdigest(), unpacked, runtime.VERSION)

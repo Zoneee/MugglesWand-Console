@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 from hashlib import file_digest, sha256
 from importlib.metadata import distributions
+from io import BytesIO
 import json
+import os
 import platform
 from pathlib import Path, PurePosixPath
 import re
@@ -202,10 +204,23 @@ def validate_package_members(names, *, training=False):
                        or part.startswith(("platformio-", "toolchain-xtensa", "toolchain-riscv",
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
                        for part in path.parts)
-                or path.suffix in {".bin", ".elf", ".obj", ".lib"}
+                or path.suffix in {".bin", ".elf", ".obj", ".lib", ".whl"}
                 or (not training and any(part.startswith(("tensorflow", "numpy", "keras", "libclang"))
                                          or part in {"site-packages", "python"} for part in path.parts))):
             raise ValueError(f"Windows ZIP contains an unexpected member: {name}")
+
+
+def audit_package(zip_path, *, training=False):
+    with ZipFile(zip_path) as archive:
+        validate_package_members(archive.namelist(), training=training)
+        for name in archive.namelist():
+            if PurePosixPath(name).suffix.lower() != ".zip":
+                continue
+            with ZipFile(BytesIO(archive.read(name))) as nested:
+                for member in nested.namelist():
+                    path = PurePosixPath(member.lower())
+                    if is_runtime(path.name) or path.suffix in {".zip", ".whl", ".lib", ".obj", ".bin", ".elf"}:
+                        raise ValueError(f"Windows ZIP contains an unexpected nested member: {name}/{member}")
 
 
 def zip_release(bundle, archive):
@@ -255,13 +270,16 @@ def stage_training(inputs, work, commit, output):
     shutil.copy2(RELEASE / "windows-requirements.txt", notices)
     wheels = licenses_for_wheels(distributions(path=[str(site)]), notices / "training",
                                   pins=inputs["wheel_licenses"], pip_report=read(pip_report))
-    for library in site.rglob("*.lib"):
-        library.unlink()
+    for pattern in ("*.lib", "*.whl"):
+        for path in site.rglob(pattern):
+            path.unlink()
     native, requirements = stage_system_runtime(stage)
     write(stage / COMPONENT, {"console_commit": commit, "python_version": metadata["version"]})
     write(notices / "training-provenance.json", {"python": metadata, "wheels": wheels, "system_runtime": native})
     validate_package_members((path.relative_to(stage).as_posix() for path in stage.rglob("*")), training=True)
     zip_release(stage, output)
+    audit_package(output, training=True)
+    print(json.dumps({"training_system_runtime": native}), flush=True)
     with ZipFile(output) as zipped:
         for wheel in wheels:
             if notice := wheel.get("pinned_license"):
@@ -279,7 +297,9 @@ def stage_console(inputs, work, asset, training_imports, python_license, *, test
         "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
         "--additional-hooks-dir", RELEASE / "pyinstaller-hooks",
         "--workpath", work / "freeze", "--specpath", work,
-        "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT)
+        "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT,
+        env=dict(os.environ, SOURCE_DATE_EPOCH=git("show", "-s", "--format=%ct", asset.console_commit),
+                 PYTHONHASHSEED="0"))
     bundle = work / "bundle"
     bundle.mkdir()
     (work / "dist/MugglesWand-Console").rename(bundle / "program")
@@ -334,6 +354,7 @@ def build(inputs, output, *, test_only=False, missing_launcher=None):
         bundle = stage_console(inputs, work, asset, training_imports, python_license, test_only=test_only,
                                missing_launcher=missing_launcher)
         zip_release(bundle, work / ARCHIVE)
+        audit_package(work / ARCHIVE)
         for name in (ASSET, ARCHIVE):
             path = output / name
             (work / name).rename(path)
