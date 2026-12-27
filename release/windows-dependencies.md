@@ -2,11 +2,39 @@
 
 ## Visual C++ 应用本地运行时
 
-Microsoft 支持从有有效许可的 Visual Studio 安装取得 REDIST 清单中符合条件的发布版 x64 DLL，并按适用条款保留原样、随程序分发。应用本地部署将 DLL 与应用或其解释器放在一起。运行时版本须与编译工具集同代且不低于工具集版本。该代官方运行时窗口为 Windows 10、11 和 Windows Server 2016、2019、2022、2025。TensorFlow 的 Windows 安装文档明确列出 `msvcp140_1.dll`。项目的探针还覆盖 `msvcp140.dll`、`msvcp140_2.dll`、`vcruntime140.dll` 和 `vcruntime140_1.dll`。 [应用本地部署](https://learn.microsoft.com/en-us/cpp/windows/choosing-a-deployment-method?view=msvc-170) [Microsoft DLL 选取指南](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute?view=msvc-170) [Visual Studio REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) [TensorFlow Windows 依赖](https://www.tensorflow.org/install/pip#windows-native)
+**以个人维护者身份开发和发布自己的 Console 版本时，采用正式版 Visual Studio Community 2026，并在本人可支配的 Windows x64 设备上选「使用 C++ 的桌面开发」。** Community 第 2 节涵盖个人开发自己的免费或收费应用，也允许组织开发和测试按 OSI 认可许可证发布的应用。组织发布时由组织核对适用条款。独立的 Diagnostic and Build Tools 条款以有效 Visual Studio 许可作为通常用法的前提。它的无 Visual Studio 许可例外限于编译符合条件的第三方开源 C++ 依赖。使用 Build Tools 所附 REDIST 时，发布方仍需指出覆盖该文件和本次分发的 Visual Studio 许可依据。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [Build Tools 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) [C++ 工作负载](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line)
 
-独立验证从 Microsoft 官方 v14 x64 下载入口获取 `14.52.37025.0`。安装包为 18,863,152 字节，SHA-256 为 `7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835`。`windows-msvc-probe.json` 保存固定直链、x64 文件和各自 SHA-256。Windows 探针核对发布者签名与五个文件版本，检查模块确实来自临时应用目录，再运行锁定的 TensorFlow CPU 运算。探针文件只在验证机使用。在 Windows CI 已通过签名、五个 DLL 的实际加载路径和 TensorFlow 2.18.1 CPU 运算验证。 [Windows 验证记录](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52098641485/job/161094107033) [Microsoft 官方下载入口](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+Community 的 **Distributable Code** 条款允许将清单所列二进制随自己开发的应用分发。发布方须接受并履行适用条款，包括应用提供主要功能，以及要求外部使用者和分销商接受至少同等保护这些 DLL 的条款。还要核对该节的责任与分发限制，并确认完整 ZIP 的交付流程能落实接受要求。只在 ZIP 附一份许可文本不能证明用户已经接受。Console 的 MIT 许可与 Microsoft DLL 的条款分别保留。应用本地部署把 DLL 放在相应程序或解释器旁，最终使用者无需安装 Visual Studio。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [应用本地部署](https://learn.microsoft.com/en-us/cpp/windows/choosing-a-deployment-method?view=msvc-170)
 
-此直链安装包所附的独立运行时条款允许使用，限制将安装包或其中代码再分发或与其他应用一起提供。可发布输入仍由发布方确认其有效 Visual Studio 或 Build Tools 许可、适用的再分发条款、符合 REDIST 清单的 x64 文件来源和逐个 SHA-256。若获准使用的 Visual Studio 副本逐文件散列与探针一致，可复用相同二进制的加载证据。此探针的安装包和 DLL 哈希记录不启用发布输入。 [独立运行时条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/) [Visual Studio 许可入口](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/)
+2026 与 2022 REDIST 网页按目录覆盖 `VC\Redist` 中符合条件的发布版文件，并排除调试目录。五个文件为 `msvcp140.dll`、`msvcp140_1.dll`、`msvcp140_2.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`。五个名称已从 Microsoft 官方独立 x64 包核验。网页没有逐件点名，适用清单覆盖的是获准安装中对应目录里的这些原件，仍需核对实际安装目录。使用同一 v14 系列中不低于随包原生组件所用最高工具集的运行时，并从同一个发布版 x64 CRT 目录取得整组。 [2026 REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution#visual-c-runtime-files) [2022 REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution#visual-c-runtime-files) [Microsoft DLL 选取指南](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute?view=msvc-170) [MSVC 兼容性](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017?view=msvc-170)
+
+### 发布方准备输入
+
+1. 若本人已经合法使用正式版 Visual Studio，先核对该安装。若尚无，最小授权动作是由实际发布人确认自己的使用情形适用 Community 条款，并由本人接受条款，再决定是否在自己的设备安装 C++ 工作负载。 [Community 下载](https://visualstudio.microsoft.com/vs/community/) [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/)
+2. 查 `<安装目录>\VC\Redist\MSVC\<已安装版本>\x64\Microsoft.VC<工具集号>.CRT`。2026 的 v145 和 2022 的 v143 分别对应 `Microsoft.VC145.CRT` 与 `Microsoft.VC143.CRT`，以实际安装和版本匹配为准。下面的 PowerShell 只读检查安装与文件。 [vswhere 官方说明](https://learn.microsoft.com/en-us/visualstudio/install/tools-for-managing-visual-studio-instances?view=visualstudio)
+
+   ```powershell
+   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+   & $vswhere -products '*' -format json | ConvertFrom-Json |
+       Select-Object displayName, installationVersion, channelId, installationPath
+   $install = Read-Host '输入已核对的 Visual Studio 安装目录'
+   Get-ChildItem -Path (Join-Path $install 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory
+   $crt = Read-Host '输入选定的正式版 x64 CRT 目录'
+   $files = 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+   foreach ($name in $files) {
+       $path = Join-Path $crt $name
+       $item = Get-Item -LiteralPath $path -ErrorAction Stop
+       [pscustomobject]@{
+           File = $name
+           Version = $item.VersionInfo.FileVersion
+           SHA256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+       }
+   }
+   ```
+
+3. 先只交接产品、正式渠道、安装版本、REDIST 相对目录、五个文件版本和 SHA-256，以及发布方确认的许可依据。可省略用户名和本机绝对路径。原始 DLL 留在获准的构建环境，由 `MUGGLESWAND_MSVC_REDIST` 指向该目录。实际构建、打包和分发都应使用已核对来源。公共 runner 上已有的同名文件须核对来源和适用授权。待确认后才填写 `windows-inputs.json` 的 `msvc` 项。 [打包入口](build_windows.py)
+
+官方独立 x64 下载包 `14.52.37025.0` 为 18,863,152 字节，SHA-256 是 `7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835`。Windows 已验证微软签名、五个文件的版本与应用本地加载路径，以及 TensorFlow 2.18.1 CPU 运算。该下载包所附条款允许安装和使用，但限制将它或所含代码再分发。实验输入只用于探针。若获准的 Visual Studio REDIST 原件散列一致，可复用二进制加载证据，分发资格仍按实际来源与授权核对。 [固定输入与单文件哈希](windows-msvc-probe.json) [Windows 验证](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52100251015/job/161099258734) [独立运行时条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/)
 
 ## PlatformIO 公开基线
 
@@ -21,8 +49,23 @@ Microsoft 支持从有有效许可的 Visual Studio 安装取得 REDIST 清单�
 | esptool | 2.41100.260830 | 520,523 | `0de9971e2949c874387af768e71c4a71c13b63e0242ea931a34ba0a654b56382` |
 | SCons | 4.40801.0 | 483,365 | `289b1abf389b730ab5a1018ed9fc84e22d301e0d16c64548eb9db5bf8ba59d06` |
 
-这些归档的来源是各自的 [平台](https://api.registry.platformio.org/v3/packages/platformio/platform/espressif32)、[Xtensa](https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-xtensa-esp32s3)、[RISC-V](https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-riscv32-esp)、[Arduino](https://api.registry.platformio.org/v3/packages/platformio/tool/framework-arduinoespressif32) 、[esptool](https://api.registry.platformio.org/v3/packages/platformio/tool/tool-esptoolpy) 和 [SCons](https://api.registry.platformio.org/v3/packages/platformio/tool/tool-scons) 注册表记录。第一次 Windows 预装已实际下载平台、两套工具链和 Arduino。在 esptool 的 pip 钩子处停止，安装目录合计约 2.00 GB。修正预装后，同一公开版本在 Windows CI 已安装 SCons、esptool 的 contrib 轮包和十一个库目录，包括 AsyncTCP 3.6.1，以及 ESPAsyncWebServer 3.12.1 与显式要求的 3.12.0。全量基线随后进入 C++ 编译并报 `xtensa-esp32s3-elf-g++: error: CreateProcess: No such file or directory`。缩短工作路径后，公开基线在线编译成功，报告使用闪存 1,560,893 字节。组件 ZIP 实测 647,845,619 字节，SHA-256 为 `12797a93526a0076f66711628c0c9574b19fb617d3d3512d44a45f00fc9e9713`。从中文和空格路径直接离线构建暴露了 Xtensa 工具的非 ASCII 路径限制、PlatformIO 重定向输出编码、嵌入式解释器的脚本导入目录及错误码问题。组件 ZIP 的测量范围不包括完整 GUI 和 CPU 训练轮包。 [组件搬移记录](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52099203647/job/161095892927) [后续 Windows 探针](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52098641485/job/161094107027)单附件上限取最终 ZIP 的实际大小，必须严格小于 2 GiB。 [首次 Windows 探针](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52098050558/job/161092236280) [GitHub Release 限制](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)
+归档版本、大小和摘要来自 [平台](https://api.registry.platformio.org/v3/packages/platformio/platform/espressif32)、[Xtensa](https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-xtensa-esp32s3)、[RISC-V](https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-riscv32-esp)、[Arduino](https://api.registry.platformio.org/v3/packages/platformio/tool/framework-arduinoespressif32)、[esptool](https://api.registry.platformio.org/v3/packages/platformio/tool/tool-esptoolpy) 和 [SCons](https://api.registry.platformio.org/v3/packages/platformio/tool/tool-scons) 注册表记录。Windows CI 从 647,846,122 字节的组件 ZIP 在中文和空格路径解压，以临时短路径、出站防火墙及 Python 网络限制重新编译同板型最小工程和公开基线。ZIP 的 SHA-256 为 `6c737f902282c11c1613cf71a6a6b5f855e650b4f218cd6fba44a32ab50d4e35`。公开基线固件为 1,560,672 字节。完整 Windows ZIP 还需纳入 GUI、CPU 训练运行时与兼容固件，并以实测大小校验单附件严格小于 2 GiB。 [断网编译日志](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52100251015/job/161099258435) [GitHub Release 限制](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)
 
-最终固件、平台、工具和库锁应以公开兼容固件的实际 Windows 构建为准。两套 GCC 工具链附带 GPL、LGPL 和 GCC Runtime Library Exception 等材料，发布二进制前须确定配套的对应源码供给。Espressif 发布的 2,295,683 字节 crosstool-NG 源压缩包对应构建工具项目，仍须核对 GCC、binutils 等本体的源码和补丁。Arduino ESP32 和 ESPAsyncWebServer 的 LGPL 条款也需逐项核对。基线的 ElegantOTA 3.1.7 注册表项标明 AGPL-3.0。整体固件的对应源码及分发方式需要由发布方和固件维护者明确。 [Espressif 工具链来源](https://github.com/espressif/crosstool-NG/releases/tag/esp-2021r2-patch5) [Arduino ESP32 许可](https://github.com/espressif/arduino-esp32/blob/2.0.17/LICENSE.md) [ESPAsyncWebServer 注册表](https://api.registry.platformio.org/v3/packages/esp32async/library/ESPAsyncWebServer) [ElegantOTA 注册表](https://api.registry.platformio.org/v3/packages/ayushsharma82/library/ElegantOTA) [ElegantOTA 作者说明](https://docs.elegantota.pro/commercial-license)
+### 对应源代码与分发文件
+
+Windows 日志验证了 GCC 8.4.0 的 `esp-2021r2-patch5` 工具链。Espressif ESP-IDF 4.4.7 清单提供两套原厂 Win64 ZIP 及摘要，分别与 PlatformIO 重打包归档标识记录。Espressif 发布提交 `7dbd58403d012a07ee046836f625985396cfc1ca` 提供两个目标配置、Win64 构建任务和 Xtensa overlays。配置引用的公开标签已解引用如下。 [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/v4.4.7/tools/tools.json) [Xtensa 配置](https://github.com/espressif/crosstool-NG/blob/7dbd58403d012a07ee046836f625985396cfc1ca/samples/xtensa-esp32s3-elf/crosstool.config) [RISC-V 配置](https://github.com/espressif/crosstool-NG/blob/7dbd58403d012a07ee046836f625985396cfc1ca/samples/riscv32-esp-elf/crosstool.config) [Win64 构建任务](https://github.com/espressif/crosstool-NG/blob/7dbd58403d012a07ee046836f625985396cfc1ca/.gitlab-ci.yml)
+
+| 组件 | 版本 | 构建配置引用 | 公开源码提交 |
+| --- | --- | --- | --- |
+| GCC | 8.4.0 | `esp-2021r2-patch4` | [`3b3d328ad0dfd53636d2d54e98b77bfcdacefac4`](https://github.com/espressif/gcc/tree/3b3d328ad0dfd53636d2d54e98b77bfcdacefac4) |
+| Binutils | 2.35.1 | `esp-2021r2-patch4-binutils` | [`df444b49d425e05f538d7875f8e2162771c74a51`](https://github.com/espressif/binutils-gdb/tree/df444b49d425e05f538d7875f8e2162771c74a51) |
+| GDB | 9.2 | `esp-2021r2-patch5-gdb` | [`3d6efcbaa1381b1bbfd437071cd5ab852d4c7795`](https://github.com/espressif/binutils-gdb/tree/3d6efcbaa1381b1bbfd437071cd5ab852d4c7795) |
+| Newlib | 3.3.0 | `esp-2021r2-patch5` | [`cb0cca5819424d4d95557d79f76c9275875e3dfd`](https://github.com/espressif/newlib-esp32/tree/cb0cca5819424d4d95557d79f76c9275875e3dfd) |
+
+同一 Release 上的 `crosstool-NG-esp-2021r2-patch5-src.tar.gz` 中，两个目标的默认配置实际选择 GCC 11.2.0 和 Newlib 4.1.0。其 SHA-256 为 `a64c2d9b51d16e4c0d01b1333481365850b64f6b6c12173675b1a20ae481a28c`，与 Windows 二进制的对应源码要求存在明确差异。应以发布提交、对应配置、overlays 和上表源码为核对起点，并确认 Win64 构建镜像附加的 MinGW GCC 6.3 宿主 DLL 源码，包括 `libgcc_s_seh-1.dll` 和 `libstdc++-6.dll`。公开配置与公开标签已核对。厂商构建镜像内部镜像来源及 PlatformIO 重打包的完整逐文件对应仍待验证。 [Espressif 原厂发行](https://github.com/espressif/crosstool-NG/releases/tag/esp-2021r2-patch5) [Win64 构建任务](https://github.com/espressif/crosstool-NG/blob/7dbd58403d012a07ee046836f625985396cfc1ca/.gitlab-ci.yml#L372-L411)
+
+- 从最终 Windows 构建的实际安装内容导出分发清单和摘要。随二进制保留原始版权、许可和 notices，在 `BUNDLE.json` 或随包清单标明对应源码。GCC Runtime Library Exception 按适用运行库文件处理，编译器、Binutils 与 GDB 自身的源代码供给仍须落实。
+- 若采用 GPLv3 第 6(d) 节的在线分发方式，在二进制下载处写明对应源码的获取路径，提供无需额外付费且同等可下载的对应源码。源码可通过独立稳定入口提供，保留用户侧一个 Windows ZIP 的流程。发布方应核对源码、构建和安装脚本、补丁及其持续可下载性。 [GNU GPLv3](https://gcc.gnu.org/onlinedocs/gcc/Copying.html) [GCC 运行库例外](https://github.com/gcc-mirror/gcc/blob/master/COPYING.RUNTIME)
+- esptool 的 PlatformIO 包 `2.41100.260830` 报告上游 `4.11.0`。应分别核对源码和预装钩子写入的 `_contrib` 轮包。Arduino ESP32、ESPAsyncWebServer 和 ElegantOTA 也需保留相应的许可材料和源码安排。Windows 基线同时安装了 ESPAsyncWebServer 3.12.0 与 3.12.1，最终清单要以兼容固件实际解析和随包分发的文件为准。 [esptool 4.11.0](https://github.com/espressif/esptool/releases/tag/v4.11.0) [Arduino ESP32 许可](https://github.com/espressif/arduino-esp32/blob/dcc1105b/LICENSE.md) [ESPAsyncWebServer 注册表](https://api.registry.platformio.org/v3/packages/esp32async/library/ESPAsyncWebServer) [ElegantOTA 注册表](https://api.registry.platformio.org/v3/packages/ayushsharma82/library/ElegantOTA)
 
 公开基线缺少模型配置头和光绘清单。它可验证共用工具链的准备和搬移，但无法验证最终的个人模型编译、完整 ZIP、OTA 与真机验收。对应发布锁保持空缺，正式 ZIP 仍检查所有必需输入。
