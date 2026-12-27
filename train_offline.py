@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import tempfile
 
-from compiler_paths import compiler_workspace
 from model_package import compute_bundle_hash
 from storage_io import atomic_write
 from training_recipe import assert_recipe_current, recipe_summary, validate_recipe
@@ -77,10 +76,9 @@ def fit_model(x_train, y_train, x_val, y_val, epochs, seed, np, tf):
 
 
 def quantize(model, training, directory, np, tf):
-    with (tempfile.TemporaryDirectory(prefix="convert-", dir=directory) as folder,
-          compiler_workspace(Path(folder)) as workspace):
-        # TensorFlow's Windows SavedModel writer can reject a non-ASCII path.
-        export = str(workspace / "saved-model")
+    with tempfile.TemporaryDirectory(prefix="convert-", dir=directory) as folder:
+        # The Windows parent provides an ASCII conversion directory.
+        export = str(Path(folder) / "saved-model")
         model.export(export, verbose=False)
         converter = tf.lite.TFLiteConverter.from_saved_model(export)
         converter.optimizations = [tf.lite.Optimize.DEFAULT]
@@ -157,7 +155,7 @@ def train(args):
     model = fit_model(features[train_indices], labels[train_indices], features[validation],
                       labels[validation], args.epochs, args.seed, np, tf)
     print("[3/5] 转换为固件所需的 INT8 TensorFlow Lite 模型", flush=True)
-    compressed = quantize(model, features[train_indices], args.output_dir, np, tf)
+    compressed = quantize(model, features[train_indices], args.conversion_dir or args.output_dir, np, tf)
     print("[4/5] 使用留出的样本检查量化模型", flush=True)
     scores, inputs, outputs = evaluate_int8(compressed, features[test], np, tf)
     report = counts_for(labels[test], scores, sources[test], np)
@@ -191,4 +189,5 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--snapshot-sha256")
+    parser.add_argument("--conversion-dir", type=Path)
     train(parser.parse_args())

@@ -156,9 +156,10 @@ def compile_synthetic(directory, training_site):
     env.update(CUDA_VISIBLE_DEVICES="-1", TF_NUM_INTRAOP_THREADS="2", TF_NUM_INTEROP_THREADS="1")
     # pip --target needs site.addsitedir so setuptools' distutils shim .pth is processed.
     bootstrap = "import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1), run_name='__main__')"
-    run(sys.executable, "-X", "utf8", "-c", bootstrap, training_site, ROOT / "train_offline.py", "--data-dir", data,
-        "--output-dir", training, "--recipe", recipe, "--epochs", "1",
-        "--snapshot-sha256", sha(recipe), env=env)
+    with compiler_workspace(training) as short:
+        run(sys.executable, "-X", "utf8", "-c", bootstrap, training_site, ROOT / "train_offline.py",
+            "--data-dir", data, "--output-dir", training, "--recipe", recipe, "--epochs", "1",
+            "--snapshot-sha256", sha(recipe), "--conversion-dir", short, env=env)
     result = training / "training-result.json"
     package = validate_model_package(result)
     if {entry["source"] for entry in package["training_recipe"]["class_sources"].values()} != {"personal"}:

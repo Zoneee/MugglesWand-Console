@@ -1,6 +1,7 @@
 """Training jobs and durable selection of the current round's model."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import datetime as dt
 import json
 import os
@@ -14,6 +15,7 @@ import uuid
 from app_paths import (BUNDLE, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT,
                        bundled_python, python_environment)
 from capture import scan_dataset
+from compiler_paths import compiler_workspace
 from deployment import validate_training_result
 from process_job import tool_process
 
@@ -239,9 +241,15 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
             emit("frozen",message="快照已固定，可以继续采集。新增样本将在下一轮训练中使用。")
         count_personal = sum(value["source"] == "personal" for value in recipe["class_sources"].values())
         emit("phase", message=f"本轮 {count_personal} 类个人数据、{13-count_personal} 类默认数据；正在训练并评估触发结果")
-        run_logged([str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
-                    "--output-dir", str(run), "--classes", "13", "--seed", "42",
-                    "--epochs", str(epochs), "--recipe", str(recipe_path), *snapshot], run / "training.log", cancel, emit)
+        command = [str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
+                   "--output-dir", str(run), "--classes", "13", "--seed", "42",
+                   "--epochs", str(epochs), "--recipe", str(recipe_path), *snapshot]
+        with ExitStack() as stack:
+            if BUNDLE:
+                conversion = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="convert-", dir=run)))
+                short = stack.enter_context(compiler_workspace(conversion))
+                command.extend(("--conversion-dir", str(short)))
+            run_logged(command, run / "training.log", cancel, emit)
         result = run / "training-result.json"
         if frozen:
             from model_package import validate_model_package
