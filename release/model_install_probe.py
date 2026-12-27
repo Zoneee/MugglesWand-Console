@@ -25,6 +25,8 @@ def peer(payload, mode):
     )
     if mode == "conflict":
         state["pending_model_install_sha256"] = "f" * 64
+    if mode == "already-staged":
+        state["pending_model_install_sha256"] = payload.digest
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -95,7 +97,8 @@ def peer(payload, mode):
 def exercise_protocol(result):
     payload = model_install.encode(result, 3)
     checks = {}
-    for mode in ("accepted", "lost-reply", "legacy", "different-device", "conflict", "unavailable", "wrong-readback"):
+    for mode in ("accepted", "lost-reply", "already-staged", "legacy", "different-device",
+                 "conflict", "unavailable", "wrong-readback"):
         with peer(payload, mode) as (client, events):
             def run():
                 return model_install.install(
@@ -104,13 +107,15 @@ def exercise_protocol(result):
                         client, identity, data, cancel, find_client=lambda *_: None, timeout=.4, interval=.02),
                 )
 
-            if mode in ("accepted", "lost-reply"):
+            if mode in ("accepted", "lost-reply", "already-staged"):
                 assert run()["active_model_install_sha256"] == payload.digest
                 assert run()["active_model_install_sha256"] == payload.digest
-                assert events.count(("POST", "/api/device/model")) == 1
+                uploads = events.count(("POST", "/api/device/model"))
+                assert uploads == (0 if mode == "already-staged" else 1)
                 assert events.count(("POST", "/api/device/actions")) == 1
-                post = events.index(("POST", "/api/device/model"))
-                assert ("GET", "/api/device/model") in events[post + 1:]
+                if uploads:
+                    post = events.index(("POST", "/api/device/model"))
+                    assert ("GET", "/api/device/model") in events[post + 1:]
             else:
                 try:
                     run()

@@ -5,7 +5,6 @@ proxies; no function changes the computer's Wi-Fi configuration.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -21,8 +20,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 import uuid
 
-from app_paths import BUNDLE, CONSOLE_SCRIPTS, bundled_python, python_environment
-from compiler_paths import compiler_workspace
+from app_paths import BUNDLE
 from process_job import tool_process
 
 
@@ -404,21 +402,9 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
         raise DeploymentError("构建目录已存在，请使用新的目录；不会复用旧固件。")
     if not (firmware_dir / "platformio.ini").is_file():
         raise DeploymentError("缺少兼容的固件源码及 platformio.ini。")
-    env = None
     if BUNDLE:
-        core = BUNDLE / "platformio"
-        launcher = CONSOLE_SCRIPTS / "pio_offline.py"
-        libraries = firmware_dir / ".pio" / "libdeps" / FIRMWARE_ENV
-        if not all(path.is_dir() for path in (core / "packages", core / "platforms", libraries)):
-            raise DeploymentError("离线工具链、开发平台或固件库缺失。请重新解压完整的 Windows ZIP。")
-        if not launcher.is_file():
-            raise DeploymentError("离线编译入口缺失。请重新解压完整的 Windows ZIP。")
-        command = [str(bundled_python()), "-X", "utf8", str(launcher)]
-        env = {key: value for key, value in python_environment().items()
-               if not key.upper().startswith("PLATFORMIO_")}
-        env["PLATFORMIO_DISABLE_PROGRESSBAR"] = "true"
-    else:
-        command = local_pio_command()
+        raise DeploymentError("Windows 便携包请使用本地基础固件 .bin，个人模型在训练页上传。")
+    command = local_pio_command()
     before = _source_hashes(firmware_dir)
     build_dir.mkdir(parents=True, exist_ok=False)
     snapshot = build_dir / "source"
@@ -501,25 +487,10 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     _emit(emit, "phase", message="正在编译包含新模型的固件……" if manifest else "正在编译采集支持固件，保留原模型与识别方式……")
     _emit(emit, "log", message=f"完整编译日志：{logfile}")
     _cancelled(cancel)
-    with ExitStack() as stack:
-        log = stack.enter_context(logfile.open("wb"))
-        project = snapshot
-        if BUNDLE:
-            def copy_component(source, destination):
-                _cancelled(cancel)
-                return shutil.copy2(source, destination)
-
-            short = stack.enter_context(compiler_workspace(build_dir))
-            project = short / "source"
-            toolchain = short / "platformio"
-            toolchain.mkdir()
-            stack.callback(shutil.rmtree, toolchain)
-            for name in ("packages", "platforms"):
-                shutil.copytree(core / name, toolchain / name, copy_function=copy_component)
-            env["PLATFORMIO_CORE_DIR"] = str(toolchain)
+    with logfile.open("wb") as log:
         _cancelled(cancel)
-        with tool_process([*command, "run", "-j", str(build_jobs), "-d", str(project), "-e", FIRMWARE_ENV],
-                          stdout=log, stderr=subprocess.STDOUT, env=env) as process:
+        with tool_process([*command, "run", "-j", str(build_jobs), "-d", str(snapshot), "-e", FIRMWARE_ENV],
+                          stdout=log, stderr=subprocess.STDOUT) as process:
             while process.poll() is None:
                 if cancel.wait(0.2):
                     _cancelled(cancel)
@@ -530,11 +501,6 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     _cancelled(cancel)
     artifact = snapshot / ".pio" / "build" / FIRMWARE_ENV / "firmware.bin"
     _validate_firmware(artifact)
-    if BUNDLE and manifest:
-        image = artifact.read_bytes()
-        bundle = manifest.get("model_bundle_sha256")
-        if not isinstance(bundle, str) or not re.fullmatch("[0-9a-f]{64}", bundle) or bundle.encode("ascii") not in image:
-            raise DeploymentError(f"编译镜像内缺少与训练结果匹配的模型包标识。完整日志：{logfile}")
     destination = build_dir / "firmware.bin"
     shutil.copy2(artifact, destination)
     identity = manifest if manifest else source_model_identity(snapshot) if max_seconds is not None else {}

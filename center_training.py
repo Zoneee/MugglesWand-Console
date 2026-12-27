@@ -7,6 +7,7 @@ from copy import deepcopy
 import threading
 
 from app_paths import BUNDLE
+from model_install import supports
 from capture import GESTURES
 from center_panels import btn, line, table
 from gui_v3 import GestureApp as V3
@@ -264,6 +265,7 @@ class Training:
             + "    ·    杖上模型   "
             + (self.current_caps.get("model_bundle_sha256") or "未知")[:14]
             + "    ·    电脑试练不执行功能"
+            + ("    ·    请先更新配套基础固件" if BUNDLE and self.linked and not supports(self.current_caps) else "")
         )
         self.refresh_jobs()
 

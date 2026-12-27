@@ -78,6 +78,7 @@ def package_fingerprint():
 def check_inputs(inputs):
     missing = []
     for name, description in (
+        ("python", "pinned embedded Python runtime"),
         ("default_data", "licensed public default dataset"),
         ("msvc", "reviewed x64 Visual C++ app-local runtime"),
     ):
@@ -85,6 +86,9 @@ def check_inputs(inputs):
             missing.append(description)
     if missing:
         raise ValueError("Missing release inputs: " + "; ".join(missing))
+    python = inputs["python"]
+    if not python.get("url", "").startswith("https://") or not is_digest(python.get("sha256")):
+        raise ValueError("python: official archive URL and SHA-256 must be pinned")
     default = inputs["default_data"]
     if (not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", default.get("repository", ""))
             or not is_digest(default.get("commit"), 40) or not default.get("paths") or not default.get("licenses")):

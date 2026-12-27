@@ -1,5 +1,7 @@
 # Windows 离线包依赖验证
 
+当前 Windows 程序 ZIP 随附资源、运行与离线训练依赖。基础固件由提供方另以本地 `.bin` 交付，训练后使用模型安装 v1。下文的 PlatformIO 和旧合包记录是历史对照与固件侧证据，程序 ZIP 只从自己的输入锁构建。
+
 ## Visual C++ 应用本地运行时
 
 **以个人维护者身份开发和发布自己的 Console 版本时，采用正式版 Visual Studio Community 2026，并在本人可支配的 Windows x64 设备上选「使用 C++ 的桌面开发」。** Community 第 2 节涵盖个人开发自己的免费或收费应用，也允许组织开发和测试按 OSI 认可许可证发布的应用。组织发布时由组织核对适用条款。独立的 Diagnostic and Build Tools 条款以有效 Visual Studio 许可作为通常用法的前提。它的无 Visual Studio 许可例外限于编译符合条件的第三方开源 C++ 依赖。使用 Build Tools 所附 REDIST 时，发布方仍需指出覆盖该文件和本次分发的 Visual Studio 许可依据。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [Build Tools 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) [C++ 工作负载](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line)
