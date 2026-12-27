@@ -5,18 +5,16 @@ from contextlib import contextmanager
 from collections import OrderedDict
 import csv
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
-import tempfile
 import threading
 import uuid
 
 from capture import GestureStatus, _validate_rows
 from preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess
+from storage_io import atomic_write as _atomic, file_lock, sync_directory
 
 META_REL = Path(".gesture-trainer/v2/dataset.json")
 BASE_REL = META_REL.parent
@@ -70,24 +68,6 @@ def _encode(value) -> bytes:
                        allow_nan=False) + "\n").encode("utf-8")
 
 
-def _atomic(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".commit-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
 def _legacy(directory: Path) -> bool:
     return not is_v2(directory) and any(directory.glob("*.csv"))
 
@@ -97,12 +77,8 @@ def _lock(directory: Path, exclusive=True):
     folder = directory / BASE_REL
     if exclusive:
         folder.mkdir(parents=True, exist_ok=True)
-    with (folder / "round.lock").open("a+b" if exclusive else "rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+    with file_lock(folder / "round.lock", exclusive=exclusive):
+        yield
 
 
 def ensure_dataset(directory) -> dict:
@@ -318,7 +294,7 @@ def save_attempt(directory, gesture, attempt, save_sample=False) -> dict:
         if save_sample:
             _remember_features(_digest(raw_content), record["features"])
         entry = {"id": record["id"], "gesture": gesture, "status": record["status"],
-                 "path": str(relative), "sha256": _digest(raw_content)}
+                 "path": relative.as_posix(), "sha256": _digest(raw_content)}
         metadata["entries"] = [entry if old["id"] == record["id"] else old for old in metadata["entries"]]
         if previous_entry is None:
             metadata["entries"].append(entry)
@@ -338,9 +314,5 @@ def save_attempt(directory, gesture, attempt, save_sample=False) -> dict:
                 raise DatasetError("CSV 提交后发生外部修改，已停止。")
         _atomic(directory / META_REL, _encode(metadata))
         pending.unlink()
-        descriptor = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_directory(pending.parent)
         return record

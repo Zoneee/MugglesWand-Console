@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 import base64
 import copy
 import csv
-import fcntl
 import hashlib
 import io
 import json
@@ -18,8 +17,9 @@ import threading
 import uuid
 
 from capture import _validate_rows
-from dataset_v2 import _atomic, _encode
+from dataset_v2 import _encode
 from preprocessing_v3 import Filter, PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, validate_seconds
+from storage_io import atomic_write as _atomic, file_lock, sync_directory
 
 BASE_REL = Path('.gesture-trainer/v3')
 META_REL = BASE_REL / 'dataset.json'
@@ -77,19 +77,15 @@ def _lock(directory, write=False):
     base = directory / BASE_REL
     if write:
         base.mkdir(parents=True, exist_ok=True)
-    with (base / 'round.lock').open('a+b' if write else 'rb') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with file_lock(base / 'round.lock', exclusive=write):
+        yield
 
 
 def _metadata(directory):
     if (directory / PENDING_REL).exists():
         raise DatasetError('存在未完成的 V3 数据事务，请先恢复；不能训练或继续写入')
     try:
-        metadata = json.loads((directory / META_REL).read_text())
+        metadata = json.loads((directory / META_REL).read_bytes())
         if not isinstance(metadata, dict) or metadata.get('dataset_version') != 3 or metadata.get('capture_protocol') != 2:
             raise ValueError('版本不符')
         if (metadata.get('preprocess_id'), metadata.get('preprocess_hash'), metadata.get('preprocess_profile')) != (PROFILE_ID, PROFILE_HASH, PROFILE):
@@ -255,7 +251,7 @@ def _transaction(directory, changes, operation):
     journal = {'version': 1, 'operation': operation, 'files': {}}
     for relative, after in changes.items():
         path = _safe(directory, relative)
-        journal['files'][str(relative)] = {'before': _pack(_read(path)), 'after': _pack(after)}
+        journal['files'][relative.as_posix()] = {'before': _pack(_read(path)), 'after': _pack(after)}
     _atomic(directory / PENDING_REL, _encode(journal))
     for relative, values in journal['files'].items():
         path = _safe(directory, relative)
@@ -270,11 +266,7 @@ def _transaction(directory, changes, operation):
         if _read(_safe(directory, relative)) != _unpack(values['after']):
             raise DatasetError('事务提交后检测到外部修改，未确认提交')
     (directory / PENDING_REL).unlink()
-    fd = os.open(directory / BASE_REL, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_directory(directory / BASE_REL)
 
 
 def recover_dataset(directory):
@@ -283,7 +275,7 @@ def recover_dataset(directory):
         pending = directory / PENDING_REL
         if not pending.exists():
             return _validate(directory)
-        journal = json.loads(pending.read_text())
+        journal = json.loads(pending.read_bytes())
         if journal.get('version') != 1 or not isinstance(journal.get('files'), dict):
             raise DatasetError('恢复日志无效，未改动数据')
         for relative, values in journal['files'].items():
@@ -297,6 +289,7 @@ def recover_dataset(directory):
             else:
                 _atomic(path, before)
         pending.unlink()
+        sync_directory(pending.parent)
         return _validate(directory)
 
 
@@ -391,7 +384,7 @@ def save_attempt(directory, gesture, attempt, save_sample=False):
             raise DatasetError('未保存动作状态无效')
         relative = BASE_REL / 'attempts' / str(gesture) / f"{record['id']}.json"
         content = _encode(record)
-        entry = {'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': str(relative), 'sha256': _hash(content)}
+        entry = {'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': relative.as_posix(), 'sha256': _hash(content)}
         metadata['entries'] = [entry if e['id']==record['id'] else e for e in metadata['entries']]
         if not existing:
             metadata['entries'].append(entry)
@@ -413,7 +406,7 @@ def _make_archive(directory, metadata, gesture, operation='retake'):
     _atomic(directory / relative, encoded)
     if (directory / relative).read_bytes() != encoded:
         raise DatasetError('归档验证失败，活动数据未清空')
-    reference = {'id': archive['id'], 'gesture': gesture, 'path': str(relative), 'sha256': _hash(encoded),
+    reference = {'id': archive['id'], 'gesture': gesture, 'path': relative.as_posix(), 'sha256': _hash(encoded),
                  'created_at': archive['created_at'], 'operation': operation}
     return archive, reference
 
@@ -465,7 +458,7 @@ def restore_gesture(directory, gesture, archive_id=None):
             relative = BASE_REL / 'attempts' / str(gesture) / f"{record['id']}.json"
             content = _encode(record)
             changes[relative] = content
-            metadata['entries'].append({'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': str(relative), 'sha256': _hash(content)})
+            metadata['entries'].append({'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': relative.as_posix(), 'sha256': _hash(content)})
         csv_content = _unpack(archive['csv'])
         changes[Path(f'{gesture}.csv')] = csv_content
         if csv_content is None:

@@ -11,10 +11,11 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
 import uuid
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from storage_io import atomic_write
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parents[1]
@@ -202,23 +203,7 @@ def load_library(path):
 
 def save_library(path, library):
     value = validate_library(library)
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as out:
-            out.write(_encode(value))
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-        dfd = os.open(path.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    atomic_write(Path(path), _encode(value))
     return value
 
 
