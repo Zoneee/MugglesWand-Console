@@ -57,6 +57,22 @@ jobs:
         shell: pwsh
         run: release/probe_windows_pio.ps1
 
+  public-windows-msvc:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the official x64 CRT candidate and app-local TensorFlow load
+        shell: pwsh
+        run: release/probe_windows_msvc.ps1
+
   windows-zip:
     if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: windows-2025

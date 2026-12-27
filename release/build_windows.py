@@ -200,13 +200,16 @@ def stage_msvc(record, python_home, gui_home, notices):
         raise ValueError("Visual C++ redistribution terms differ from the reviewed copy")
 
 
-def stage_platformio(python, firmware, bundle, temporary, expected):
+def stage_platformio(firmware, bundle, temporary, expected):
     import os
     core = temporary / "platformio"
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PLATFORMIO_")}
-    env.update(PLATFORMIO_CORE_DIR=str(core), PLATFORMIO_SETTING_ENABLE_TELEMETRY="false")
-    # Resolve and compile online for staging. Only the later ZIP test counts as offline validation.
-    run(python, "-m", "platformio", "run", "-e", BOARD, "-d", firmware, env=env)
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(("PLATFORMIO_", "PYTHON"))}
+    env.update(PLATFORMIO_CORE_DIR=str(core), PLATFORMIO_SETTING_ENABLE_TELEMETRY="false",
+               PYTHONPATH=str(bundle / "python/Lib/site-packages"))
+    # esptool installs its contrib wheels through pip during provisioning.
+    # The build interpreter supplies pip, while the release interpreter stays self-contained.
+    run(sys.executable, "-m", "platformio", "run", "-e", BOARD, "-d", firmware, env=env)
     libs = firmware / ".pio" / "libdeps" / BOARD
     stores = {"packages": core / "packages", "platforms": core / "platforms", "libraries": libs}
     actual = {f"{kind}/{package.name}": package for kind, directory in stores.items()
@@ -302,8 +305,8 @@ def build(inputs, output):
         notices = bundle / "licenses"
         notices.mkdir()
         stage_msvc(inputs["msvc"], python_home, bundle / "_internal", notices)
-        python = python_home / "python.exe"
-        components = stage_platformio(python, firmware, bundle, temporary, inputs["platformio_components"])
+        components = stage_platformio(firmware, bundle, temporary, inputs["platformio_components"])
+        contrib = bundle / "platformio/packages/tool-esptoolpy/_contrib"
         shutil.copy2(ROOT / "LICENSE", notices / "Console-LICENSE")
         shutil.copy2(python_home / "LICENSE.txt", notices / "Python-LICENSE.txt")
         shutil.copy2(RELEASE / "windows-gui-requirements.txt", notices)
@@ -316,6 +319,7 @@ def build(inputs, output):
             "environment": BOARD, "python": metadata, "msvc": inputs["msvc"], "firmware": firmware_source, "default_data": data_source,
             "platformio": components, "training_wheels": licenses_for_wheels(distributions(path=[str(site)]), notices / "training"),
             "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
+            "esptool_wheels": licenses_for_wheels(distributions(path=[str(contrib)]), notices / "esptool"),
         })
         zip_release(bundle, output / ARCHIVE)
     print(f"{output / ARCHIVE} sha256:{sha(output / ARCHIVE)}", flush=True)

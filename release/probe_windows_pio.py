@@ -70,9 +70,10 @@ def stage_baseline(destination):
         core = stage / "platformio"
         env = environment(core)
         run(python, "-m", "platformio", "--version", env=env)
+        env["PYTHONPATH"] = str(python.parent / "Lib/site-packages")
         try:
-            run(python, "-m", "platformio", "pkg", "install", "-d", firmware, "-e", BOARD, env=env)
-            run(python, "-m", "platformio", "run", "-j", "2", "-d", firmware, "-e", BOARD, env=env)
+            run(sys.executable, "-m", "platformio", "pkg", "install", "-d", firmware, "-e", BOARD, env=env)
+            run(sys.executable, "-m", "platformio", "run", "-j", "2", "-d", firmware, "-e", BOARD, env=env)
         finally:
             inventory(stage)
         staged = temp / "portable"

@@ -1,0 +1,16 @@
+{
+  "installer": "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe",
+  "sha256": "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835",
+  "version": "14.52.37025.0",
+  "attached_cab_offset": 629944,
+  "attached_cab_bytes": 18223057,
+  "amd64_minimum_cab": "a4",
+  "terms": "https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/",
+  "files": {
+    "vcruntime140.dll": "79fff492268d30dd8a9b0d36ad40f9fb1128fe9c94f3b1fb5059f31a38584055",
+    "vcruntime140_1.dll": "6355ae86da8aa1ae02abd22dec90ef1cf84157eb208312380674dfe056912a47",
+    "msvcp140.dll": "dc1a23807996fa7876a73df67568e1d447e11c100bdcd55bd93c16102b342264",
+    "msvcp140_1.dll": "bc62834072e3e2174924d486140e2dc4cac49f051122146a26373bcefc7404ee",
+    "msvcp140_2.dll": "04f59ef26e5b13b0cacf3eb23b4cb31bb6eb6f82d488bb9621787f9fd291a95e"
+  }
+}
