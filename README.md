@@ -297,18 +297,17 @@ python3 -m unittest discover -s 3.Software/4.GestureTrainer/tests -v
 
 软件测试、编译通过、OTA 成功、正常控制台恢复和实机识别效果是独立验收结果。
 
-## Windows 离线便携包
+## Windows x64 Console
 
-`MugglesWand-Console-windows-x64.zip` 解压后双击 `MugglesWand-Console.exe`。ZIP 包含程序、资源和本地 CPU 训练依赖。个人样本、训练结果与设备任务记录位于 `%LOCALAPPDATA%\MugglesWand`。设备地址变化时，可手填 IP 后点「检查」。
+下载 `MugglesWand-Console-windows-x64.zip`，完整解压后双击根目录的 `MugglesWand-Console.exe`。界面、采集、局域网设备管理和模型上传随 Console 提供。个人样本、训练结果和设备任务记录保存在 `%LOCALAPPDATA%\MugglesWand`。
 
-1. 请向提供方取得配套的基础固件 `.bin`。如设备暂未支持模型安装，在「模型与固件」选择本地文件、核对目标、安装并复连回读。这一步是首次准备或基础固件更新。
-2. 保留魔杖局域网连接。采集样本后在「手势训练」执行 CPU 训练，点击「上传本轮模型」。确认目标和秒数后，Console 通过局域网发送模型，并在设备重启后回读同一设备的激活摘要。
-3. 连接中断时，训练结果和本次安装记录保留。重新检查设备后点击「继续模型安装」。Console 先回读，设备已激活目标或存在同一待激活负载时可以继续核验或激活。发现不同待激活模型时请先核对实际设备。
+- 有兼容的 Visual C++ x64 运行库时可以直接打开。启动器发现缺失或不兼容时会给出微软官方下载入口。请自行运行安装程序、阅读条款，并按 Windows 的提示确认。 [微软 x64 官方安装包](https://aka.ms/vc14/vc_redist.x64.exe)
+- 首次在「手势训练 → 模型训练」点击「开始训练」时，Console 显示实际下载量，从当前版本的 GitHub Release 获取 `MugglesWand-Training-windows-x64.zip`。校验长度和 SHA-256、解包及 CPU 自检完成后，自动继续本次训练。
+- 训练组件解压在本机用户目录。相同版本在断网或重启后可继续训练，无需安装 Python、全局 pip 或 Visual Studio。下载中断、校验失败或取消后，可以再次点击「开始训练」，已保存的样本可继续使用。
+- 基础固件由提供方单独发放。设备需要更新时，在「模型与固件」选择本地 `.bin`，核对目标、安装并复连回读。训练后点击「上传本轮模型」，按模型安装 v1 写入并读回活动摘要。中断后可点击「继续模型安装」，Console 会先读回设备状态，再确认如何继续。
 
 ### 构建与发布验收
 
-- `release/build_windows.py` 制作程序 ZIP，`release/windows-inputs.json` 记录默认资源、嵌入式 Python 和获准使用的 x64 Visual C++ 文件。基础固件、固件源码、编译器、SDK 与 PlatformIO 由各自的固件交付流程管理。
-- PR 测试从 Windows runner 的临时内部程序 ZIP 验证中文和空格路径下的开窗、CPU 合成样本训练及模型安装 v1 回环模拟。受测程序的出站规则只保留回环可达。测试附件在 runner 暂存。 [Windows 构建与许可取证](release/windows-dependencies.md)
-- 正式发布要求 Linux 与 Windows 测试通过，以及正式 ZIP 在隔离的 Windows 解包环境下完成开窗、阻断互联网的 CPU 训练和模型协议回环。发布门禁校验测试回执中的 Console 提交、包指纹和 ZIP SHA-256。
-- [软件验收记录](release/windows-acceptance.json) 固定 Console 源码和配套固件的主机联调证据，正式固件锁要求使用同一个受测且已合入上游 `main` 的提交。实机 OTA、离线手势识别和掉电恢复标为未验证。独立基础固件 `.bin` 由固件提供方管理。
-- 发布 job 只接受合并到 `main` 的提交与通过所有门禁的正式 ZIP。每个正式附件必须小于 2 GiB。
+- `release/build_windows.py` 先根据现有的 Python 3.12.10、Windows CPU wheels 和固定许可材料构建训练组件，再把该 ZIP 的版本、地址、大小和 SHA-256 锁入 Console。两个 ZIP 都使用 Windows 系统安装的 Visual C++ 运行库。基础固件、固件源码、ESP32 工具链及 PlatformIO 均独立交付。 [Windows 构建与许可记录](release/windows-dependencies.md)
+- Linux 和 Windows 执行 Console 单测。Windows runner 从中文和空格路径解压候选，使用空白用户目录和本机模拟发行地址，验收实际点击、首次下载、中断与校验失败、取消与并行准备、断网重启、CPU 训练以及模型安装 v1 回环。PR 和直接推送的 Windows 演练产物留在 runner 临时目录。
+- 正式发布仅由合并到 `main` 的提交触发。重新构建并验收同提交的两份 ZIP 后，校验资产和回执，以及已合入上游 `main` 的正式配套固件联调证据。每个附件必须小于 2 GiB。实机 OTA、离线手势识别和掉电恢复保留为未验证。 [软件验收记录](release/windows-acceptance.json)

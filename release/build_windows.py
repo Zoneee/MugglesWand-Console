@@ -12,19 +12,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from urllib.request import urlopen
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
+from windows_native import build_launcher, is_runtime, stage_system_runtime
+
 RELEASE = ROOT / "release"
 ARCHIVE = "MugglesWand-Console-windows-x64.zip"
-MAX_BYTES = 2 * 1024**3
-MSVC_DLLS = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 SOFTWARE = Path("3.Software")
 CONSOLE = SOFTWARE / "4.GestureTrainer"
-PACKAGE_LAYOUT = "console-training-only-v1"
+PACKAGE_LAYOUT = "console-with-downloadable-training-v2"
 SOURCE_ONLY = {"pio_offline.py", "portable_site.py", "setup_env.py"}
 DEFAULT_DATA = SOFTWARE / "1.OriginalData/13分类手势数据集"
 
@@ -66,6 +67,7 @@ def source_paths():
 def package_fingerprint():
     paths = [*source_paths(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
              RELEASE / "windows-inputs.json", Path(__file__).resolve(),
+             RELEASE / "console_launcher.c", RELEASE / "windows_native.py",
              *sorted((RELEASE / "pyinstaller-hooks").glob("hook-*.py"))]
     digest = sha256()
     for name in sorted(path.relative_to(ROOT).as_posix() for path in paths):
@@ -80,14 +82,15 @@ def check_inputs(inputs):
     for name, description in (
         ("python", "pinned embedded Python runtime"),
         ("default_data", "licensed public default dataset"),
-        ("msvc", "reviewed x64 Visual C++ app-local runtime"),
     ):
         if not inputs.get(name):
             missing.append(description)
     if missing:
         raise ValueError("Missing release inputs: " + "; ".join(missing))
     python = inputs["python"]
-    if not python.get("url", "").startswith("https://") or not is_digest(python.get("sha256")):
+    if (python.get("version") != VERSION
+            or python.get("url") != f"https://www.python.org/ftp/python/{VERSION}/python-{VERSION}-embed-amd64.zip"
+            or not is_digest(python.get("sha256"))):
         raise ValueError("python: official archive URL and SHA-256 must be pinned")
     default = inputs["default_data"]
     if (not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", default.get("repository", ""))
@@ -187,48 +190,22 @@ def licenses_for_wheels(installed, output, *, pins=None, pip_report=None):
     return sorted(recorded, key=lambda item: item["name"].casefold())
 
 
-def copy_msvc_files(directory, files, python_home, gui_home):
-    if set(files) != MSVC_DLLS:
-        raise ValueError("The x64 Visual C++ input must cover the complete DLL set")
-    for name, digest in files.items():
-        path = directory / name
-        if not is_digest(digest) or not path.is_file() or sha(path) != digest:
-            raise ValueError(f"Visual C++ x64 DLL missing or wrong digest: {name}")
-        shutil.copy2(path, python_home / name)
-        shutil.copy2(path, gui_home / name)
-
-
-def stage_msvc(record, python_home, gui_home, notices):
-    import os
-    if not record.get("source", "").startswith("https://") or not record.get("version"):
-        raise ValueError("Missing Visual C++ runtime version or source")
-    if (not re.fullmatch(r"Microsoft\.VC[0-9]+\.CRT", record.get("toolset_directory", ""))
-            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", record.get("redist_directory_version", ""))
-            or not record.get("redistribution_basis")):
-        raise ValueError("The publisher must pin the licensed Visual Studio REDIST directory and applicable grant")
-    copy_msvc_files(Path(os.environ["MUGGLESWAND_MSVC_REDIST"]), record["files"], python_home, gui_home)
-    terms = urlsplit(record["license_url"])
-    if terms.scheme != "https" or not terms.netloc:
-        raise ValueError("Visual C++ redistribution terms need a traceable HTTPS source")
-    suffix = Path(terms.path).suffix.lower()
-    if suffix not in (".docx", ".pdf", ".txt", ".htm", ".html"):
-        suffix = ".html"
-    license_path = notices / ("MSVC-redistribution" + suffix)
-    download(record["license_url"], license_path)
-    if sha(license_path) != record["license_sha256"]:
-        raise ValueError("Visual C++ redistribution terms differ from the reviewed copy")
-
-
-def validate_package_members(names):
+def validate_package_members(names, *, training=False):
+    allowed = {"python", "licenses", COMPONENT.lower()} if training else {
+        "program", "project", "licenses", "bundle.json", MANIFEST.lower(), "muggleswand-console.exe",
+    }
     for name in names:
         path = PurePosixPath(name.lower())
-        if (path.is_absolute() or ".." in path.parts
+        if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in allowed
+                or is_runtime(path.name)
                 or any(part in {"2.firmware", "firmware", "platformio", ".pio", "libdeps", "esptool"}
                        or part.startswith(("platformio-", "toolchain-xtensa", "toolchain-riscv",
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
                        for part in path.parts)
-                or path.suffix in {".bin", ".elf"}):
-            raise ValueError(f"Program ZIP contains an unexpected firmware or tool member: {name}")
+                or path.suffix in {".bin", ".elf", ".obj", ".lib"}
+                or (not training and any(part.startswith(("tensorflow", "numpy", "keras", "libclang"))
+                                         or part in {"site-packages", "python"} for part in path.parts))):
+            raise ValueError(f"Windows ZIP contains an unexpected member: {name}")
 
 
 def zip_release(bundle, archive):
@@ -251,17 +228,61 @@ def zip_release(bundle, archive):
         pending.replace(archive)
 
 
-def assemble_portable(inputs, temporary, *, prepare_runtime, test_only=False):
-    if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or platform.machine().upper() != "AMD64":
-        raise ValueError("Packaging requires Windows x64 and Python 3.12")
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise ValueError("Build the ZIP from a clean, committed Console checkout")
+def stage_training(inputs, work, commit, output):
+    stage = work / "training"
+    metadata = inputs["python"]
+    embed = work / "python.zip"
+    download(metadata["url"], embed)
+    if sha(embed) != metadata["sha256"]:
+        raise ValueError("Embedded Python archive digest differs from the pin")
+    python_home = stage / "python"
+    with ZipFile(embed) as zipped:
+        zipped.extractall(python_home)
+    site = python_home / "Lib/site-packages"
+    pip_report = work / "training-wheel-install.json"
+    run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
+        "--no-compile", "--only-binary=:all:", "--require-hashes", "--report", pip_report, "--target", site,
+        "-r", RELEASE / "windows-requirements.txt")
+    (python_home / "python312._pth").write_text(
+        "python312.zip\n.\nLib/site-packages\nimport site\n", encoding="ascii")
+    # The application calls the worker by absolute path and supplies Console
+    # modules explicitly. Wheel CLI shims reference the build-time Python.
+    shutil.rmtree(site / "Scripts", ignore_errors=True)
+    shutil.rmtree(site / "bin", ignore_errors=True)
+    notices = stage / "licenses"
+    notices.mkdir()
+    shutil.copy2(python_home / "LICENSE.txt", notices / "Python-LICENSE.txt")
+    shutil.copy2(RELEASE / "windows-requirements.txt", notices)
+    wheels = licenses_for_wheels(distributions(path=[str(site)]), notices / "training",
+                                  pins=inputs["wheel_licenses"], pip_report=read(pip_report))
+    for library in site.rglob("*.lib"):
+        library.unlink()
+    native, requirements = stage_system_runtime(stage)
+    write(stage / COMPONENT, {"console_commit": commit, "python_version": metadata["version"]})
+    write(notices / "training-provenance.json", {"python": metadata, "wheels": wheels, "system_runtime": native})
+    validate_package_members((path.relative_to(stage).as_posix() for path in stage.rglob("*")), training=True)
+    zip_release(stage, output)
+    with ZipFile(output) as zipped:
+        for wheel in wheels:
+            if notice := wheel.get("pinned_license"):
+                if sha256(zipped.read("licenses/" + notice["path"])).hexdigest() != notice["sha256"]:
+                    raise ValueError(f"Archived license differs from its pinned source: {notice['path']}")
+        unpacked_bytes = sum(entry.file_size for entry in zipped.infolist())
+    asset = TrainingAsset(commit, asset_url(commit), output.stat().st_size, sha(output),
+                          unpacked_bytes, metadata["version"])
+    return asset, requirements, python_home / "LICENSE.txt"
+
+
+def stage_console(inputs, work, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
+    from dataclasses import asdict
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
         "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
         "--additional-hooks-dir", RELEASE / "pyinstaller-hooks",
-        "--workpath", temporary / "freeze", "--specpath", temporary,
-        "--distpath", temporary / "dist", ROOT / "main.py", cwd=ROOT)
-    bundle = temporary / "dist/MugglesWand-Console"
+        "--workpath", work / "freeze", "--specpath", work,
+        "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT)
+    bundle = work / "bundle"
+    bundle.mkdir()
+    (work / "dist/MugglesWand-Console").rename(bundle / "program")
     project = bundle / "project"
     scripts = project / CONSOLE
     scripts.mkdir(parents=True)
@@ -271,74 +292,70 @@ def assemble_portable(inputs, temporary, *, prepare_runtime, test_only=False):
         shutil.copy2(path, destination)
 
     data_source = stage_defaults(inputs["default_data"], project)
-    required = [scripts / "train_offline.py"]
-    required.extend(project / DEFAULT_DATA / f"{label}.csv" for label in range(13))
-    for path in required:
-        if not path.is_file():
-            raise ValueError(f"Public input does not supply compatible source: {path.relative_to(project)}")
-
-    metadata = inputs["python"]
-    embed = temporary / "python.zip"
-    download(metadata["url"], embed)
-    if sha(embed) != metadata["sha256"]:
-        raise ValueError("Embedded Python archive digest differs from the pin")
-    python_home = bundle / "python"
-    with ZipFile(embed) as zipped:
-        zipped.extractall(python_home)
-    site = python_home / "Lib/site-packages"
-    pip_report = temporary / "training-wheel-install.json"
-    run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-        "--no-compile", "--only-binary=:all:", "--require-hashes", "--report", pip_report, "--target", site,
-        "-r", RELEASE / "windows-requirements.txt")
-    (python_home / "python312._pth").write_text(
-        "python312.zip\n.\nLib/site-packages\n"
-        "../project/3.Software/4.GestureTrainer\nimport site\n",
-        encoding="ascii")
     notices = bundle / "licenses"
     notices.mkdir()
-    prepare_runtime(python_home, bundle / "_internal", notices)
     shutil.copy2(ROOT / "LICENSE", notices / "Console-LICENSE")
-    shutil.copy2(python_home / "LICENSE.txt", notices / "Python-LICENSE.txt")
+    shutil.copy2(python_license, notices / "Python-LICENSE.txt")
     shutil.copy2(RELEASE / "windows-gui-requirements.txt", notices)
-    shutil.copy2(RELEASE / "windows-requirements.txt", notices)
     gui_names = set(re.findall(r"(?m)^([\w-]+)==", (RELEASE / "windows-gui-requirements.txt").read_text()))
     gui_wheels = [dist for dist in distributions()
                   if dist.metadata["Name"].lower().replace("_", "-") in gui_names]
+    native, gui_imports = stage_system_runtime(bundle)
+    requirements = {dll: gui_imports.get(dll, set()) | training_imports.get(dll, set())
+                    for dll in gui_imports.keys() | training_imports.keys()}
+    native["launcher_imports"] = build_launcher(work, bundle / "MugglesWand-Console.exe", requirements)
+    if missing_launcher:
+        build_launcher(work, missing_launcher, requirements, simulate_missing=True)
+    write(bundle / MANIFEST, asdict(asset))
     write(bundle / "BUNDLE.json", {
-        "console_commit": git("rev-parse", "HEAD"), "package_fingerprint": package_fingerprint(),
-        "test_only": test_only, "layout": PACKAGE_LAYOUT, "python": metadata,
-        "msvc": inputs["msvc"], "default_data": data_source,
-        "training_wheels": licenses_for_wheels(
-            distributions(path=[str(site)]), notices / "training",
-            pins=inputs.get("wheel_licenses"), pip_report=read(pip_report)),
+        "console_commit": asset.console_commit, "package_fingerprint": package_fingerprint(),
+        "test_only": test_only, "layout": PACKAGE_LAYOUT,
+        "default_data": data_source, "system_runtime": native,
         "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
     })
     validate_package_members(path.relative_to(bundle).as_posix() for path in bundle.rglob("*"))
     return bundle
 
 
-def build(inputs, output):
-    inputs = check_inputs(inputs)
+def build(inputs, output, *, test_only=False, missing_launcher=None):
+    check_inputs(inputs)
+    if sys.platform != "win32" or platform.python_version() != VERSION or platform.machine().upper() != "AMD64":
+        raise ValueError("Packaging requires Windows x64 and Python 3.12.10")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("Build the ZIPs from a clean, committed Console checkout")
+    commit = git("rev-parse", "HEAD")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="win-build-", dir=output) as work:
-        bundle = assemble_portable(
-            inputs, Path(work),
-            prepare_runtime=lambda python, gui, notices: stage_msvc(inputs["msvc"], python, gui, notices),
-        )
-        zip_release(bundle, output / ARCHIVE)
-    print(f"{output / ARCHIVE} sha256:{sha(output / ARCHIVE)}", flush=True)
+    for name in (ARCHIVE, ASSET):
+        if (output / name).exists():
+            raise FileExistsError(f"Candidate already exists: {output / name}")
+    with tempfile.TemporaryDirectory(prefix="win-build-", dir=output) as scratch:
+        work = Path(scratch)
+        asset, training_imports, python_license = stage_training(inputs, work, commit, work / ASSET)
+        bundle = stage_console(inputs, work, asset, training_imports, python_license, test_only=test_only,
+                               missing_launcher=missing_launcher)
+        zip_release(bundle, work / ARCHIVE)
+        for name in (ASSET, ARCHIVE):
+            path = output / name
+            (work / name).rename(path)
+            print(json.dumps({"asset": name, "bytes": path.stat().st_size, "sha256": sha(path),
+                              "console_commit": commit, "test_only": test_only}), flush=True)
+        print(json.dumps({"training_system_dlls": sorted(training_imports),
+                          "console_system_runtime": read(bundle / "BUNDLE.json")["system_runtime"]}), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--check-inputs", action="store_true")
+    parser.add_argument("--test-only", action="store_true")
+    parser.add_argument("--missing-launcher", type=Path)
     args = parser.parse_args()
     try:
         inputs = read(RELEASE / "windows-inputs.json")
         if args.check_inputs:
             check_inputs(inputs)
         else:
-            build(inputs, args.output.resolve())
+            build(inputs, args.output.resolve(), test_only=args.test_only,
+                  missing_launcher=args.missing_launcher.resolve() if args.missing_launcher else None)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Windows bundle blocked: {error}\n")

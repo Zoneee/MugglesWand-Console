@@ -42,7 +42,7 @@ jobs:
         run: python release/check_console.py
 
   internal-windows-package:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'pull_request_target'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -52,8 +52,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - name: Inspect runner REDIST and rehearse the full ZIP without uploading binaries
+          python-version: '3.12.10'
+      - name: Test the split Windows ZIPs without uploading binaries
         shell: pwsh
         run: release/rehearse_windows_package.ps1
 
@@ -68,29 +68,31 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'
       - run: python release/build_windows.py --check-inputs
+      - name: Require reviewed software evidence for the formal upstream firmware
+        shell: pwsh
+        run: python -c "import sys; sys.path.insert(0, 'release'); from publish_windows import verify_acceptance; verify_acceptance()"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: >-
           python -m pip --isolated install --index-url https://pypi.org/simple
           --require-hashes --only-binary=:all: -r release/windows-gui-requirements.txt
-      - name: Stage locked inputs and build ZIP
+      - name: Build the locked Console and training ZIPs
         shell: pwsh
-        run: |
-          $Lock = Get-Content -Raw release/windows-inputs.json | ConvertFrom-Json
-          $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $VisualStudio = & $VsWhere -latest -products '*' -property installationPath
-          if ($LASTEXITCODE -ne 0 -or -not $VisualStudio) { throw 'Visual Studio redist location not found' }
-          $env:MUGGLESWAND_MSVC_REDIST = Join-Path $VisualStudio "VC\Redist\MSVC\$($Lock.msvc.redist_directory_version)\x64\$($Lock.msvc.toolset_directory)"
-          python release/build_windows.py --output dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Open, train and test model install from the extracted ZIP with external traffic blocked
+        run: python release/build_windows.py --output dist --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+      - name: Accept the exact pair on an isolated Windows profile
         shell: pwsh
-        run: release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip -Receipt dist/verified-windows.json
+        run: >-
+          release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip
+          -Training dist/MugglesWand-Training-windows-x64.zip -Receipt dist/verified-windows.json
+          -MissingLauncher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
       - uses: actions/upload-artifact@v4
         with:
           name: offline-windows-${{ env.CANDIDATE_SHA }}
           path: |
             dist/MugglesWand-Console-windows-x64.zip
+            dist/MugglesWand-Training-windows-x64.zip
             dist/verified-windows.json
           if-no-files-found: error
           compression-level: 0
@@ -109,7 +111,7 @@ jobs:
         with:
           name: offline-windows-${{ env.CANDIDATE_SHA }}
           path: candidate
-      - name: Verify the tested ZIP and companion firmware software evidence
+      - name: Verify the tested pair and companion firmware software evidence
         run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
         env:
           GH_TOKEN: ${{ github.token }}

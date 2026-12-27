@@ -7,6 +7,8 @@ import sys
 TOOL_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = TOOL_DIR.parent.parent
 BUNDLE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+if BUNDLE and BUNDLE.name == "program":
+    BUNDLE = BUNDLE.parent
 
 
 def app_data():
@@ -33,16 +35,21 @@ def round_directory(value):
     return directory
 
 
-def bundled_python():
-    python = BUNDLE / "python/python.exe"
-    if not python.is_file():
-        raise RuntimeError("离线训练解释器缺失。请重新解压完整的 Windows ZIP。")
-    return python
-
-
 def python_environment():
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith("PYTHON")}
     env.update(PYTHONUNBUFFERED="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                PYTHONDONTWRITEBYTECODE="1", CUDA_VISIBLE_DEVICES="-1")
     return env
+
+
+def python_script(python, script):
+    command = [str(python), "-X", "utf8", "-B", "-u"]
+    if BUNDLE:
+        # The embedded interpreter uses an isolated _pth. Add the specific
+        # Console script directory without using global Python configuration.
+        launch = ("import os,runpy,sys; sys.argv=sys.argv[1:]; "
+                  "sys.path.insert(0,os.path.dirname(sys.argv[0])); "
+                  "runpy.run_path(sys.argv[0],run_name='__main__')")
+        return [*command, "-c", launch, str(script)]
+    return [*command, str(script)]

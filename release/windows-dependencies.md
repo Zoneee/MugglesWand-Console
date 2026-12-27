@@ -1,8 +1,14 @@
 # Windows 离线包依赖验证
 
-当前 Windows 程序 ZIP 随附资源、运行与离线训练依赖。基础固件由提供方另以本地 `.bin` 交付，训练后使用模型安装 v1。下文的 PlatformIO 和旧合包记录是历史对照与固件侧证据，程序 ZIP 只从自己的输入锁构建。
+当前 Windows 双 ZIP 分别提供 Console 及其运行文件、首次训练下载的 CPU 组件。基础固件由提供方另以本地 `.bin` 交付，训练后使用模型安装 v1。下文的 PlatformIO 和旧合包记录是历史对照与固件侧证据，程序 ZIP 只从自己的输入锁构建。
 
-## Visual C++ 应用本地运行时
+## 当前双 ZIP 与系统 Visual C++ 运行库
+
+Console ZIP 将启动器放在根目录，GUI 和界面运行文件位于 `program/`。单独的训练 ZIP 保留锁定的 3.12.10 嵌入式 Python 和 CPU wheels。两个 ZIP 都使用系统安装的 x64 Visual C++ 运行库。Win32 启动器仅导入 Windows 自带的 DLL，启动 GUI 之前从 System32 查找打包原生组件实际需要的运行库和导出。缺失或不兼容时，用户可以选择在浏览器打开微软官方安装包，再手动确认安装。 [微软支持说明](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) [x64 官方下载](https://aka.ms/vc14/vc_redist.x64.exe)
+
+打包器检查所有原生组件的普通和延迟导入，并移除 PyInstaller、CPython 和 wheels 携带的 Visual C++ DLL。NumPy、ml_dtypes 和 optree 的四个原生扩展原本导入带哈希的 `msvcp140` 私有名称。打包器将这些 PE 导入改为对应的 `msvcp140.dll`，并在训练包的许可来源清单记录移除的文件和改写位置。Windows runner 验证 GUI 和实际训练进程使用的运行库路径，并用专门的模拟缺失构建验收启动引导。runner 的系统运行库属于预装环境。 [打包实现](windows_native.py)
+
+## 历史 Visual C++ 应用本地部署取证
 
 **以个人维护者身份开发和发布自己的 Console 版本时，采用正式版 Visual Studio Community 2026，并在本人可支配的 Windows x64 设备上选「使用 C++ 的桌面开发」。** Community 第 2 节涵盖个人开发自己的免费或收费应用，也允许组织开发和测试按 OSI 认可许可证发布的应用。组织发布时由组织核对适用条款。独立的 Diagnostic and Build Tools 条款以有效 Visual Studio 许可作为通常用法的前提。它的无 Visual Studio 许可例外限于编译符合条件的第三方开源 C++ 依赖。使用 Build Tools 所附 REDIST 时，发布方仍需指出覆盖该文件和本次分发的 Visual Studio 许可依据。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [Build Tools 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) [C++ 工作负载](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line)
 
@@ -81,14 +87,14 @@ Windows 日志验证了 GCC 8.4.0 的 `esp-2021r2-patch5` 工具链。Espressif 
 
 ## 拆分后的软件发布验收
 
-正式 Windows 程序包只包含 Console 与离线训练运行依赖。基础固件及其工具链由固件项目管理。程序 ZIP 发布仍需发行者确认 Community 条款及对外分发安排，并收录随包依赖的许可材料。
+正式 Windows 交付包含独立的 Console ZIP 和训练 ZIP。两份资产各自保留所含依赖的许可材料。基础固件及其工具链由固件项目管理。
 
 Keras 3.16.0 的 PyPI wheel 和源码包均没有独立的 `LICENSE` 或 `NOTICE`，wheel 元数据声明 Apache License 2.0，项目链接指向 `keras-team/keras`。上游 `v3.16.0` 标签对应 `fc7249af7e57c4046aae39f0ac2edd3983ebe441`，包含 `LICENSE`，没有独立的 `NOTICE`。wheel 中 509 个 `keras/src` 下的 Python 文件与该提交逐字节一致。该标签的打包脚本只将 `pyproject.toml`、`README.md` 和库目录复制到构建目录。 [PyPI 发布与文档](https://pypi.org/project/keras/3.16.0/#files) [上游固定许可证](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/LICENSE) [上游打包脚本](https://github.com/keras-team/keras/blob/fc7249af7e57c4046aae39f0ac2edd3983ebe441/pip_build.py)
 
-正式打包和内部演练均从 pip 安装回执核对 wheel 的固定 URL 和 SHA-256，再取回固定提交中未经改写的 `LICENSE`，校验其摘要后收录到 `licenses/training/keras-3.16.0/LICENSE`。清单 `BUNDLE.json` 记录原件来源、摘要和 ZIP 内路径。wheel 或许可来源缺失、摘要不符都会导致打包失败。 [固定输入](windows-inputs.json)
+正式打包和内部演练均从 pip 安装回执核对 wheel 的固定 URL 和 SHA-256，再取回固定提交中未经改写的 `LICENSE`，校验其摘要后收录到 `licenses/training/keras-3.16.0/LICENSE`。训练包的 `licenses/training-provenance.json` 记录原件来源、摘要和 ZIP 内路径。wheel 或许可来源缺失、摘要不符都会导致打包失败。 [固定输入](windows-inputs.json)
 
 严格演练也覆盖 TensorBoard Data Server 0.7.2 与 TensorFlow CPU 2.18.1。TensorBoard Data Server 的 `py3-none-any` wheel 没有原生服务器和独立许可文件，唯一的 Python 文件与官方 0.7.2 发布提交逐字节一致。使用该提交的 Apache 2.0 `LICENSE` 原件。Windows 的 TensorFlow CPU wheel 将 `LICENSE` 放在 `tensorflow/include/LICENSE`，包内还带有 20 个位于原依赖目录的许可文件。打包器使用同一安装回执核验 wheel，复制已核对摘要的根许可到随包许可目录，原依赖目录和其中的许可仍随 wheel 保留。 [TensorBoard Data Server 发行](https://pypi.org/project/tensorboard-data-server/0.7.2/#files) [对应上游 LICENSE](https://github.com/tensorflow/tensorboard/blob/81150b898a306b89cde90e949358c2eefe018eaa/LICENSE) [TensorFlow CPU 发行](https://pypi.org/project/tensorflow-cpu/2.18.1/#files)
 
-Linux 和 Windows 单测通过后，发布任务校验同一正式 ZIP 的开窗、断网 CPU 训练和模型协议回环回执。回执必须与实际 ZIP 的 SHA-256、打包指纹和 Console 提交一致。
+Linux 和 Windows 单测通过后，发布任务校验同一对正式 ZIP 的实际开窗、首次准备训练组件、断网重启复用、CPU 训练与模型协议回环。回执绑定两份 ZIP 的大小和 SHA-256、打包指纹及 Console 提交。
 
 [软件验收记录](windows-acceptance.json) 记录两个公开候选的主机联调。真实 Console 客户端对固件的 HTTP、模型存储和启动推理代码完成六组测试、55 次回环请求，覆盖写入待激活、重启回读、丢响应、重试和拒绝。主机适配层用回环 HTTP、文件模拟闪存和进程重启提供运行环境。验收记录的 `host_integration.firmware_commit` 是实测提交，顶层 `firmware_commit` 是正式固件锁，目前为空。上游合入实测提交后可固定该 SHA；如上游采用不同 SHA，须用新提交复测并更新联调证据。打包源码变化后也须刷新联调证据。真机 OTA、离线识别和掉电恢复标为未验证。 [配套固件草稿](https://github.com/zou-shui/MugglesWand-src/pull/2)

@@ -9,6 +9,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import os
 import tempfile
 
 from model_package import compute_bundle_hash
@@ -134,7 +135,11 @@ def train(args):
         import numpy as np
         import tensorflow as tf
     except (ImportError, OSError) as error:
-        raise RuntimeError(f"无法加载离线 CPU 训练依赖。请重新解压完整 ZIP。{error}") from error
+        raise RuntimeError(f"无法加载离线 CPU 训练依赖。请检查本机训练组件和微软 x64 Visual C++ 运行库。{error}") from error
+
+    if os.name == "nt":
+        from training_runtime import system_crt_modules
+        print("System Visual C++ runtime: " + json.dumps(system_crt_modules()), flush=True)
 
     samples = recipe["samples"]
     features = np.asarray([sample["features"] for sample in samples], dtype=np.float32)

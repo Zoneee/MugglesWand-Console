@@ -13,17 +13,14 @@ import threading
 import uuid
 
 from app_paths import (BUNDLE, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT,
-                       bundled_python, python_environment)
+                       python_environment, python_script)
 from capture import scan_dataset
 from compiler_paths import compiler_workspace
 from deployment import validate_training_result
 from process_job import tool_process
+from training_runtime import CancelledError, installed_python, prepare_training
 
 DEFAULT_DATA_DIR = DATA_ROOT / "train-v2"
-
-
-class CancelledError(RuntimeError):
-    pass
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -77,7 +74,9 @@ def training_problem(data_dir: Path, target: int, require_v2: bool = False, stat
 
 def training_python() -> Path:
     if BUNDLE:
-        return bundled_python()
+        if python := installed_python():
+            return python
+        raise RuntimeError("请先在「模型训练」点击「开始训练」，准备当前版本的训练组件。")
     venv_python = "Scripts/python.exe" if os.name == "nt" else "bin/python"
     candidates = [TOOL_DIR / ".venv" / venv_python, Path(sys.executable)]
     checked = set()
@@ -178,18 +177,21 @@ def train_dataset(data_dir: Path, target: int, cancel: threading.Event, emit, re
     if require_v2:
         from dataset_v2 import validate_dataset
         validate_dataset(data_dir, require_complete=True)
+    if BUNDLE:
+        if not TRAIN_SCRIPT.is_file():
+            raise RuntimeError("训练脚本缺失。请重新解压 Windows Console ZIP。")
+        python = prepare_training(cancel, emit)
     run = make_run_dir(data_dir)
     state_path = data_dir / ".gesture-trainer/state.json"
     state = {"status": "training", "result": str((run / "training-result.json").relative_to(data_dir))}
     atomic_json(state_path, state)
     try:
-        if not TRAIN_SCRIPT.is_file() and BUNDLE:
-            raise RuntimeError("离线训练脚本缺失。请重新解压完整的 Windows ZIP。")
-        python = training_python()
+        if not BUNDLE:
+            python = training_python()
         if cancel.is_set():
             raise CancelledError("训练已取消")
         emit("phase", message="正在训练并验证量化模型；小样本结果不代表真机识别效果")
-        run_logged([str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
+        run_logged([*python_script(python, TRAIN_SCRIPT), "--data-dir", str(data_dir),
                     "--output-dir", str(run), "--classes", "13", "--seed", "42"],
                    run / "training.log", cancel, emit)
         result_path = run / "training-result.json"
@@ -222,14 +224,17 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
     from model_package import validate_recipe_current
     data_dir = Path(data_dir).expanduser().resolve()
     recipe = build_recipe(data_dir, target, max_seconds)
+    if BUNDLE:
+        if not TRAIN_SCRIPT.is_file():
+            raise RuntimeError("训练脚本缺失。请重新解压 Windows Console ZIP。")
+        python = prepare_training(cancel, emit)
     run = make_run_dir(data_dir)
     state_path = data_dir / ".gesture-trainer/state.json"
     state = {"status": "training", "result": str((run / "training-result.json").relative_to(data_dir))}
     atomic_json(state_path, state)
     try:
-        if not TRAIN_SCRIPT.is_file() and BUNDLE:
-            raise RuntimeError("离线训练脚本缺失。请重新解压完整的 Windows ZIP。")
-        python = training_python()
+        if not BUNDLE:
+            python = training_python()
         if cancel.is_set():
             raise CancelledError("训练已取消")
         recipe_path = run / "training-recipe.json"
@@ -241,7 +246,7 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
             emit("frozen",message="快照已固定，可以继续采集。新增样本将在下一轮训练中使用。")
         count_personal = sum(value["source"] == "personal" for value in recipe["class_sources"].values())
         emit("phase", message=f"本轮 {count_personal} 类个人数据、{13-count_personal} 类默认数据；正在训练并评估触发结果")
-        command = [str(python), "-X", "utf8", "-u", str(TRAIN_SCRIPT), "--data-dir", str(data_dir),
+        command = [*python_script(python, TRAIN_SCRIPT), "--data-dir", str(data_dir),
                    "--output-dir", str(run), "--classes", "13", "--seed", "42",
                    "--epochs", str(epochs), "--recipe", str(recipe_path), *snapshot]
         with ExitStack() as stack:

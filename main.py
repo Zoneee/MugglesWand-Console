@@ -779,10 +779,42 @@ class GestureApp:
         self.root.destroy()
 
 
+def _observe_windows_acceptance(app):
+    # On the hosted runner the external test sends normal Windows mouse events
+    # to these Tk controls and reads their visible status.
+    import os
+    from app_paths import BUNDLE, app_data
+    from workflow import atomic_json
+
+    if not (BUNDLE and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("MUGGLESWAND_WINDOWS_ACCEPTANCE") == "1"):
+        return
+    report = app_data() / "windows-ci-window.json"
+
+    def observe():
+        controls = {"training": app.nav_buttons["手势训练"], "model": app.train_tabs[1],
+                    "start": app.train_button, "cancel": app.task_cancel}
+        try:
+            atomic_json(report, {
+                "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
+                "task": app.background, "status": app.training_note.get(),
+                "controls": {name: widget.winfo_id() for name, widget in controls.items()
+                             if widget.winfo_ismapped()},
+                "training_ready": app.train_button.instate(["!disabled"]),
+            })
+        except PermissionError:
+            # The external reader can briefly hold the previous file open.
+            pass
+        app.root.after(200, observe)
+
+    app.root.after(0, observe)
+
+
 def main():
     from control_center import GestureApp as CurrentGestureApp
     root = tk.Tk()
-    CurrentGestureApp(root)
+    app = CurrentGestureApp(root)
+    _observe_windows_acceptance(app)
     root.mainloop()
 
 

@@ -9,6 +9,9 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZIP_STORED, ZipFile
 
+from dataclasses import asdict
+from training_runtime import TrainingAsset
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import build_windows as build
 import publish_windows as release
@@ -21,12 +24,16 @@ class ReleaseGateTests(unittest.TestCase):
         self.folder = Path(folder.name)
 
     def test_program_inputs_and_archive_exclude_firmware_tools(self):
-        with self.assertRaisesRegex(ValueError, r"Visual C\+\+"):
+        with self.assertRaisesRegex(ValueError, "embedded Python"):
             build.check_inputs({"default_data": {"repository": "test/test"}})
         for member in ("project/2.Firmware/src/Config.h", "python/Lib/site-packages/platformio/__init__.py",
-                       "assets/candidate.bin", "toolchain-xtensa/gcc.exe"):
+                       "project/candidate.bin", "program/toolchain-xtensa/gcc.exe",
+                       "program/_internal/VCRUNTIME140.dll", "program/_internal/msvcp140_1.dll"):
             with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unexpected"):
                 build.validate_package_members([member])
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            build.validate_package_members(
+                ["python/Lib/site-packages/numpy.libs/msvcp140-" + "a" * 32 + ".dll"], training=True)
 
     def test_archive_reaching_the_single_asset_limit_is_not_left_behind(self):
         folder = self.folder / "stage"
@@ -117,30 +124,73 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_exact_receipt_provenance_and_bytes_are_required(self):
         commit, fingerprint = "a" * 40, "b" * 64
-        candidate = self.folder / build.ARCHIVE
-        with ZipFile(candidate, "x", compression=ZIP_STORED) as output:
-            output.writestr("BUNDLE.json", json.dumps(
-                {"console_commit": commit, "package_fingerprint": fingerprint,
-                 "layout": build.PACKAGE_LAYOUT}))
-        receipt = self.folder / "verified-windows.json"
-        proof = {"console_commit": commit, "package_fingerprint": fingerprint, "package_layout": build.PACKAGE_LAYOUT,
-                 "bytes": candidate.stat().st_size, "zip_sha256": build.sha(candidate),
-                 "gui": "passed", "offline_training": "passed", "model_protocol": "passed",
-                 "protocol_evidence": {"model_install_version": 1}, "model_bundle_sha256": "d" * 64}
-        build.write(receipt, proof)
+        console = self.folder / build.ARCHIVE
+        training = self.folder / build.ASSET
+        metadata = {"console_commit": commit, "python_version": build.VERSION}
+        with ZipFile(training, "x", compression=ZIP_STORED) as output:
+            output.writestr(build.COMPONENT, json.dumps(metadata))
+            output.writestr("licenses/training-provenance.json", json.dumps(
+                {"python": {"version": build.VERSION}, "wheels": []}))
+        with ZipFile(training) as zipped:
+            unpacked = sum(item.file_size for item in zipped.infolist())
+        asset = TrainingAsset(commit, build.asset_url(commit), training.stat().st_size,
+                              build.sha(training), unpacked, build.VERSION)
+
+        def create_console(*, test_only=False, pin=asset):
+            with ZipFile(console, "w", compression=ZIP_STORED) as output:
+                output.writestr("BUNDLE.json", json.dumps({
+                    "console_commit": commit, "package_fingerprint": fingerprint,
+                    "layout": build.PACKAGE_LAYOUT, "test_only": test_only,
+                }))
+                output.writestr(build.MANIFEST, json.dumps(asdict(pin)))
+
+        def receipt():
+            return {
+                **dict.fromkeys(release.WINDOWS_CHECKS, "passed"),
+                "console_commit": commit, "package_fingerprint": fingerprint,
+                "package_layout": build.PACKAGE_LAYOUT, "assets": {
+                    path.name: {"bytes": path.stat().st_size, "sha256": build.sha(path)}
+                    for path in (console, training)
+                },
+                "protocol_evidence": {"model_install_version": 1}, "model_bundle_sha256": "d" * 64,
+            }
+
+        create_console()
+        proof = self.folder / "verified-windows.json"
+        inputs = self.folder / "windows-inputs.json"
+        build.write(inputs, {"python": {"version": build.VERSION}, "wheel_licenses": {}})
         with (patch.object(release, "git", return_value=commit),
+              patch.object(release, "RELEASE", self.folder),
               patch.object(release, "package_fingerprint", return_value=fingerprint)):
-            self.assertEqual(release.validated_candidate(self.folder, commit)[0], candidate)
-            build.write(receipt, dict(proof, zip_sha256="0" * 64))
-            with self.assertRaisesRegex(ValueError, "does not match"):
+            build.write(proof, receipt())
+            self.assertEqual(release.validated_candidate(self.folder, commit), receipt()["assets"])
+            build.write(proof, dict(receipt(), first_click="failed"))
+            with self.assertRaisesRegex(ValueError, "receipt failed"):
                 release.validated_candidate(self.folder, commit)
-            with ZipFile(candidate, "w", compression=ZIP_STORED) as output:
-                output.writestr("BUNDLE.json", json.dumps(
-                    {"console_commit": commit, "package_fingerprint": fingerprint,
-                     "layout": build.PACKAGE_LAYOUT, "test_only": True}))
-            build.write(receipt, dict(proof, bytes=candidate.stat().st_size, zip_sha256=build.sha(candidate)))
+            build.write(proof, receipt())
+            create_console(test_only=True)
+            with self.assertRaisesRegex(ValueError, "digest does not match"):
+                release.validated_candidate(self.folder, commit)
+            build.write(proof, receipt())
             with self.assertRaisesRegex(ValueError, "rehearsal ZIP cannot be published"):
                 release.validated_candidate(self.folder, commit)
+            create_console(pin=TrainingAsset(commit, asset.url, asset.bytes, "0" * 64, unpacked, build.VERSION))
+            build.write(proof, receipt())
+            with self.assertRaisesRegex(ValueError, "embedded Console pin disagree"):
+                release.validated_candidate(self.folder, commit)
+
+    def test_release_resumes_a_partial_draft_asset_pair(self):
+        commit = "a" * 40
+        tag = f"windows-{commit}"
+        assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
+                  build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
+        records = [{"name": name, "size": data["bytes"], "digest": "sha256:" + data["sha256"],
+                    "state": "uploaded"} for name, data in assets.items()]
+        draft = {"tag_name": tag, "target_commitish": commit, "assets": records[:1]}
+        self.assertEqual(release.verified_release(draft, commit, tag, assets, complete=False), {build.ASSET})
+        with self.assertRaisesRegex(ValueError, "missing"):
+            release.verified_release(draft, commit, tag, assets)
+        self.assertEqual(release.verified_release(dict(draft, assets=records), commit, tag, assets), set())
 
     def test_software_acceptance_requires_current_sources_and_official_firmware(self):
         record = self.folder / "windows-acceptance.json"
@@ -182,7 +232,7 @@ class ReleaseGateTests(unittest.TestCase):
     def test_direct_push_blocks_publication(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="push"), patch.object(release, "gh") as gh:
             with self.assertRaisesRegex(ValueError, "requires a merged pull request"):
-                release.publish("Zoneee/MugglesWand-Console", "a" * 40, self.folder, 0, "b" * 64)
+                release.publish("Zoneee/MugglesWand-Console", "a" * 40, self.folder, {})
             gh.assert_not_called()
 
 
