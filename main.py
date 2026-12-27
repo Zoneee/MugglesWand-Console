@@ -780,8 +780,8 @@ class GestureApp:
 
 
 def _observe_windows_acceptance(app):
-    # On the hosted runner the external test sends normal Windows mouse events
-    # to these Tk controls and reads their visible status.
+    # The hosted test drives the real widgets with Tk pointer events. Message
+    # injection at Win32 level would depend on the runner's physical mouse state.
     import os
     from app_paths import BUNDLE, app_data
     from workflow import atomic_json
@@ -790,22 +790,35 @@ def _observe_windows_acceptance(app):
             and os.environ.get("MUGGLESWAND_WINDOWS_ACCEPTANCE") == "1"):
         return
     report = app_data() / "windows-ci-window.json"
+    action = report.with_name("windows-ci-click.txt")
+    controls = {"training": app.nav_buttons["手势训练"], "model": app.train_tabs[1],
+                "start": app.train_button, "cancel": app.task_cancel}
 
     def observe():
-        controls = {"training": app.nav_buttons["手势训练"], "model": app.train_tabs[1],
-                    "start": app.train_button, "cancel": app.task_cancel}
+        if action.exists():
+            try:
+                name = action.read_text(encoding="ascii")
+                action.unlink()
+            except OSError:
+                name = None
+            if name == "close":
+                app._close()
+                return
+            widget = controls.get(name)
+            if widget and widget.winfo_ismapped():
+                x, y = widget.winfo_width() // 2, widget.winfo_height() // 2
+                for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+                    widget.event_generate(event, x=x, y=y, when="tail")
         try:
             atomic_json(report, {
                 "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
                 "task": app.background, "status": app.training_note.get(),
-                "controls": {name: widget.winfo_id() for name, widget in controls.items()
-                             if widget.winfo_ismapped()},
                 "training_ready": app.train_button.instate(["!disabled"]),
             })
         except PermissionError:
             # The external reader can briefly hold the previous file open.
             pass
-        app.root.after(200, observe)
+        app.root.after(150, observe)
 
     app.root.after(0, observe)
 

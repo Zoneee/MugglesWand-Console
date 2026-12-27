@@ -106,9 +106,6 @@ def wait_for(description, condition, timeout=50):
 def windows_ui():
     user = ctypes.WinDLL("user32", use_last_error=True)
     user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    user.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-    user.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
-    user.GetAncestor.restype = wintypes.HWND
     user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
     user.FindWindowW.restype = wintypes.HWND
@@ -122,15 +119,6 @@ def windows_ui():
 def post(user, handle, message, button=0, coords=0):
     if not user.PostMessageW(handle, message, button, coords):
         raise ctypes.WinError(ctypes.get_last_error())
-
-
-def click(user, handle):
-    rectangle = wintypes.RECT()
-    if not user.GetClientRect(handle, ctypes.byref(rectangle)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    coords = ((rectangle.bottom // 2) << 16) | (rectangle.right // 2)
-    for message, button in ((0x0200, 0), (0x0201, 1), (0x0202, 0)):
-        post(user, handle, message, button, coords)
 
 
 def missing_runtime_guide(user, launcher):
@@ -197,6 +185,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
     cache = app_data() / "training"
     installed = component_root(asset, cache)
     window_map = app_data() / "windows-ci-window.json"
+    click_file = window_map.with_name("windows-ci-click.txt")
     directory = DATA_ROOT / "train-v3-smooth"
     seed_samples(directory)
     samples = sample_fingerprint(directory)
@@ -220,9 +209,16 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
             return value if value and part in value["status"] else None
         return ready
 
+    def click(control):
+        pending = click_file.with_suffix(".pending")
+        pending.write_text(control, encoding="ascii")
+        pending.replace(click_file)
+        wait_for(f"{control} reached the Tk window", lambda: not click_file.exists())
+
     @contextmanager
     def gui(port):
         window_map.unlink(missing_ok=True)
+        click_file.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
                    MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port))
         with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
@@ -232,15 +228,21 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                 modules = loaded_gui_modules(shell, first["pid"])
                 check_system_runtime(modules)
                 print(json.dumps({"console_system_modules": modules}), flush=True)
-                click(user, first["controls"]["training"])
-                page = wait_for("training page", observe(page="手势训练"))
-                click(user, page["controls"]["model"])
-                yield wait_for("enabled Start training button",
-                               observe(section="模型训练", training_ready=True))
+                click("training")
+                wait_for("training page", observe(page="手势训练"))
+                click("model")
+                wait_for("enabled Start training button", observe(section="模型训练", training_ready=True))
+                yield
+            except Exception:
+                print(f"Windows GUI observation: {observe()()}", flush=True)
+                raise
             finally:
                 if first and process.poll() is None:
-                    if wrapper := user.GetAncestor(first["controls"]["training"], 2):
-                        post(user, wrapper, 0x0010)  # WM_CLOSE
+                    if observe(task=None)():
+                        click("close")
+                    else:
+                        subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                                       capture_output=True, timeout=10, check=False)
                 try:
                     process.wait(timeout=15)
                 except subprocess.TimeoutExpired:
@@ -261,16 +263,14 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
     os.environ["MUGGLESWAND_WINDOWS_ACCEPTANCE"] = "1"
     with simulated_release(release_zip) as (port, switch, requests, unblock):
         os.environ["MUGGLESWAND_TRAINING_LOOPBACK_PORT"] = str(port)
-        with gui(port) as window:
-            start = window["controls"]["start"]
+        with gui(port):
             for scenario in ("interrupted", "corrupt", "slow"):
                 switch(scenario)
-                click(user, start)
+                click("start")
                 wait_for(scenario + " HTTP request", lambda: any(mode == scenario for mode, _ in requests))
                 if scenario == "slow":
-                    value = wait_for("initial download byte count",
-                                     status_contains(f"{asset.bytes:,} 字节"))
-                    click(user, value["controls"]["cancel"])
+                    wait_for("initial download byte count", status_contains(f"{asset.bytes:,} 字节"))
+                    click("cancel")
                     unblock.set()
                     wait_for("cancelled download", status_contains("已取消训练", idle=True))
                 else:
@@ -280,9 +280,9 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                     raise RuntimeError(f"{scenario}: incomplete install or changed saved inputs")
                 print(f"{scenario} download recovered with samples intact", flush=True)
             switch("parallel")
-            click(user, start)
+            click("start")
             wait_for("first training download", lambda: any(mode == "parallel" for mode, _ in requests))
-            click(user, start)
+            click("start")
             waiter = []
             failures = []
 
@@ -304,8 +304,8 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                 raise RuntimeError(f"Requests did not share a single install: {failures}, {requests}")
         switch("offline")
         count = len(requests)
-        with gui(port) as window:
-            click(user, window["controls"]["start"])
+        with gui(port):
+            click("start")
             result = wait_for("CPU training after offline restart", result_after(first_result), timeout=350)
         if len(requests) != count or sample_fingerprint(directory) != samples:
             raise RuntimeError("Offline restart attempted another download or changed saved samples")
