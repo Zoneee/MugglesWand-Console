@@ -1,4 +1,5 @@
 """Read test evidence directly from compiled ESP32-S3 application and partition images."""
+from hashlib import sha256
 from struct import Struct
 
 
@@ -34,6 +35,6 @@ def verify_image(image, partitions, identifiers, model=None):
             raise ValueError(f"Firmware missing exact embedded {name}: {value}")
     if model is not None and model not in content:
         raise ValueError("Firmware is missing the exact trained TFLite bytes")
-    return {"bytes": len(content), "sha256": sha(image), "ota_slots": slots,
+    return {"bytes": len(content), "sha256": sha256(content).hexdigest(), "ota_slots": slots,
             "ota_margin_bytes": min(slot["bytes"] for slot in slots) - len(content),
             "embedded": identifiers}
