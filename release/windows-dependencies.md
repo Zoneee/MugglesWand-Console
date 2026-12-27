@@ -10,31 +10,29 @@ Community 的 **Distributable Code** 条款允许将清单所列二进制随自�
 
 ### 发布方准备输入
 
-1. 若本人已经合法使用正式版 Visual Studio，先核对该安装。若尚无，最小授权动作是由实际发布人确认自己的使用情形适用 Community 条款，并由本人接受条款，再决定是否在自己的设备安装 C++ 工作负载。 [Community 下载](https://visualstudio.microsoft.com/vs/community/) [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/)
-2. 查 `<安装目录>\VC\Redist\MSVC\<已安装版本>\x64\Microsoft.VC<工具集号>.CRT`。2026 的 v145 和 2022 的 v143 分别对应 `Microsoft.VC145.CRT` 与 `Microsoft.VC143.CRT`，以实际安装和版本匹配为准。下面的 PowerShell 只读检查安装与文件。 [vswhere 官方说明](https://learn.microsoft.com/en-us/visualstudio/install/tools-for-managing-visual-studio-instances?view=visualstudio)
-
-   ```powershell
-   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-   & $vswhere -products '*' -format json | ConvertFrom-Json |
-       Select-Object displayName, installationVersion, channelId, installationPath
-   $install = Read-Host '输入已核对的 Visual Studio 安装目录'
-   Get-ChildItem -Path (Join-Path $install 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory
-   $crt = Read-Host '输入选定的正式版 x64 CRT 目录'
-   $files = 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
-   foreach ($name in $files) {
-       $path = Join-Path $crt $name
-       $item = Get-Item -LiteralPath $path -ErrorAction Stop
-       [pscustomobject]@{
-           File = $name
-           Version = $item.VersionInfo.FileVersion
-           SHA256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-       }
-   }
-   ```
-
-3. 先只交接产品、正式渠道、安装版本、REDIST 相对目录、五个文件版本和 SHA-256，以及发布方确认的许可依据。可省略用户名和本机绝对路径。原始 DLL 留在获准的构建环境，由 `MUGGLESWAND_MSVC_REDIST` 指向该目录。实际构建、打包和分发都应使用已核对来源。公共 runner 上已有的同名文件须核对来源和适用授权。待确认后才填写 `windows-inputs.json` 的 `msvc` 项。 [打包入口](build_windows.py)
+1. 发行路线采用 Visual Studio Community。技术准备直接在托管 Windows runner 完成，由发行者核对适用的授权与对外分发条件。无需个人电脑、账号或个人安装作为技术前提。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/)
+2. 使用 `vswhere` 读取构建机正式安装的产品、渠道、版本和 `VC\Redist\MSVC\<版本>\x64\Microsoft.VC<工具集号>.CRT`。核对实际文件版本、Microsoft 签名、每个 DLL 的 SHA-256，以及可重复获取且产生相同文件的源。runner 自带安装的存在只提供技术取证入口。 [vswhere 官方说明](https://learn.microsoft.com/en-us/visualstudio/install/tools-for-managing-visual-studio-instances?view=visualstudio)
+3. 获准用于正式分发后，由 `MUGGLESWAND_MSVC_REDIST` 指向已验证的来源目录，发布锁记录获取路径及哈希。临时演练使用单独标记的 ZIP 和独立测试记录。 [打包入口](build_windows.py)
 
 官方独立 x64 下载包 `14.52.37025.0` 为 18,863,152 字节，SHA-256 是 `7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835`。Windows 已验证微软签名、五个文件的版本与应用本地加载路径，以及 TensorFlow 2.18.1 CPU 运算。该下载包所附条款允许安装和使用，但限制将它或所含代码再分发。实验输入只用于探针。若获准的 Visual Studio REDIST 原件散列一致，可复用二进制加载证据，分发资格仍按实际来源与授权核对。 [固定输入与单文件哈希](windows-msvc-probe.json) [Windows 验证](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52100251015/job/161099258734) [独立运行时条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/)
+
+### GitHub 构建机技术准备
+
+项目采用 Community 发行路线，在现有 GitHub Windows runner 准备技术输入。个人电脑、个人安装和个人账号不进入此流程。runner 的正式版 Visual Studio 安装用于读取 REDIST 原件、验证签名和记录版本与散列，整包演练使用一次性目录，仅在本地生成测试 ZIP，工作流没有上传该 ZIP 的步骤。技术探针的结果不会填充正式发布锁。 [GitHub Windows 镜像](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) [Microsoft 的实例发现入口](https://learn.microsoft.com/en-us/visualstudio/install/tools-for-managing-visual-studio-instances?view=visualstudio)
+
+`vswhere` 实际读回 Visual Studio Enterprise 2026 正式渠道 `VisualStudio.18.Release`，安装版本 `18.13.12503.80`。REDIST 目录为 `VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT`，五个 DLL 的实际文件版本均为 `14.52.37029.0`，Microsoft 签名有效。目录版本和文件版本分别记录。 [runner REDIST 取证](https://github.com/Zoneee/MugglesWand-Console/actions/runs/52104367149/job/161112505883)
+
+从 Microsoft 正式渠道目录观察到 `Community → Microsoft.VisualStudio.Component.VC.14.52.x86.x64 → Microsoft.VC.14.52.CRT.Redist.X64 → Microsoft.VC.14.52.CRT.Redist.X64.base`。已从 Microsoft CDN 重取最后一个 VSIX，实测 3,380,682 字节，SHA-256 为 `40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b`。它在上述 x64 路径含有五个原件，各自 SHA-256 与 runner 中的已签名文件一致。目录下载的整体字节数和摘要与频道声明不同、该 VSIX 的目录大小与实收大小也不同。目录仅用于定位，本次重获取证依据为 CDN 文件的固定摘要和内部五个文件与已签名文件的逐个摘要比对。 [Microsoft 正式渠道说明](https://learn.microsoft.com/en-us/visualstudio/install/command-line-parameter-examples#using---channeluri) [精确 VSIX](https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix)
+
+| 文件 | runner 与 Microsoft VSIX 一致的 SHA-256 |
+| --- | --- |
+| `msvcp140.dll` | `59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685` |
+| `msvcp140_1.dll` | `1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9` |
+| `msvcp140_2.dll` | `56318c983acc3914f8523be61f6b1f1c91e6c1ae4b6c531169882aa59baaec6b` |
+| `vcruntime140.dll` | `eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0` |
+| `vcruntime140_1.dll` | `a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63` |
+
+公开分发仍需由实际发布方确认 Community 条款适用和接受安排，并说明如何在对外提供 Console ZIP 时履行 REDIST 的分发要求。技术输入可在托管构建机获取，授权也不绑定到个人物理设备。 [Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) [REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution#visual-c-runtime-files)
 
 ## PlatformIO 公开基线
 

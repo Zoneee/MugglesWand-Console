@@ -190,9 +190,10 @@ def compile_synthetic(directory, training_site):
     recipe = training / "training-recipe.json"
     atomic_json(recipe, build_recipe(data, 3))
     env = environment(directory / "platformio")
-    env.update(PYTHONPATH=str(training_site), CUDA_VISIBLE_DEVICES="-1",
-               TF_NUM_INTRAOP_THREADS="2", TF_NUM_INTEROP_THREADS="1")
-    run(sys.executable, "-X", "utf8", ROOT / "train_offline.py", "--data-dir", data,
+    env.update(CUDA_VISIBLE_DEVICES="-1", TF_NUM_INTRAOP_THREADS="2", TF_NUM_INTEROP_THREADS="1")
+    # pip --target needs site.addsitedir so setuptools' distutils shim .pth is processed.
+    bootstrap = "import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1), run_name='__main__')"
+    run(sys.executable, "-X", "utf8", "-c", bootstrap, training_site, ROOT / "train_offline.py", "--data-dir", data,
         "--output-dir", training, "--recipe", recipe, "--epochs", "1",
         "--snapshot-sha256", sha(recipe), env=env)
     result = training / "training-result.json"
