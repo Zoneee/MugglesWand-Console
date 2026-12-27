@@ -29,7 +29,11 @@ def exercise(bundle, report):
     from app_paths import DATA_ROOT, FIRMWARE_DIR
     from deployment import _sha256, prepare_firmware, verify_built_identity
     from model_package import validate_model_package
+    from pov_library import load_library
     from workflow import atomic_json, train_dataset_v3
+
+    sys.path.append(str(Path(__file__).resolve().parent))
+    from firmware_probe_evidence import verify_image
 
     directory = DATA_ROOT / "离线验收 samples"
     seed_samples(directory)
@@ -49,7 +53,15 @@ def exercise(bundle, report):
     verify_built_identity(build, package, 3)
     if build["firmware_sha256"] != _sha256(image):
         raise ValueError("Built image digest differs from the build manifest")
+    profile = load_library(FIRMWARE_DIR / "src/APP/pov-library.json")
+    evidence = verify_image(image, output / "source/.pio/build" / build["environment"] / "partitions.bin",
+                            {key: package[key] for key in ("model_sha256", "model_bundle_sha256",
+                                                          "preprocess_id", "preprocess_hash")}
+                            | {"pov_library_sha256": profile["pov_library_sha256"]},
+                            model=(result.parent / package["model_file"]).read_bytes())
+    print(json.dumps({"extracted_zip_firmware": evidence}), flush=True)
     atomic_json(report, {"firmware_sha256": build["firmware_sha256"],
+                         "firmware_evidence": evidence,
                          "model_bundle_sha256": package["model_bundle_sha256"],
                          "training_and_compile": "passed", "synthetic_samples": True})
 

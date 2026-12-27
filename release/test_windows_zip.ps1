@@ -52,6 +52,7 @@ try {
     if ($Gui.MainWindowHandle -eq 0 -or $Gui.MainWindowTitle -notmatch '4\.4\.1|魔杖控制中心') {
         throw 'No Console main window was observed'
     }
+    Write-Host "extracted_console_window=$($Gui.MainWindowTitle)"
     if (-not $Gui.CloseMainWindow() -or -not $Gui.WaitForExit(10000)) {
         throw 'Console did not close normally'
     }
@@ -78,6 +79,7 @@ try {
         bytes = (Get-Item $Zip).Length
         gui = 'passed'
         offline_training_and_compile = 'passed'
+        firmware_evidence = $Result.firmware_evidence
         firmware_sha256 = $Result.firmware_sha256
         model_bundle_sha256 = $Result.model_bundle_sha256
     } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $Receipt

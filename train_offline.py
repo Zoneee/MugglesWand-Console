@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from compiler_paths import compiler_workspace
 from model_package import compute_bundle_hash
 from storage_io import atomic_write
 from training_recipe import assert_recipe_current, recipe_summary, validate_recipe
@@ -76,9 +77,12 @@ def fit_model(x_train, y_train, x_val, y_val, epochs, seed, np, tf):
 
 
 def quantize(model, training, directory, np, tf):
-    with tempfile.TemporaryDirectory(prefix="convert-", dir=directory) as folder:
-        model.export(folder, verbose=False)
-        converter = tf.lite.TFLiteConverter.from_saved_model(folder)
+    with (tempfile.TemporaryDirectory(prefix="convert-", dir=directory) as folder,
+          compiler_workspace(Path(folder)) as workspace):
+        # TensorFlow's Windows SavedModel writer can reject a non-ASCII path.
+        export = str(workspace / "saved-model")
+        model.export(export, verbose=False)
+        converter = tf.lite.TFLiteConverter.from_saved_model(export)
         converter.optimizations = [tf.lite.Optimize.DEFAULT]
         selected = np.linspace(0, len(training) - 1, min(500, len(training)), dtype=int)
         converter.representative_dataset = lambda: ([training[index:index + 1]] for index in selected)
