@@ -286,9 +286,15 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
 
     def result_after(previous=None):
         def result():
+            if failure := status_contains("失败", idle=True)():
+                raise RuntimeError(f"Training through the extracted GUI failed: {failure['status']}")
             try:
                 record = json.loads(state.read_bytes())
                 path = directory / record["result"]
+                if path != previous and record["status"] in ("failed", "cancelled"):
+                    log = path.parent / "training.log"
+                    details = log.read_bytes()[-4096:].decode("utf-8", "replace") if log.is_file() else ""
+                    raise RuntimeError(f"Training status {record['status']}: {details}")
                 return path if path != previous and record["status"] == "complete" else None
             except (OSError, ValueError):
                 return None

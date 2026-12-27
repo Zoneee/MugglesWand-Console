@@ -22,6 +22,8 @@ def inspect_pe(path):
     import pefile
 
     with pefile.PE(str(path), fast_load=True) as image:
+        if image.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
+            raise ValueError(f"Windows x64 bundle contains a non-AMD64 executable: {path.name}")
         directories = pefile.DIRECTORY_ENTRY
         image.parse_data_directories(directories=[
             directories["IMAGE_DIRECTORY_ENTRY_IMPORT"],
