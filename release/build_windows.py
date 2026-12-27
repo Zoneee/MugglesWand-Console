@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from hashlib import file_digest, sha256
+from http.client import HTTPException
 from importlib.metadata import distributions
 from io import BytesIO
 import json
@@ -14,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -102,8 +105,24 @@ def check_inputs(inputs):
 
 
 def download(url, destination):
-    with urlopen(url, timeout=90) as response, destination.open("xb") as output:
-        shutil.copyfileobj(response, output, length=1024 * 1024)
+    temporary = destination.with_name(destination.name + ".download")
+    for attempt in range(5):
+        try:
+            with urlopen(url, timeout=90) as response, temporary.open("xb") as output:
+                shutil.copyfileobj(response, output, length=1024 * 1024)
+                length = response.headers.get("Content-Length")
+                if length is not None and output.tell() != int(length):
+                    raise HTTPException("incomplete source download")
+            temporary.rename(destination)
+            return
+        except (URLError, HTTPException, TimeoutError, ConnectionError) as error:
+            temporary.unlink(missing_ok=True)
+            if isinstance(error, HTTPError) and error.code not in {408, 429, 500, 502, 503, 504}:
+                raise ValueError(f"Could not fetch pinned input {url}: {error}") from error
+            if attempt == 4:
+                raise ValueError(f"Could not fetch pinned input {url} after retries: {error}") from error
+            print(f"Retrying pinned input {url} after download error: {error}", flush=True)
+            time.sleep(2 ** attempt)
 
 
 def source_file(root, name):

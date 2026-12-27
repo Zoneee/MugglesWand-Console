@@ -1,4 +1,5 @@
 """Publication cannot advance without the exact tested asset and release inputs."""
+import io
 import json
 from importlib.metadata import PathDistribution
 import os
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from zipfile import ZIP_STORED, ZipFile
 
 from dataclasses import asdict
@@ -34,6 +36,21 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             build.validate_package_members(
                 ["python/Lib/site-packages/numpy.libs/msvcp140-" + "a" * 32 + ".dll"], training=True)
+
+    def test_pinned_fetch_retries_a_transient_error_and_partial_download(self):
+        url = "https://example.test/input"
+        target = self.folder / "input"
+
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "5"}
+
+        errors = [HTTPError(url, 503, "transient", {}, None), Response(b"short"[:2]), Response(b"exact")]
+        with (patch.object(build, "urlopen", side_effect=errors) as fetch,
+              patch.object(build.time, "sleep")):
+            build.download(url, target)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(target.read_bytes(), b"exact")
+        self.assertEqual(list(self.folder.iterdir()), [target])
 
     def test_archive_reaching_the_single_asset_limit_is_not_left_behind(self):
         folder = self.folder / "stage"
