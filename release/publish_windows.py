@@ -28,6 +28,8 @@ def validated_candidate(folder, commit):
         raise ValueError("Windows ZIP size, digest, revision, or offline validation receipt does not match")
     with ZipFile(zip_path) as bundle:
         provenance = json.loads(bundle.read("BUNDLE.json"))
+    if provenance.get("test_only"):
+        raise ValueError("An internal rehearsal ZIP cannot be published")
     fingerprint = package_fingerprint()
     if (provenance.get("console_commit") != commit
             or receipt.get("package_fingerprint") != fingerprint

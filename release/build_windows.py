@@ -22,7 +22,7 @@ from compiler_paths import compiler_workspace
 RELEASE = ROOT / "release"
 ARCHIVE = "MugglesWand-Console-windows-x64.zip"
 MAX_BYTES = 2 * 1024**3
-MSVC_DLLS = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll"}
+MSVC_DLLS = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 BOARD = "esp32-s3-fh4r2"
 FIRMWARE = Path("2.Firmware/MugglesWand-src")
 SOFTWARE = Path("3.Software")
@@ -183,6 +183,17 @@ def licenses_for_wheels(installed, output):
     return sorted(recorded, key=lambda item: item["name"].casefold())
 
 
+def copy_msvc_files(directory, files, python_home, gui_home):
+    if set(files) != MSVC_DLLS:
+        raise ValueError("The x64 Visual C++ input must cover the complete DLL set")
+    for name, digest in files.items():
+        path = directory / name
+        if not is_digest(digest) or not path.is_file() or sha(path) != digest:
+            raise ValueError(f"Visual C++ x64 DLL missing or wrong digest: {name}")
+        shutil.copy2(path, python_home / name)
+        shutil.copy2(path, gui_home / name)
+
+
 def stage_msvc(record, python_home, gui_home, notices):
     import os
     if not record.get("source", "").startswith("https://") or not record.get("version"):
@@ -191,15 +202,7 @@ def stage_msvc(record, python_home, gui_home, notices):
             or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", record.get("redist_directory_version", ""))
             or not record.get("redistribution_basis")):
         raise ValueError("The publisher must pin the licensed Visual Studio REDIST directory and applicable grant")
-    if set(record["files"]) != MSVC_DLLS | {"vcruntime140.dll", "vcruntime140_1.dll"}:
-        raise ValueError("The x64 Visual C++ runtime lock must cover the complete DLL set")
-    directory = Path(os.environ["MUGGLESWAND_MSVC_REDIST"])
-    for name, digest in record["files"].items():
-        path = directory / name
-        if not is_digest(digest) or not path.is_file() or sha(path) != digest:
-            raise ValueError(f"Visual C++ {record['version']} x64 DLL missing or wrong digest: {name}")
-        shutil.copy2(path, python_home / name)
-        shutil.copy2(path, gui_home / name)
+    copy_msvc_files(Path(os.environ["MUGGLESWAND_MSVC_REDIST"]), record["files"], python_home, gui_home)
     terms = urlsplit(record["license_url"])
     if terms.scheme != "https" or not terms.netloc:
         raise ValueError("Visual C++ redistribution terms need a traceable HTTPS source")
@@ -212,7 +215,7 @@ def stage_msvc(record, python_home, gui_home, notices):
         raise ValueError("Visual C++ redistribution terms differ from the reviewed copy")
 
 
-def stage_platformio(firmware, bundle, temporary, expected):
+def provision_platformio(firmware, bundle, temporary):
     import os
     core = temporary / "platformio"
     env = {key: value for key, value in os.environ.items()
@@ -226,7 +229,17 @@ def stage_platformio(firmware, bundle, temporary, expected):
         project = short / firmware.relative_to(temporary)
         run(sys.executable, "-m", "platformio", "run", "-e", BOARD, "-d", project, env=env)
     libs = firmware / ".pio" / "libdeps" / BOARD
-    stores = {"packages": core / "packages", "platforms": core / "platforms", "libraries": libs}
+    return {"packages": core / "packages", "platforms": core / "platforms", "libraries": libs}
+
+
+def copy_platformio(firmware, bundle, stores):
+    for kind in ("packages", "platforms"):
+        shutil.copytree(stores[kind], bundle / "platformio" / kind, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.rmtree(firmware / ".pio" / "build")
+
+
+def stage_platformio(firmware, bundle, temporary, expected):
+    stores = provision_platformio(firmware, bundle, temporary)
     actual = {f"{kind}/{package.name}": package for kind, directory in stores.items()
               for package in directory.iterdir() if package.is_dir()}
     if set(actual) != set(expected):
@@ -244,9 +257,7 @@ def stage_platformio(firmware, bundle, temporary, expected):
             if not source_file(package, name).is_file():
                 raise ValueError(f"Missing redistribution notice: {key}/{name}")
         result[key] = record
-    for kind in ("packages", "platforms"):
-        shutil.copytree(stores[kind], bundle / "platformio" / kind, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.rmtree(firmware / ".pio" / "build")
+    copy_platformio(firmware, bundle, stores)
     return result
 
 
@@ -270,73 +281,92 @@ def zip_release(bundle, archive):
         pending.replace(archive)
 
 
-def build(inputs, output):
+def assemble_portable(inputs, temporary, *, prepare_runtime, prepare_toolchain, test_only=False):
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or platform.machine().upper() != "AMD64":
         raise ValueError("Packaging requires Windows x64 and Python 3.12")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Build the ZIP from a clean, committed Console checkout")
+    run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
+        "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
+        "--workpath", temporary / "freeze", "--specpath", temporary,
+        "--distpath", temporary / "dist", ROOT / "main.py", cwd=ROOT)
+    bundle = temporary / "dist/MugglesWand-Console"
+    project = bundle / "project"
+    scripts = project / CONSOLE
+    scripts.mkdir(parents=True)
+    for path in source_paths():
+        destination = scripts / path.relative_to(ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+
+    firmware = project / FIRMWARE
+    firmware_source = stage_public_source(inputs["firmware"], firmware, temporary)
+    data_source = stage_defaults(inputs["default_data"], project)
+    required = [firmware / "platformio.ini", firmware / "src/APP/pov-library.json",
+                firmware / "src/Model/gesture_model_profile.h", scripts / "train_offline.py"]
+    required.extend(project / DEFAULT_DATA / f"{label}.csv" for label in range(13))
+    for path in required:
+        if not path.is_file():
+            raise ValueError(f"Public input does not supply compatible source: {path.relative_to(project)}")
+
+    metadata = inputs["python"]
+    embed = temporary / "python.zip"
+    download(metadata["url"], embed)
+    if sha(embed) != metadata["sha256"]:
+        raise ValueError("Embedded Python archive digest differs from the pin")
+    python_home = bundle / "python"
+    with ZipFile(embed) as zipped:
+        zipped.extractall(python_home)
+    site = python_home / "Lib/site-packages"
+    run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
+        "--no-compile", "--only-binary=:all:", "--require-hashes", "--target", site,
+        "-r", RELEASE / "windows-requirements.txt")
+    shutil.copy2(ROOT / "portable_site.py", site / "sitecustomize.py")
+    (python_home / "python312._pth").write_text(
+        "python312.zip\n.\nLib/site-packages\n"
+        "../project/3.Software/4.GestureTrainer\nimport site\n",
+        encoding="ascii")
+    notices = bundle / "licenses"
+    notices.mkdir()
+    prepare_runtime(python_home, bundle / "_internal", notices)
+    components = prepare_toolchain(firmware, bundle, temporary)
+    contrib = bundle / "platformio/packages/tool-esptoolpy/_contrib"
+    shutil.copy2(ROOT / "LICENSE", notices / "Console-LICENSE")
+    shutil.copy2(python_home / "LICENSE.txt", notices / "Python-LICENSE.txt")
+    shutil.copy2(RELEASE / "windows-gui-requirements.txt", notices)
+    shutil.copy2(RELEASE / "windows-requirements.txt", notices)
+    gui_names = set(re.findall(r"(?m)^([\w-]+)==", (RELEASE / "windows-gui-requirements.txt").read_text()))
+    gui_wheels = [dist for dist in distributions()
+                  if dist.metadata["Name"].lower().replace("_", "-") in gui_names]
+    def wheel_notices(installed, group):
+        try:
+            return licenses_for_wheels(installed, notices / group)
+        except ValueError as error:
+            if not test_only:
+                raise
+            print(f"Rehearsal license inventory incomplete ({group}): {error}", flush=True)
+            return {"unverified": str(error)}
+
+    write(bundle / "BUNDLE.json", {
+        "console_commit": git("rev-parse", "HEAD"), "package_fingerprint": package_fingerprint(),
+        "test_only": test_only, "environment": BOARD, "python": metadata, "msvc": inputs["msvc"], "firmware": firmware_source, "default_data": data_source,
+        "platformio": components, "training_wheels": wheel_notices(distributions(path=[str(site)]), "training"),
+        "gui_wheels": wheel_notices(gui_wheels, "gui"),
+        "esptool_wheels": wheel_notices(distributions(path=[str(contrib)]), "esptool"),
+    })
+    return bundle
+
+
+def build(inputs, output):
+    inputs = check_inputs(inputs)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="win-build-", dir=output) as work:
-        temporary = Path(work)
-        run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
-            "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
-            "--workpath", temporary / "freeze", "--specpath", temporary,
-            "--distpath", temporary / "dist", ROOT / "main.py", cwd=ROOT)
-        bundle = temporary / "dist/MugglesWand-Console"
-        project = bundle / "project"
-        scripts = project / CONSOLE
-        scripts.mkdir(parents=True)
-        for path in source_paths():
-            destination = scripts / path.relative_to(ROOT)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, destination)
-
-        firmware = project / FIRMWARE
-        firmware_source = stage_public_source(inputs["firmware"], firmware, temporary)
-        data_source = stage_defaults(inputs["default_data"], project)
-        required = [firmware / "platformio.ini", firmware / "src/APP/pov-library.json",
-                    firmware / "src/Model/gesture_model_profile.h", scripts / "train_offline.py"]
-        required.extend(project / DEFAULT_DATA / f"{label}.csv" for label in range(13))
-        for path in required:
-            if not path.is_file():
-                raise ValueError(f"Public input does not supply compatible source: {path.relative_to(project)}")
-
-        metadata = inputs["python"]
-        embed = temporary / "python.zip"
-        download(metadata["url"], embed)
-        if sha(embed) != metadata["sha256"]:
-            raise ValueError("Embedded Python archive digest differs from the pin")
-        python_home = bundle / "python"
-        with ZipFile(embed) as zipped:
-            zipped.extractall(python_home)
-        site = python_home / "Lib/site-packages"
-        run(sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-            "--no-compile", "--only-binary=:all:", "--require-hashes", "--target", site,
-            "-r", RELEASE / "windows-requirements.txt")
-        shutil.copy2(ROOT / "portable_site.py", site / "sitecustomize.py")
-        (python_home / "python312._pth").write_text(
-            "python312.zip\n.\nLib/site-packages\n"
-            "../project/3.Software/4.GestureTrainer\nimport site\n",
-            encoding="ascii")
-        notices = bundle / "licenses"
-        notices.mkdir()
-        stage_msvc(inputs["msvc"], python_home, bundle / "_internal", notices)
-        components = stage_platformio(firmware, bundle, temporary, inputs["platformio_components"])
-        contrib = bundle / "platformio/packages/tool-esptoolpy/_contrib"
-        shutil.copy2(ROOT / "LICENSE", notices / "Console-LICENSE")
-        shutil.copy2(python_home / "LICENSE.txt", notices / "Python-LICENSE.txt")
-        shutil.copy2(RELEASE / "windows-gui-requirements.txt", notices)
-        shutil.copy2(RELEASE / "windows-requirements.txt", notices)
-        gui_names = set(re.findall(r"(?m)^([\w-]+)==", (RELEASE / "windows-gui-requirements.txt").read_text()))
-        gui_wheels = [dist for dist in distributions()
-                      if dist.metadata["Name"].lower().replace("_", "-") in gui_names]
-        write(bundle / "BUNDLE.json", {
-            "console_commit": git("rev-parse", "HEAD"), "package_fingerprint": package_fingerprint(),
-            "environment": BOARD, "python": metadata, "msvc": inputs["msvc"], "firmware": firmware_source, "default_data": data_source,
-            "platformio": components, "training_wheels": licenses_for_wheels(distributions(path=[str(site)]), notices / "training"),
-            "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
-            "esptool_wheels": licenses_for_wheels(distributions(path=[str(contrib)]), notices / "esptool"),
-        })
+        bundle = assemble_portable(
+            inputs, Path(work),
+            prepare_runtime=lambda python, gui, notices: stage_msvc(inputs["msvc"], python, gui, notices),
+            prepare_toolchain=lambda firmware, bundle, temporary: stage_platformio(
+                firmware, bundle, temporary, inputs["platformio_components"]),
+        )
         zip_release(bundle, output / ARCHIVE)
     print(f"{output / ARCHIVE} sha256:{sha(output / ARCHIVE)}", flush=True)
 
@@ -347,8 +377,10 @@ if __name__ == "__main__":
     parser.add_argument("--check-inputs", action="store_true")
     args = parser.parse_args()
     try:
-        inputs = check_inputs(read(RELEASE / "windows-inputs.json"))
-        if not args.check_inputs:
+        inputs = read(RELEASE / "windows-inputs.json")
+        if args.check_inputs:
+            check_inputs(inputs)
+        else:
             build(inputs, args.output.resolve())
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Windows bundle blocked: {error}\n")

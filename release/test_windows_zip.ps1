@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string] $Zip,
-    [Parameter(Mandatory = $true)][string] $Receipt
+    [Parameter(Mandatory = $true)][string] $Receipt,
+    [string] $RuntimeProbe
 )
 $ErrorActionPreference = 'Stop'
 $Zip = (Resolve-Path $Zip).Path
@@ -38,6 +39,7 @@ try {
     if (@(Get-NetFirewallRule -Group $Group -PolicyStore ActiveStore).Count -ne $Programs.Count) {
         throw 'Unable to verify all ZIP executables are blocked by the local firewall'
     }
+    Write-Host "outbound_block_rules=$($Programs.Count); isolated_windows_zip=$Bundle"
     # Isolate the application data and PATH. Run executables directly from the ZIP extraction.
     # No real device is used here. Human acceptance preserves the device LAN.
     $Gui = Start-Process -FilePath (Join-Path $Bundle 'MugglesWand-Console.exe') -WorkingDirectory $Bundle -PassThru
@@ -55,7 +57,11 @@ try {
     }
     $SmokeResult = Join-Path $Sandbox 'smoke.json'
     $Python = Join-Path $Bundle 'python\python.exe'
-    & $Python (Join-Path $PSScriptRoot 'smoke_windows.py') $Bundle $SmokeResult
+    if ($RuntimeProbe) {
+        & $Python -X utf8 (Join-Path $PSScriptRoot 'verify_app_local_msvc.py') $RuntimeProbe
+        if ($LASTEXITCODE -ne 0) { throw 'Extracted app-local Visual C++ runtime did not validate' }
+    }
+    & $Python -X utf8 (Join-Path $PSScriptRoot 'smoke_windows.py') $Bundle $SmokeResult
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $SmokeResult)) {
         throw 'Offline training and personal-model compile failed'
     }

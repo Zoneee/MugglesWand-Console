@@ -52,6 +52,13 @@ class ReleaseGateTests(unittest.TestCase):
             build.write(receipt, dict(proof, zip_sha256="0" * 64))
             with self.assertRaisesRegex(ValueError, "does not match"):
                 release.validated_candidate(self.folder, commit)
+            with ZipFile(candidate, "w", compression=ZIP_STORED) as output:
+                output.writestr("BUNDLE.json", json.dumps(
+                    {"console_commit": commit, "package_fingerprint": fingerprint,
+                     "firmware": {"commit": firmware}, "test_only": True}))
+            build.write(receipt, dict(proof, bytes=candidate.stat().st_size, zip_sha256=build.sha(candidate)))
+            with self.assertRaisesRegex(ValueError, "rehearsal ZIP cannot be published"):
+                release.validated_candidate(self.folder, commit)
 
     def test_missing_physical_acceptance_and_direct_push_block_publication(self):
         with patch.object(release, "RELEASE", self.folder):
