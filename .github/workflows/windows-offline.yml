@@ -41,6 +41,22 @@ jobs:
       - if: runner.os == 'Windows'
         run: python release/check_console.py
 
+  public-windows-pio:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preload and rebuild the public ESP32-S3 baseline from a relocated component ZIP
+        shell: pwsh
+        run: release/probe_windows_pio.ps1
+
   windows-zip:
     if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: windows-2025

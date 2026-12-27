@@ -17,7 +17,7 @@ class WorkflowV3Tests(unittest.TestCase):
         fixture = fixtures.PackageTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        self.data, self.run = fixture.data, fixture.run
+        self.data, self.run = fixture.data.resolve(), fixture.run.resolve()
         self.selected=self.data/'.gesture-trainer/runs/20260101-fixture'
         shutil.copytree(self.run,self.selected)
         self.result=self.selected/'training-result.json'

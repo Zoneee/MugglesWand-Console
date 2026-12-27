@@ -35,8 +35,8 @@ class Peer:
                 for line in reader:
                     p=json.loads(line);self.commands.append(p)
                     if p['type']=='start':
-                        send(dict(type='started',stream_id='s',session_id='lease-123'))
-                        if self.corrupt:conn.sendall(b'not-json\n')
+                        started = json.dumps(dict(type='started', stream_id='s', session_id='lease-123')) + '\n'
+                        conn.sendall(started.encode() + (b'not-json\n' if self.corrupt else b''))
                     elif p['type'] in ('finish','abort'):
                         send(dict(type='finished' if p['type']=='finish' else 'aborted',id=p['id'],
                                   session_id='wrong' if self.wrong_ack else p['session_id'],actual_mode='inference'))
