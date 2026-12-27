@@ -23,7 +23,19 @@ def seed_samples(directory):
     validate_dataset(directory, require_complete=True)
 
 
+def loopback_only(event, args):
+    if event == "socket.connect":
+        host = args[1][0]
+    elif event in {"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"}:
+        host = args[0]
+    else:
+        return
+    if host != "127.0.0.1":
+        raise RuntimeError("Windows ZIP smoke permits only its loopback peer.")
+
+
 def exercise(bundle, report):
+    sys.addaudithook(loopback_only)
     # Use the same resource resolver as the frozen executable, using its exact ZIP layout.
     sys.frozen = True
     sys.executable = str(bundle / "MugglesWand-Console.exe")

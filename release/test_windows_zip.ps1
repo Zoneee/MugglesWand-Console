@@ -28,13 +28,19 @@ try {
     if ($Executables.Count -eq 0) { throw 'ZIP did not contain any executables' }
     $Programs = @($Executables | ForEach-Object FullName)
     foreach ($Program in $Programs) {
+        # Windows expands the Internet keyword for both address families.
+        # The test interpreter separately permits only the numeric loopback peer.
+        $Scope = if ($Program -eq (Join-Path $Bundle 'python\python.exe')) { 'Internet' } else { 'Any' }
         New-NetFirewallRule -DisplayName "$Group $([System.IO.Path]::GetFileName($Program))" -Group $Group `
-            -Direction Outbound -Program $Program -Action Block -Profile Any -RemoteAddress @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0') | Out-Null
+            -Direction Outbound -Program $Program -Action Block -Profile Any -RemoteAddress $Scope | Out-Null
     }
-    if (@(Get-NetFirewallRule -Group $Group -PolicyStore ActiveStore).Count -ne $Programs.Count) {
+    $Rules = @(Get-NetFirewallRule -Group $Group -PolicyStore ActiveStore)
+    if ($Rules.Count -ne $Programs.Count -or ($Rules | Where-Object {
+        $_.Enabled -ne 'True' -or $_.Action -ne 'Block' -or $_.Direction -ne 'Outbound'
+    })) {
         throw 'Unable to verify all ZIP executables are blocked by the local firewall'
     }
-    Write-Host "outbound_block_rules=$($Programs.Count); isolated_windows_zip=$Bundle"
+    Write-Host "outbound_block_rules=$($Rules.Count); training_scope=Internet; other_executables=Any; isolated_windows_zip=$Bundle"
     # Isolate the application data and PATH. Run executables directly from the ZIP extraction.
     # No real device is used here. Human acceptance preserves the device LAN.
     $Gui = Start-Process -FilePath (Join-Path $Bundle 'MugglesWand-Console.exe') -WorkingDirectory $Bundle -PassThru
