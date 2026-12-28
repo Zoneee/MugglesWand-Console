@@ -13,6 +13,7 @@ from zipfile import ZipFile
 from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, ROOT,
                            TrainingAsset, asset_url, audit_package, git, is_digest, package_fingerprint,
                            read, sha, source_paths)
+from merged_main import REPOSITORY, merged_pull_request, require_main_push
 
 HOST_SCENARIOS = ("normal", "lost_after_write", "lost_reboot_reply",
                   "resume_pending", "conflict", "rejections")
@@ -149,16 +150,12 @@ def verify_tag(repo, tag, commit, *, required=False):
 
 
 def publish(repo, commit, folder, assets):
-    if repo != "Zoneee/MugglesWand-Console":
+    if repo != REPOSITORY:
         raise ValueError("Unexpected publication repository")
-    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request_target":
-        raise ValueError("Publication requires a merged pull request event")
-    event = read(Path(os.environ["GITHUB_EVENT_PATH"]))
-    pr = event["pull_request"]
-    if (event["action"] != "closed" or pr["merged"] is not True
-            or pr["base"]["ref"] != "main" or pr["base"]["repo"]["full_name"] != repo
-            or pr["merge_commit_sha"] != commit):
-        raise ValueError("This is not the exact merged main commit")
+    require_main_push(commit)
+    number = merged_pull_request(commit)
+    if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
+        raise ValueError("Publication requires the exact merged main pull request identified by CI")
 
     comparison = json.loads(gh("api", f"repos/{repo}/compare/{commit}...main"))
     if (comparison.get("status") not in ("identical", "ahead")
@@ -168,9 +165,13 @@ def publish(repo, commit, folder, assets):
     verify_tag(repo, tag, commit)
     release = release_record(repo, tag)
     if release is None:
+        run = os.environ["GITHUB_RUN_ID"]
         gh("release", "create", tag, "-R", repo, "--draft", "--target", commit,
            "--title", f"MugglesWand Console Windows ({commit[:12]})",
-           "--notes", f"Windows x64 Console for commit {commit}. Download {ARCHIVE} and open "
+           "--notes", f"Windows x64 Console for [commit {commit}](https://github.com/{repo}/commit/{commit}) "
+           f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
+           f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
+           f"Download {ARCHIVE} and open "
            "MugglesWand-Console.exe. The first training downloads the matching CPU component. "
            "Later training can run offline. The x64 Visual C++ runtime is installed separately.\n\n"
            + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"

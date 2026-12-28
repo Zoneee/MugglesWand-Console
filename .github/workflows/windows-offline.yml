@@ -4,20 +4,16 @@ on:
     branches: [main]
   push:
     branches: [main]
-  pull_request_target:
-    branches: [main]
-    types: [closed]
 
 permissions:
   contents: read
 
 env:
   PYTHONUTF8: '1'
-  CANDIDATE_SHA: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.merge_commit_sha || github.sha }}
+  CANDIDATE_SHA: ${{ github.sha }}
 
 jobs:
   tests:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +38,6 @@ jobs:
         run: python release/check_console.py
 
   internal-windows-package:
-    if: github.event_name != 'pull_request_target'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -57,8 +52,32 @@ jobs:
         shell: pwsh
         run: release/rehearse_windows_package.ps1
 
+  merged-main:
+    if: >-
+      github.event_name == 'push' && github.repository == 'Zoneee/MugglesWand-Console' &&
+      github.ref == 'refs/heads/main' && github.event.created == false &&
+      github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pull-request: ${{ steps.lookup.outputs.pull-request }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Identify the exact merged main commit
+        id: lookup
+        run: python3 release/merged_main.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   windows-zip:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    if: needs.merged-main.outputs.pull-request != ''
+    needs: [tests, internal-windows-package, merged-main]
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -99,8 +118,7 @@ jobs:
           overwrite: true
 
   release-acceptance:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
-    needs: [tests, windows-zip]
+    needs: windows-zip
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,13 +135,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   publish:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
-    needs: release-acceptance
+    needs: [merged-main, release-acceptance]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read
     concurrency:
-      group: windows-release-${{ github.event.pull_request.merge_commit_sha }}
+      group: windows-release-${{ github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -137,3 +155,4 @@ jobs:
       - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --publish
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}

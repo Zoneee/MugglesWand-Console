@@ -4,6 +4,7 @@ import json
 from importlib.metadata import PathDistribution
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from training_runtime import TrainingAsset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import build_windows as build
+import merged_main
 import publish_windows as release
 
 
@@ -249,11 +251,117 @@ class ReleaseGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "official firmware main branch"):
                 release.verify_acceptance()
 
-    def test_direct_push_blocks_publication(self):
-        with patch.dict(os.environ, GITHUB_EVENT_NAME="push"), patch.object(release, "gh") as gh:
-            with self.assertRaisesRegex(ValueError, "requires a merged pull request"):
-                release.publish("Zoneee/MugglesWand-Console", "a" * 40, self.folder, {})
+    def test_publication_requires_the_pull_request_identified_by_ci(self):
+        commit = "a" * 40
+        with (patch.object(release, "require_main_push") as push,
+              patch.dict(os.environ, MERGED_PULL_REQUEST="1"),
+              patch.object(release, "merged_pull_request") as lookup,
+              patch.object(release, "gh") as gh):
+            for number in (None, 2):
+                lookup.return_value = number
+                with self.assertRaisesRegex(ValueError, "identified by CI"):
+                    release.publish(merged_main.REPOSITORY, commit, self.folder, {})
+            push.assert_called_with(commit)
             gh.assert_not_called()
+
+    def test_rerunning_publication_reuses_the_exact_commit_release(self):
+        commit = "a" * 40
+        tag = f"windows-{commit}"
+        repo = merged_main.REPOSITORY
+        url = f"https://github.com/{repo}/releases/tag/{tag}"
+        assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
+                  build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
+        draft = {"id": 123, "html_url": url, "tag_name": tag, "target_commitish": commit,
+                 "assets": [], "draft": True}
+        uploaded = dict(draft, assets=[
+            {"name": name, "size": asset["bytes"], "digest": "sha256:" + asset["sha256"], "state": "uploaded"}
+            for name, asset in assets.items()
+        ])
+        public = dict(uploaded, draft=False)
+        with (patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"),
+              patch.object(release, "require_main_push"),
+              patch.object(release, "merged_pull_request", return_value=1),
+              patch.object(release, "verify_tag") as verify_tag,
+              patch.object(release, "release_record", side_effect=[None, draft, uploaded, public, public, public]),
+              patch.object(release, "gh", return_value=json.dumps(
+                  {"status": "ahead", "merge_base_commit": {"sha": commit}})) as gh):
+            release.publish(repo, commit, self.folder, assets)
+            release.publish(repo, commit, self.folder, assets)
+            rebuilt = assets | {build.ARCHIVE: {"bytes": 100, "sha256": "d" * 64}}
+            with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
+                release.publish(repo, commit, self.folder, rebuilt)
+        commands = [call.args for call in gh.call_args_list]
+        created, = [args for args in commands if args[:2] == ("release", "create")]
+        self.assertEqual(created[2], tag)
+        self.assertEqual(created[created.index("--target") + 1], commit)
+        self.assertIn(f"/{repo}/actions/runs/42", created[-1])
+        self.assertEqual(sum(args[:2] == ("release", "upload") for args in commands), 2)
+        self.assertEqual(sum(args[:3] == ("api", "--method", "PATCH") for args in commands), 1)
+        verify_tag.assert_any_call(repo, tag, commit, required=True)
+
+
+class MergedMainTests(unittest.TestCase):
+    commit = "a" * 40
+    repo = merged_main.REPOSITORY
+
+    def test_only_an_existing_upstream_main_push_at_the_event_sha_is_eligible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "event.json"
+            payload = {"repository": {"full_name": self.repo}, "ref": "refs/heads/main",
+                       "before": "b" * 40, "after": self.commit,
+                       "forced": False, "created": False, "deleted": False}
+            env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": self.repo,
+                   "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": self.commit, "GITHUB_EVENT_PATH": str(path)}
+            with patch.dict(os.environ, env, clear=True):
+                build.write(path, payload)
+                merged_main.require_main_push(self.commit)
+                for key, value in (("GITHUB_EVENT_NAME", "pull_request"),
+                                   ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_REF", "refs/heads/dev"),
+                                   ("GITHUB_SHA", "b" * 40)):
+                    with self.subTest(key=key), patch.dict(os.environ, {key: value}):
+                        with self.assertRaisesRegex(ValueError, "requires a push"):
+                            merged_main.require_main_push(self.commit)
+                for key, value in (("forced", True), ("created", True), ("deleted", True),
+                                   ("before", self.commit), ("after", "b" * 40)):
+                    with self.subTest(key=key):
+                        build.write(path, dict(payload, **{key: value}))
+                        with self.assertRaisesRegex(ValueError, "requires a forward update"):
+                            merged_main.require_main_push(self.commit)
+
+    def test_exact_association_retries_errors_and_indexing_delay(self):
+        repo = {"full_name": self.repo}
+        exact = {"number": 1, "state": "closed", "merged_at": "2026-12-28T02:10:26Z",
+                 "merge_commit_sha": self.commit, "base": {"repo": repo, "ref": "main"}, "head": {"repo": repo}}
+        wrong_repo = {"full_name": "other/repo"}
+        mismatches = [
+            dict(exact, state="open"), dict(exact, merged_at=None), dict(exact, merge_commit_sha="b" * 40),
+            dict(exact, base={"repo": wrong_repo, "ref": "main"}), dict(exact, base={"repo": repo, "ref": "dev"}),
+            dict(exact, head={"repo": wrong_repo}), dict(exact, head={"repo": None}),
+        ]
+        error = subprocess.CalledProcessError(1, ["gh", "api"])
+        with patch.object(merged_main.time, "sleep") as sleep:
+            with patch.object(merged_main, "associated_pull_requests",
+                              side_effect=[error, [], mismatches, [exact]]) as lookup:
+                self.assertEqual(merged_main.merged_pull_request(self.commit), 1)
+                self.assertEqual(lookup.call_count, 4)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [3, 8, 16])
+            with patch.object(merged_main, "associated_pull_requests", return_value=mismatches) as lookup:
+                self.assertIsNone(merged_main.merged_pull_request(self.commit))
+                self.assertEqual(lookup.call_count, 4)
+            with patch.object(merged_main, "associated_pull_requests", side_effect=[[], error, error, error]):
+                with self.assertRaisesRegex(ValueError, "GitHub pull request lookup failed"):
+                    merged_main.merged_pull_request(self.commit)
+
+    def test_lookup_uses_the_exact_commit_and_all_github_pages(self):
+        with patch.object(merged_main.subprocess, "check_output", return_value='[[], [{"number": 7}]]') as run:
+            self.assertEqual(merged_main.associated_pull_requests(self.commit), [{"number": 7}])
+            command = run.call_args.args[0]
+            self.assertEqual(command[-1], f"repos/{self.repo}/commits/{self.commit}/pulls?per_page=100")
+            self.assertIn("--paginate", command)
+            self.assertIn("--slurp", command)
+            run.return_value = '{"message": "API unavailable"}'
+            with self.assertRaisesRegex(ValueError, "Unexpected GitHub response"):
+                merged_main.associated_pull_requests(self.commit)
 
 
 if __name__ == "__main__":
