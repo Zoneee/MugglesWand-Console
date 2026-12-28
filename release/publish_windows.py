@@ -83,7 +83,7 @@ def console_source_fingerprint():
     return sha256(git("ls-tree", "-r", "HEAD", "--", *paths).encode("utf-8")).hexdigest()
 
 
-def verify_acceptance():
+def verify_acceptance(*, allow_unset_firmware=False):
     path = RELEASE / "windows-acceptance.json"
     if not path.is_file():
         raise ValueError("Missing companion firmware host integration record")
@@ -98,7 +98,9 @@ def verify_acceptance():
             or not is_digest(host.get("model_install_sha256"))
             or not all(scenarios.get(name) == "passed" for name in HOST_SCENARIOS)):
         raise ValueError("Host integration evidence is incomplete or for different Console sources")
-    firmware = evidence.get("firmware_commit")
+    firmware = evidence.get("firmware_commit", "")
+    if firmware is None and allow_unset_firmware:
+        return False
     if not is_digest(firmware, 40):
         raise ValueError("Missing official merged companion firmware commit")
     if firmware != host["firmware_commit"]:
@@ -107,6 +109,22 @@ def verify_acceptance():
     if comparison.get("status") not in ("identical", "ahead") or comparison.get("merge_base_commit", {}).get("sha") != firmware:
         raise ValueError("Locked companion firmware commit is not on the official firmware main branch")
     print(f"Host integration verified for companion firmware {firmware}; physical hardware unverified.")
+    return True
+
+
+def release_preflight():
+    if verify_acceptance(allow_unset_firmware=True):
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print("firmware-ready=true", file=output)
+        return
+
+    reason = ("Waiting for the exact firmware commit SHA merged into "
+              "zou-shui/MugglesWand-src main. The official `firmware_commit` lock "
+              "in `release/windows-acceptance.json` is null. The formal Windows ZIPs, "
+              "release acceptance, and publication are skipped.")
+    print(f"Windows release skipped. {reason}")
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+        print(f"## Windows release skipped\n\n{reason}", file=summary)
 
 
 def gh(*args):
