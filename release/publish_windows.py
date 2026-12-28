@@ -4,10 +4,15 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import subprocess
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
 from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
@@ -20,6 +25,9 @@ WINDOWS_CHECKS = (
     "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
     "offline_restart", "offline_training", "model_protocol",
 )
+API = "https://api.github.com"
+UPLOADS = "https://uploads.github.com"
+RETRY_DELAYS = (2, 5, 10)
 
 
 def validated_candidate(folder, commit):
@@ -82,28 +90,114 @@ def report(message):
 
 
 def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True, encoding="utf-8")
+    return subprocess.check_output(["gh", *args], text=True, encoding="utf-8", timeout=30)
+
+
+class ReleaseRequestError(ValueError):
+    def __init__(self, phase, evidence, *, status=None, transient=False):
+        super().__init__(f"{phase}: {evidence}")
+        self.status = status
+        self.transient = transient
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def release_request(phase, url, *, method="GET", payload=None, archive=None):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    opener = build_opener(NoRedirect())
+
+    def send(data=None):
+        with opener.open(Request(url, data, headers, method=method), timeout=120 if archive else 20) as response:
+            return json.load(response)
+
+    try:
+        if archive is not None:
+            with archive.open("rb") as stream:
+                headers["Content-Type"] = "application/zip"
+                headers["Content-Length"] = str(os.fstat(stream.fileno()).st_size)
+                return send(stream)
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            return send(json.dumps(payload).encode("utf-8"))
+        return send()
+    except HTTPError as error:
+        status = error.code
+        rate_limited = status == 403 and (
+            "Retry-After" in error.headers or error.headers.get("X-RateLimit-Remaining") == "0")
+        error.close()
+        raise ReleaseRequestError(
+            phase, f"HTTP {status}", status=status,
+            transient=rate_limited or status in (408, 429, 500, 502, 503, 504)) from None
+    except (OSError, HTTPException, ValueError) as error:
+        raise ReleaseRequestError(phase, f"response unavailable ({type(error).__name__})",
+                                  transient=True) from None
 
 
 def release_record(repo, tag):
-    records = gh("api", "--paginate", f"repos/{repo}/releases?per_page=100",
-                 "--jq", f'.[] | select(.tag_name == "{tag}")')
-    result = [json.loads(line) for line in records.splitlines()]
-    if len(result) > 1:
+    phase = f"Discover release for {tag}"
+    matches = []
+    page = 1
+    while True:
+        records = release_request(phase, f"{API}/repos/{repo}/releases?per_page=100&page={page}")
+        if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+            raise ValueError(f"{phase}: invalid release list")
+        matches.extend(record for record in records if record.get("tag_name") == tag)
+        if len(records) < 100:
+            break
+        page += 1
+    if len(matches) > 1:
         raise ValueError("Multiple releases exist for the same commit tag")
-    return result[0] if result else None
+    return matches[0] if matches else None
+
+
+def poll_release(phase, lookup, ready=lambda record: True, *, retry_404=False):
+    for delay in (*RETRY_DELAYS, 0):
+        try:
+            record = lookup()
+        except ReleaseRequestError as error:
+            if not delay or not (error.transient or (retry_404 and error.status == 404)):
+                raise
+            print(f"{error}. Retrying in {delay}s.", flush=True)
+        else:
+            if ready(record) or not delay:
+                return record
+            print(f"{phase}: awaiting readback. Retrying in {delay}s.", flush=True)
+        time.sleep(delay)
+
+
+def release_id(record, phase):
+    value = record.get("id") if isinstance(record, dict) else None
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{phase}: invalid release ID")
+    return value
+
+
+def upload_base(record, repo, id_, phase):
+    template = record.get("upload_url")
+    base = f"{UPLOADS}/repos/{repo}/releases/{id_}/assets"
+    if template != base + "{?name,label}":
+        raise ValueError(f"{phase}: unexpected upload URL for release ID {id_}")
+    return template.removesuffix("{?name,label}")
 
 
 def verified_release(release, commit, tag, assets, *, complete=True):
-    if release["tag_name"] != tag or release["target_commitish"] != commit:
-        raise ValueError("Existing release targets a different tag or commit")
+    if release.get("tag_name") != tag or release.get("target_commitish") != commit:
+        raise ValueError("Release targets a different tag or commit")
+    if not isinstance(release.get("assets"), list):
+        raise ValueError("Release has an invalid asset list")
     found = set()
     for asset in release["assets"]:
-        name = asset["name"]
-        expected = assets.get(name)
-        if (not expected or name in found or asset["size"] != expected["bytes"]
-                or asset["state"] != "uploaded" or asset.get("digest") != "sha256:" + expected["sha256"]):
-            raise ValueError(f"Uploaded asset does not match the tested candidate: {name}")
+        name = asset.get("name") if isinstance(asset, dict) else None
+        if not isinstance(name, str) or name not in assets or name in found:
+            raise ValueError("Release contains an unexpected or duplicate asset name")
+        verify_asset(asset, name, assets[name])
         found.add(name)
     missing = assets.keys() - found
     if complete and missing:
@@ -111,10 +205,95 @@ def verified_release(release, commit, tag, assets, *, complete=True):
     return missing
 
 
+def verify_asset(asset, name, expected):
+    if (not isinstance(asset, dict) or asset.get("name") != name
+            or type(asset.get("size")) is not int or asset["size"] != expected["bytes"]
+            or asset.get("state") != "uploaded" or asset.get("digest") != "sha256:" + expected["sha256"]):
+        raise ValueError(f"Uploaded asset does not match the tested candidate: {name}")
+
+
+def verify_record(record, repo, id_, commit, tag, assets, phase, *, draft=None, complete=False):
+    if release_id(record, phase) != id_:
+        raise ValueError(f"{phase}: response ID does not match release ID {id_}")
+    if type(record.get("draft")) is not bool or (draft is not None and record["draft"] is not draft):
+        raise ValueError(f"{phase}: unexpected draft state for release ID {id_}")
+    if record["draft"]:
+        upload_base(record, repo, id_, phase)
+    try:
+        verified_release(record, commit, tag, assets, complete=complete or not record["draft"])
+    except ValueError as error:
+        raise ValueError(f"{phase}, release ID {id_}: {error}") from None
+    return record
+
+
+def read_release(repo, id_, commit, tag, assets, phase, *, draft=None, complete=False,
+                 ready=lambda record: True):
+    def lookup():
+        record = release_request(phase, f"{API}/repos/{repo}/releases/{id_}")
+        return verify_record(record, repo, id_, commit, tag, assets, phase, draft=draft, complete=complete)
+
+    return poll_release(phase, lookup, ready, retry_404=True)
+
+
+def create_draft(repo, commit, tag, assets, number):
+    run = os.environ["GITHUB_RUN_ID"]
+    phase = f"Create draft for {tag}"
+    body = (f"Windows x64 Console for [commit {commit}](https://github.com/{repo}/commit/{commit}) "
+            f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
+            f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
+            f"Download {ARCHIVE} and open "
+            "MugglesWand-Console.exe. The first training downloads the matching CPU component. "
+            "Later training can run offline. The x64 Visual C++ runtime is installed separately.\n\n"
+            + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
+                        for name, asset in assets.items())
+            + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
+              "offline CPU training and model protocol loopback. Physical hardware is unverified.")
+    try:
+        record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload={
+            "tag_name": tag, "target_commitish": commit, "draft": True,
+            "name": f"MugglesWand Console Windows ({commit[:12]})", "body": body,
+        })
+    except ReleaseRequestError as error:
+        if not (error.transient or error.status in (409, 422)):
+            raise
+        print(f"{error}. Looking for the exact tag before any further write.", flush=True)
+        record = poll_release(phase, lambda: release_record(repo, tag), bool)
+        if record is None:
+            raise ValueError(f"{error}. Draft creation unconfirmed after discovery retries.") from None
+        return release_id(record, phase), None
+    id_ = release_id(record, phase)
+    verify_record(record, repo, id_, commit, tag, assets, phase, draft=True)
+    return id_, True
+
+
+def upload_asset(repo, record, commit, tag, folder, assets, name):
+    id_ = record["id"]
+    phase = f"Upload {name} to release ID {id_}"
+    for attempt in range(2):
+        url = upload_base(record, repo, id_, phase) + "?" + urlencode({"name": name})
+        error = None
+        try:
+            uploaded = release_request(phase, url, method="POST", archive=folder / name)
+        except ReleaseRequestError as failure:
+            if not (failure.transient or failure.status in (404, 409, 422)):
+                raise
+            error = failure
+            print(f"{error}. Checking the release by ID before any further write.", flush=True)
+        else:
+            verify_asset(uploaded, name, assets[name])
+        record = read_release(
+            repo, id_, commit, tag, assets, f"Read back {name} on release ID {id_}", draft=True,
+            ready=lambda result: any(asset["name"] == name for asset in result["assets"]))
+        if any(asset["name"] == name for asset in record["assets"]):
+            return record
+        if attempt or error is None or not (error.transient or error.status == 404):
+            raise ValueError(f"{error or phase}: asset is missing after readback retries")
+
+
 def verify_tag(repo, tag, commit, *, required=False):
     output = subprocess.check_output(
         ["git", "ls-remote", "--tags", f"https://github.com/{repo}.git",
-         f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True)
+         f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True, timeout=30)
     refs = dict(line.split()[::-1] for line in output.splitlines())
     oid = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
     if (required and oid is None) or (oid is not None and oid != commit):
@@ -129,45 +308,43 @@ def publish(repo, commit, folder, assets):
     if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
         raise ValueError("Publication requires the exact merged main pull request identified by CI")
 
-    comparison = json.loads(gh("api", f"repos/{repo}/compare/{commit}...main"))
+    comparison = json.loads(gh("api", "--hostname", "github.com", f"repos/{repo}/compare/{commit}...main"))
     if (comparison.get("status") not in ("identical", "ahead")
             or comparison.get("merge_base_commit", {}).get("sha") != commit):
         raise ValueError("The exact merge commit must be on main")
     tag = f"windows-{commit}"
     verify_tag(repo, tag, commit)
-    release = release_record(repo, tag)
-    if release is None:
-        run = os.environ["GITHUB_RUN_ID"]
-        gh("release", "create", tag, "-R", repo, "--draft", "--target", commit,
-           "--title", f"MugglesWand Console Windows ({commit[:12]})",
-           "--notes", f"Windows x64 Console for [commit {commit}](https://github.com/{repo}/commit/{commit}) "
-           f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
-           f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
-           f"Download {ARCHIVE} and open "
-           "MugglesWand-Console.exe. The first training downloads the matching CPU component. "
-           "Later training can run offline. The x64 Visual C++ runtime is installed separately.\n\n"
-           + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
-                        for name, asset in assets.items())
-           + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
-           "offline CPU training and model protocol loopback. "
-           "Physical hardware is unverified.")
-        release = release_record(repo, tag)
-    if release is None or release["tag_name"] != tag or release["target_commitish"] != commit:
-        raise ValueError("Could not verify the exact draft release")
-    missing = verified_release(release, commit, tag, assets, complete=not release["draft"])
-    if missing:
-        for name in sorted(missing):
-            gh("release", "upload", tag, str(folder / name), "-R", repo)
-        release = release_record(repo, tag)
-    verified_release(release, commit, tag, assets)
-    verify_tag(repo, tag, commit, required=not release["draft"])
+    discovered = poll_release(f"Discover {tag}", lambda: release_record(repo, tag))
+    if discovered is None:
+        id_, expected_draft = create_draft(repo, commit, tag, assets, number)
+    else:
+        id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
+    release = read_release(repo, id_, commit, tag, assets, f"Read {tag} by release ID {id_}", draft=expected_draft)
+    print(f"Verified release ID {id_} for {tag} (draft={release['draft']}).", flush=True)
     if release["draft"]:
-        gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}", "-F", "draft=false")
-        release = release_record(repo, tag)
-        verified_release(release, commit, tag, assets)
+        for name in assets:
+            if all(asset["name"] != name for asset in release["assets"]):
+                release = upload_asset(repo, release, commit, tag, folder, assets, name)
+        phase = f"Publish release ID {id_}"
+        verify_record(release, repo, id_, commit, tag, assets, phase, draft=True, complete=True)
+        verify_tag(repo, tag, commit)
+        try:
+            public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
+                                     payload={"draft": False})
+        except ReleaseRequestError as error:
+            if not error.transient:
+                raise
+            print(f"{error}. Checking publication by ID.", flush=True)
+        else:
+            verify_record(public, repo, id_, commit, tag, assets, phase, draft=False)
+        release = read_release(
+            repo, id_, commit, tag, assets, f"Read back publication of release ID {id_}",
+            complete=True, ready=lambda record: not record["draft"])
         if release["draft"]:
-            raise ValueError("Publication did not complete")
-        verify_tag(repo, tag, commit, required=True)
+            raise ValueError(f"{phase}: still a draft after readback retries")
+    verify_tag(repo, tag, commit, required=True)
+    if release.get("html_url") != f"https://github.com/{repo}/releases/tag/{tag}":
+        raise ValueError(f"Public release ID {id_} returned an unexpected release URL")
     return release["html_url"]
 
 
@@ -186,7 +363,7 @@ def main():
         if args.publish:
             url = publish(os.environ["GITHUB_REPOSITORY"], args.commit, args.candidate, assets)
             report(f"Verified public release: {url}")
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Windows release blocked: {error}\n")
 
 

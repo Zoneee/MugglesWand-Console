@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import build_windows as build
 import merged_main
 import publish_windows as release
+from publish_windows import release_request
 
 
 class ReleaseGateTests(unittest.TestCase):
@@ -243,40 +244,216 @@ class ReleaseGateTests(unittest.TestCase):
             push.assert_called_with(commit)
             gh.assert_not_called()
 
-    def test_rerunning_publication_reuses_the_exact_commit_release(self):
-        commit = "a" * 40
-        tag = f"windows-{commit}"
-        repo = merged_main.REPOSITORY
-        url = f"https://github.com/{repo}/releases/tag/{tag}"
-        assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
-                  build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
-        draft = {"id": 123, "html_url": url, "tag_name": tag, "target_commitish": commit,
-                 "assets": [], "draft": True}
-        uploaded = dict(draft, assets=[
-            {"name": name, "size": asset["bytes"], "digest": "sha256:" + asset["sha256"], "state": "uploaded"}
-            for name, asset in assets.items()
-        ])
-        public = dict(uploaded, draft=False)
-        with (patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"),
-              patch.object(release, "require_main_push"),
-              patch.object(release, "merged_pull_request", return_value=1),
-              patch.object(release, "verify_tag") as verify_tag,
-              patch.object(release, "release_record", side_effect=[None, draft, uploaded, public, public, public]),
-              patch.object(release, "gh", return_value=json.dumps(
-                  {"status": "ahead", "merge_base_commit": {"sha": commit}})) as gh):
-            self.assertEqual(release.publish(repo, commit, self.folder, assets), url)
-            self.assertEqual(release.publish(repo, commit, self.folder, assets), url)
-            rebuilt = assets | {build.ARCHIVE: {"bytes": 100, "sha256": "d" * 64}}
-            with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
-                release.publish(repo, commit, self.folder, rebuilt)
-        commands = [call.args for call in gh.call_args_list]
-        created, = [args for args in commands if args[:2] == ("release", "create")]
-        self.assertEqual(created[2], tag)
-        self.assertEqual(created[created.index("--target") + 1], commit)
-        self.assertIn(f"/{repo}/actions/runs/42", created[-1])
-        self.assertEqual(sum(args[:2] == ("release", "upload") for args in commands), 2)
-        self.assertEqual(sum(args[:3] == ("api", "--method", "PATCH") for args in commands), 1)
-        verify_tag.assert_any_call(repo, tag, commit, required=True)
+
+class PublicationTests(unittest.TestCase):
+    commit = "a" * 40
+    tag = f"windows-{commit}"
+    repo = merged_main.REPOSITORY
+    url = f"https://github.com/{repo}/releases/tag/{tag}"
+    collection = f"{release.API}/repos/{repo}/releases"
+    endpoint = f"{collection}/123"
+    upload_base = f"{release.UPLOADS}/repos/{repo}/releases/123/assets"
+    assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
+              build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.records = {
+            name: {"name": name, "size": asset["bytes"], "digest": "sha256:" + asset["sha256"],
+                   "state": "uploaded"}
+            for name, asset in self.assets.items()
+        }
+        self.draft = {"id": 123, "html_url": self.url, "tag_name": self.tag, "target_commitish": self.commit,
+                      "upload_url": self.upload_base + "{?name,label}", "assets": [], "draft": True}
+        self.partial = dict(self.draft, assets=[self.records[build.ARCHIVE]])
+        self.complete = dict(self.draft, assets=list(self.records.values()))
+        self.public = dict(self.complete, draft=False)
+        self.expectations = []
+        self.addCleanup(self.assertEqual, self.expectations, [])
+        self.start_patch(patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"))
+        self.start_patch(patch.object(release, "require_main_push"))
+        self.start_patch(patch.object(release, "merged_pull_request", return_value=1))
+        self.start_patch(patch.object(release, "gh", return_value=json.dumps(
+            {"status": "ahead", "merge_base_commit": {"sha": self.commit}})))
+        self.tag_check = self.start_patch(patch.object(release, "verify_tag"))
+        self.sleep = self.start_patch(patch.object(release.time, "sleep"))
+        self.api = self.start_patch(patch.object(release, "release_request", side_effect=self.provider))
+
+    def start_patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def provider(self, phase, url, *, method="GET", **kwargs):
+        self.assertTrue(self.expectations, f"Unexpected request {phase}")
+        expected_method, expected_url, response = self.expectations.pop(0)
+        self.assertEqual((method, url), (expected_method, expected_url))
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def discover(self, *records):
+        self.expectations.append(("GET", self.collection + "?per_page=100&page=1", list(records)))
+
+    def read(self, *records):
+        self.expectations.extend(("GET", self.endpoint, record) for record in records)
+
+    def create(self, response):
+        self.expectations.append(("POST", self.collection, response))
+
+    def upload(self, name, response):
+        self.expectations.append(("POST", self.upload_base + "?name=" + name, response))
+
+    def publish(self, response):
+        self.expectations.append(("PATCH", self.endpoint, response))
+
+    def run_publish(self, assets=None):
+        return release.publish(self.repo, self.commit, self.folder, self.assets if assets is None else assets)
+
+    def finish_partial_draft(self):
+        self.upload(build.ASSET, self.records[build.ASSET])
+        self.read(self.complete)
+        self.publish(self.public)
+        self.read(self.public)
+
+    def test_new_release_uses_creation_id_even_if_listing_does_not_show_the_draft(self):
+        self.discover()
+        self.create(self.draft)
+        self.read(release.ReleaseRequestError("Read ID 123", "HTTP 404", status=404),
+                  release.ReleaseRequestError("Read ID 123", "HTTP 503", status=503, transient=True),
+                  self.draft)
+        self.upload(build.ARCHIVE, self.records[build.ARCHIVE])
+        self.read(self.partial)
+        self.finish_partial_draft()
+        self.assertEqual(self.run_publish(), self.url)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [2, 5])
+        writes = [call.kwargs for call in self.api.call_args_list if call.kwargs.get("method")]
+        self.assertEqual(writes[0]["payload"]["tag_name"], self.tag)
+        self.assertEqual(writes[0]["payload"]["target_commitish"], self.commit)
+        self.assertIs(writes[0]["payload"]["draft"], True)
+        self.assertIn(f"/{self.repo}/actions/runs/42", writes[0]["payload"]["body"])
+        self.assertEqual([write["archive"] for write in writes[1:3]],
+                         [self.folder / build.ARCHIVE, self.folder / build.ASSET])
+        self.assertEqual(writes[3]["payload"], {"draft": False})
+        self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
+
+    def test_lost_create_response_recovers_partial_draft_and_lost_upload_response(self):
+        self.discover()
+        self.create(release.ReleaseRequestError("Create draft", "connection lost", transient=True))
+        self.discover()
+        self.discover(self.partial)
+        self.read(self.partial)
+        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "connection lost", transient=True))
+        self.read(self.partial, self.complete)
+        self.publish(self.public)
+        self.read(self.complete, self.public)
+        self.assertEqual(self.run_publish(), self.url)
+
+    def test_unconfirmed_creation_never_sends_a_second_post(self):
+        self.discover()
+        self.create(release.ReleaseRequestError("Create draft", "connection lost", transient=True))
+        for _ in range(len(release.RETRY_DELAYS) + 1):
+            self.discover()
+        with self.assertRaisesRegex(ValueError, "Draft creation unconfirmed"):
+            self.run_publish()
+
+    def test_lost_upload_response_retries_only_after_missing_asset_is_confirmed(self):
+        self.discover(self.partial)
+        self.read(self.partial)
+        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "connection lost", transient=True))
+        self.read(*([self.partial] * (len(release.RETRY_DELAYS) + 1)))
+        self.finish_partial_draft()
+        self.assertEqual(self.run_publish(), self.url)
+
+    def test_rerunning_publication_reuses_the_exact_public_release_even_if_list_is_stale(self):
+        self.discover(self.draft)
+        self.read(self.public)
+        self.assertEqual(self.run_publish(), self.url)
+        self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
+
+    def test_lost_publish_response_still_verifies_public_release_by_id(self):
+        self.discover(self.complete)
+        self.read(self.complete)
+        self.publish(release.ReleaseRequestError("Publish ID 123", "connection lost", transient=True))
+        self.read(self.complete, self.public)
+        self.assertEqual(self.run_publish(), self.url)
+        self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
+
+    def test_bad_assets_stop_before_publication(self):
+        bad_assets = (
+            ([dict(self.records[build.ARCHIVE], digest="sha256:" + "d" * 64)], "does not match"),
+            ([dict(self.records[build.ARCHIVE], size=99)], "does not match"),
+            ([dict(self.records[build.ARCHIVE], state="starter")], "does not match"),
+            ([dict(self.records[build.ARCHIVE], name="other.zip")], "unexpected or duplicate"),
+            ([self.records[build.ARCHIVE]] * 2, "unexpected or duplicate"),
+        )
+        for records, diagnostic in bad_assets:
+            with self.subTest(records=records):
+                self.discover(self.draft)
+                self.read(dict(self.draft, assets=records))
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    self.run_publish()
+        self.sleep.assert_not_called()
+
+    def test_recovered_upload_with_starter_asset_stops_without_overwrite(self):
+        self.discover(self.partial)
+        self.read(self.partial)
+        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "HTTP 502", status=502, transient=True))
+        self.read(dict(self.partial, assets=[self.records[build.ARCHIVE],
+                                           dict(self.records[build.ASSET], state="starter", size=0)]))
+        with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
+            self.run_publish()
+        self.sleep.assert_not_called()
+
+    def test_wrong_id_tag_sha_or_draft_state_fails_immediately_after_create(self):
+        for field, value, diagnostic in (("id", 456, "response ID"), ("tag_name", "other", "tag or commit"),
+                                         ("target_commitish", "b" * 40, "tag or commit"),
+                                         ("draft", False, "unexpected draft state")):
+            with self.subTest(field=field):
+                self.discover()
+                self.create(self.draft)
+                self.read(self.draft | {field: value})
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    self.run_publish()
+        self.sleep.assert_not_called()
+
+    def test_untrusted_upload_url_is_rejected_before_any_upload(self):
+        for upload_url in (
+            self.upload_base.replace("https://", "http://"),
+            self.upload_base.replace("uploads.github.com", "uploads.github.com.example"),
+            self.upload_base.replace("uploads.github.com", "elsewhere@example.org"),
+            self.upload_base.replace("123", "321"),
+            self.upload_base.replace(self.repo, "Other/Repository"),
+            self.upload_base + "/../assets", self.upload_base + "?name=other.zip",
+        ):
+            with self.subTest(upload_url=upload_url):
+                self.discover(self.draft)
+                self.read(dict(self.draft, upload_url=upload_url + "{?name,label}"))
+                with self.assertRaisesRegex(ValueError, "unexpected upload URL for release ID 123"):
+                    self.run_publish()
+        self.sleep.assert_not_called()
+
+    def test_asset_transport_streams_exact_bytes_and_rejects_redirects(self):
+        archive = self.folder / build.ARCHIVE
+        archive.write_bytes(b"zip payload")
+        url = self.upload_base + "?name=" + build.ARCHIVE
+
+        def open_request(request, *, timeout):
+            self.assertEqual(request.full_url, url)
+            self.assertEqual(request.get_method(), "POST")
+            self.assertEqual(request.get_header("Content-type"), "application/zip")
+            self.assertEqual(request.get_header("Content-length"), "11")
+            self.assertEqual(request.data.read(), b"zip payload")
+            raise HTTPError(url, 307, "redirect", {"Location": "https://example.org"}, None)
+
+        with (patch.dict(os.environ, GH_TOKEN="fake-test-token"),
+              patch.object(release, "build_opener") as opener):
+            opener.return_value.open.side_effect = open_request
+            with self.assertRaisesRegex(release.ReleaseRequestError, "Upload: HTTP 307"):
+                release_request("Upload", url, method="POST", archive=archive)
+        redirect_handler, = opener.call_args.args
+        self.assertIsNone(redirect_handler.redirect_request(None, None, 307, "", {}, "https://example.org"))
 
 
 class MergedMainTests(unittest.TestCase):
