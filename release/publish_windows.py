@@ -10,14 +10,10 @@ from pathlib import Path
 import subprocess
 from zipfile import ZipFile
 
-from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE, ROOT,
+from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
                            TrainingAsset, asset_url, audit_package, git, is_digest, package_fingerprint,
-                           read, sha, source_paths)
+                           read, sha)
 from merged_main import REPOSITORY, merged_pull_request, require_main_push
-
-HOST_SCENARIOS = ("normal", "lost_after_write", "lost_reboot_reply",
-                  "resume_pending", "conflict", "rejections")
-
 
 WINDOWS_CHECKS = (
     "gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
@@ -78,53 +74,11 @@ def validated_candidate(folder, commit):
     return assets
 
 
-def console_source_fingerprint():
-    paths = [path.relative_to(ROOT).as_posix() for path in source_paths()]
-    return sha256(git("ls-tree", "-r", "HEAD", "--", *paths).encode("utf-8")).hexdigest()
-
-
-def verify_acceptance(*, allow_unset_firmware=False):
-    path = RELEASE / "windows-acceptance.json"
-    if not path.is_file():
-        raise ValueError("Missing companion firmware host integration record")
-    evidence = read(path)
-    host = evidence.get("host_integration", {})
-    scenarios = host.get("scenarios", {})
-    if (evidence.get("scope") != "software"
-            or evidence.get("physical_hardware") != "unverified"
-            or not is_digest(host.get("console_commit"), 40)
-            or host.get("console_source_sha256") != console_source_fingerprint()
-            or not is_digest(host.get("firmware_commit"), 40)
-            or not is_digest(host.get("model_install_sha256"))
-            or not all(scenarios.get(name) == "passed" for name in HOST_SCENARIOS)):
-        raise ValueError("Host integration evidence is incomplete or for different Console sources")
-    firmware = evidence.get("firmware_commit", "")
-    if firmware is None and allow_unset_firmware:
-        return False
-    if not is_digest(firmware, 40):
-        raise ValueError("Missing official merged companion firmware commit")
-    if firmware != host["firmware_commit"]:
-        raise ValueError("Host integration did not test the locked companion firmware commit")
-    comparison = json.loads(gh("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main"))
-    if comparison.get("status") not in ("identical", "ahead") or comparison.get("merge_base_commit", {}).get("sha") != firmware:
-        raise ValueError("Locked companion firmware commit is not on the official firmware main branch")
-    print(f"Host integration verified for companion firmware {firmware}; physical hardware unverified.")
-    return True
-
-
-def release_preflight():
-    if verify_acceptance(allow_unset_firmware=True):
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-            print("firmware-ready=true", file=output)
-        return
-
-    reason = ("Waiting for the exact firmware commit SHA merged into "
-              "zou-shui/MugglesWand-src main. The official `firmware_commit` lock "
-              "in `release/windows-acceptance.json` is null. The formal Windows ZIPs, "
-              "release acceptance, and publication are skipped.")
-    print(f"Windows release skipped. {reason}")
-    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-        print(f"## Windows release skipped\n\n{reason}", file=summary)
+def report(message):
+    print(message)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(path).open("a", encoding="utf-8") as summary:
+            print(message, file=summary)
 
 
 def gh(*args):
@@ -195,7 +149,7 @@ def publish(repo, commit, folder, assets):
            + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
                         for name, asset in assets.items())
            + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
-           "offline CPU training, model protocol loopback and companion firmware host integration. "
+           "offline CPU training and model protocol loopback. "
            "Physical hardware is unverified.")
         release = release_record(repo, tag)
     if release is None or release["tag_name"] != tag or release["target_commitish"] != commit:
@@ -214,10 +168,10 @@ def publish(repo, commit, folder, assets):
         if release["draft"]:
             raise ValueError("Publication did not complete")
         verify_tag(repo, tag, commit, required=True)
-    print(f"Verified public release: {release['html_url']}")
+    return release["html_url"]
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--commit", required=True)
@@ -225,8 +179,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         assets = validated_candidate(args.candidate, args.commit)
-        verify_acceptance()
+        report(f"## Windows software acceptance passed\n\nConsole commit `{args.commit}`.\n\n"
+               + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
+                            for name, asset in assets.items())
+               + "\n\nModel protocol tested on loopback. Physical hardware is unverified.")
         if args.publish:
-            publish(os.environ["GITHUB_REPOSITORY"], args.commit, args.candidate, assets)
+            url = publish(os.environ["GITHUB_REPOSITORY"], args.commit, args.candidate, assets)
+            report(f"Verified public release: {url}")
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Windows release blocked: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

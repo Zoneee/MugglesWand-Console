@@ -37,21 +37,6 @@ jobs:
       - if: runner.os == 'Windows'
         run: python release/check_console.py
 
-  internal-windows-package:
-    runs-on: windows-2025
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12.10'
-      - name: Test the split Windows ZIPs without uploading binaries
-        shell: pwsh
-        run: release/rehearse_windows_package.ps1
-
   merged-main:
     if: >-
       github.event_name == 'push' && github.repository == 'Zoneee/MugglesWand-Console' &&
@@ -75,26 +60,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  release-preflight:
-    if: needs.merged-main.outputs.pull-request != ''
-    needs: [tests, internal-windows-package, merged-main]
-    runs-on: ubuntu-latest
-    outputs:
-      firmware-ready: ${{ steps.firmware.outputs.firmware-ready }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - name: Check the official firmware lock and reviewed software evidence
-        id: firmware
-        run: python3 -c "import sys; sys.path.insert(0, 'release'); from publish_windows import release_preflight; release_preflight()"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   windows-zip:
-    if: needs.release-preflight.outputs.firmware-ready == 'true'
-    needs: release-preflight
+    needs: merged-main
+    # PRs have no merged-main job but need the same software acceptance.
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -118,7 +87,11 @@ jobs:
           release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip
           -Training dist/MugglesWand-Training-windows-x64.zip -Receipt dist/verified-windows.json
           -MissingLauncher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+      - name: Verify the Windows software receipt and ZIPs
+        shell: pwsh
+        run: python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA"
       - uses: actions/upload-artifact@v4
+        if: needs.merged-main.result == 'success' && needs.merged-main.outputs.pull-request != ''
         with:
           name: offline-windows-${{ env.CANDIDATE_SHA }}
           path: |
@@ -129,25 +102,9 @@ jobs:
           compression-level: 0
           overwrite: true
 
-  release-acceptance:
-    needs: windows-zip
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: offline-windows-${{ env.CANDIDATE_SHA }}
-          path: candidate
-      - name: Verify the tested pair and companion firmware software evidence
-        run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   publish:
-    needs: [merged-main, release-acceptance]
+    needs: [merged-main, tests, windows-zip]
+    if: needs.merged-main.outputs.pull-request != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write

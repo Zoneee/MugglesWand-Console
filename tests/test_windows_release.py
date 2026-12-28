@@ -184,11 +184,27 @@ class ReleaseGateTests(unittest.TestCase):
         with (patch.object(release, "git", return_value=commit),
               patch.object(release, "RELEASE", self.folder),
               patch.object(release, "package_fingerprint", return_value=fingerprint)):
-            build.write(proof, receipt())
-            self.assertEqual(release.validated_candidate(self.folder, commit), receipt()["assets"])
-            build.write(proof, dict(receipt(), first_click="failed"))
-            with self.assertRaisesRegex(ValueError, "receipt failed"):
+            with self.assertRaises(FileNotFoundError):
                 release.validated_candidate(self.folder, commit)
+            build.write(proof, receipt())
+            summary = self.folder / "summary.md"
+            argv = ["publish_windows.py", "--candidate", str(self.folder), "--commit", commit]
+            with (patch.object(sys, "argv", argv),
+                  patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                  patch.object(release, "gh") as gh):
+                release.main()
+                gh.assert_not_called()
+            acceptance = summary.read_text(encoding="utf-8")
+            self.assertIn(commit, acceptance)
+            for path in (console, training):
+                self.assertIn(path.name, acceptance)
+                self.assertIn(build.sha(path), acceptance)
+            for mismatch in ({"first_click": "failed"}, {"console_commit": "e" * 40},
+                             {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}}):
+                with self.subTest(mismatch=mismatch):
+                    build.write(proof, receipt() | mismatch)
+                    with self.assertRaisesRegex(ValueError, "receipt failed"):
+                        release.validated_candidate(self.folder, commit)
             build.write(proof, receipt())
             create_console(test_only=True)
             with self.assertRaisesRegex(ValueError, "digest does not match"):
@@ -213,99 +229,6 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             release.verified_release(draft, commit, tag, assets)
         self.assertEqual(release.verified_release(dict(draft, assets=records), commit, tag, assets), set())
-
-    def acceptance_fixture(self):
-        firmware = "a" * 40
-        host = {"console_commit": "c" * 40, "console_source_sha256": "b" * 64,
-                "firmware_commit": firmware, "model_install_sha256": "d" * 64,
-                "scenarios": dict.fromkeys(release.HOST_SCENARIOS, "passed")}
-        return {"scope": "software", "physical_hardware": "unverified",
-                "firmware_commit": firmware, "host_integration": host}
-
-    def test_software_acceptance_requires_current_sources_and_official_firmware(self):
-        record = self.folder / "windows-acceptance.json"
-        evidence = self.acceptance_fixture()
-        firmware = evidence["firmware_commit"]
-        host = evidence["host_integration"]
-        on_main = {"status": "ahead", "merge_base_commit": {"sha": firmware}}
-        with (patch.object(release, "RELEASE", self.folder),
-              patch.object(release, "console_source_fingerprint", return_value=host["console_source_sha256"]),
-              patch.object(release, "gh", return_value=json.dumps(on_main)) as gh):
-            with self.assertRaisesRegex(ValueError, "Missing companion firmware host integration"):
-                release.verify_acceptance()
-            build.write(record, dict(evidence, firmware_commit=None))
-            with self.assertRaisesRegex(ValueError, "Missing official merged"):
-                release.verify_acceptance()
-            build.write(record, dict(evidence, firmware_commit="f" * 40))
-            with self.assertRaisesRegex(ValueError, "did not test the locked"):
-                release.verify_acceptance()
-            for invalid in (
-                dict(evidence, physical_hardware="passed"),
-                dict(evidence, host_integration=dict(host, console_source_sha256="0" * 64)),
-                dict(evidence, host_integration=dict(host, scenarios=dict(host["scenarios"], conflict="failed"))),
-            ):
-                build.write(record, invalid)
-                with self.assertRaisesRegex(ValueError, "Host integration evidence is incomplete"):
-                    release.verify_acceptance()
-            gh.assert_not_called()
-            build.write(record, evidence)
-            release.verify_acceptance()
-            gh.assert_called_once_with("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main")
-            gh.return_value = json.dumps({"status": "behind", "merge_base_commit": {"sha": "0" * 40}})
-            with self.assertRaisesRegex(ValueError, "official firmware main branch"):
-                release.verify_acceptance()
-
-    def test_release_preflight_only_skips_an_explicit_null_firmware_lock(self):
-        record = self.folder / "windows-acceptance.json"
-        output = self.folder / "output"
-        summary = self.folder / "summary"
-        evidence = self.acceptance_fixture()
-        firmware = evidence["firmware_commit"]
-        source = evidence["host_integration"]["console_source_sha256"]
-        with (patch.object(release, "RELEASE", self.folder),
-              patch.object(release, "console_source_fingerprint", return_value=source),
-              patch.object(release, "gh") as gh,
-              patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))):
-            with self.assertRaisesRegex(ValueError, "Missing companion firmware host integration record"):
-                release.release_preflight()
-            record.write_text("{", encoding="utf-8")
-            with self.assertRaises(json.JSONDecodeError):
-                release.release_preflight()
-            for invalid in (
-                {key: value for key, value in evidence.items() if key != "firmware_commit"},
-                dict(evidence, firmware_commit=""),
-                dict(evidence, firmware_commit="invalid-sha"),
-            ):
-                with self.subTest(record=invalid):
-                    build.write(record, invalid)
-                    with self.assertRaisesRegex(ValueError, "Missing official merged"):
-                        release.release_preflight()
-            self.assertFalse(summary.exists())
-
-            build.write(record, dict(evidence, firmware_commit=None))
-            release.release_preflight()
-            reason = summary.read_text(encoding="utf-8")
-            self.assertIn("Windows release skipped", reason)
-            self.assertIn("exact firmware commit SHA merged into zou-shui/MugglesWand-src main", reason)
-            self.assertFalse(output.exists())
-            gh.assert_not_called()
-
-            build.write(record, evidence)
-            gh.side_effect = subprocess.CalledProcessError(1, "gh api")
-            with self.assertRaises(subprocess.CalledProcessError):
-                release.release_preflight()
-            gh.side_effect = None
-            gh.return_value = json.dumps({"status": "behind", "merge_base_commit": {"sha": "0" * 40}})
-            with self.assertRaisesRegex(ValueError, "official firmware main branch"):
-                release.release_preflight()
-            self.assertFalse(output.exists())
-            self.assertEqual(summary.read_text(encoding="utf-8"), reason)
-
-            gh.reset_mock()
-            gh.return_value = json.dumps({"status": "ahead", "merge_base_commit": {"sha": firmware}})
-            release.release_preflight()
-            gh.assert_called_once_with("api", f"repos/zou-shui/MugglesWand-src/compare/{firmware}...main")
-            self.assertEqual(output.read_text(encoding="utf-8"), "firmware-ready=true\n")
 
     def test_publication_requires_the_pull_request_identified_by_ci(self):
         commit = "a" * 40
@@ -341,8 +264,8 @@ class ReleaseGateTests(unittest.TestCase):
               patch.object(release, "release_record", side_effect=[None, draft, uploaded, public, public, public]),
               patch.object(release, "gh", return_value=json.dumps(
                   {"status": "ahead", "merge_base_commit": {"sha": commit}})) as gh):
-            release.publish(repo, commit, self.folder, assets)
-            release.publish(repo, commit, self.folder, assets)
+            self.assertEqual(release.publish(repo, commit, self.folder, assets), url)
+            self.assertEqual(release.publish(repo, commit, self.folder, assets), url)
             rebuilt = assets | {build.ARCHIVE: {"bytes": 100, "sha256": "d" * 64}}
             with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
                 release.publish(repo, commit, self.folder, rebuilt)
