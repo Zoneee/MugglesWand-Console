@@ -28,6 +28,9 @@ WINDOWS_CHECKS = (
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 RETRY_DELAYS = (2, 5, 10)
+FIRMWARE_REPOSITORY = "Zoneee/MugglesWand-src"
+FIRMWARE_TAG = "console-model-install-v1-f644da2"
+FIRMWARE_ASSET = "firmware.bin"
 
 
 def validated_candidate(folder, commit):
@@ -238,6 +241,7 @@ def read_release(repo, id_, commit, tag, assets, phase, *, draft=None, complete=
 def create_draft(repo, commit, tag, assets, number):
     run = os.environ["GITHUB_RUN_ID"]
     phase = f"Create draft for {tag}"
+    firmware_releases = f"https://github.com/{FIRMWARE_REPOSITORY}/releases"
     body = (f"Windows x64 Console for [commit {commit}](https://github.com/{repo}/commit/{commit}) "
             f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
             f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
@@ -247,7 +251,13 @@ def create_draft(repo, commit, tag, assets, number):
             + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
                         for name, asset in assets.items())
             + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
-              "offline CPU training and model protocol loopback. Physical hardware is unverified.")
+              "offline CPU training and model protocol loopback. Physical hardware is unverified."
+              "\n\n## 可选配套固件\n\n"
+              "如果需要升级魔杖以使用个人模型上传，请下载支持 **模型安装协议 v1** 的基础固件候选 "
+            f"`{FIRMWARE_TAG}`，适用于 **ESP32-S3-FH4R2**。已有兼容固件的魔杖可以直接使用模型上传。"
+              "升级条件和软件验证范围见固件说明。\n\n"
+            f"[下载 {FIRMWARE_ASSET}]({firmware_releases}/download/{FIRMWARE_TAG}/{FIRMWARE_ASSET}) · "
+            f"[固件说明与校验值]({firmware_releases}/tag/{FIRMWARE_TAG})")
     try:
         record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload={
             "tag_name": tag, "target_commitish": commit, "draft": True,
