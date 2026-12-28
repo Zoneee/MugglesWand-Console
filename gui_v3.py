@@ -22,10 +22,11 @@ from preprocessing_v3 import PROFILE_ID, preprocess, validate_seconds
 from trace_v3 import StableTraceView
 from trace_view import legacy_attempts
 from trial import TrialSession
-from workflow import (PROJECT_ROOT, FIRMWARE_DIR, make_run_dir, current_model_v3,
+from app_paths import BUNDLE, DATA_ROOT
+from workflow import (FIRMWARE_DIR, make_run_dir, current_model_v3,
                       diagnostic_model, train_dataset_v3, training_problem_v3)
 
-DEFAULT_DIRECTORY = PROJECT_ROOT / "my-gesture-data/train-v3-smooth"
+DEFAULT_DIRECTORY = DATA_ROOT / "train-v3-smooth"
 
 
 class GestureApp(LegacyApp):
@@ -308,7 +309,8 @@ class GestureApp(LegacyApp):
             if not chosen:
                 return
             source = Path(chosen)
-        destination = source.with_name(source.name+"-smooth-v3-"+dt.datetime.now().strftime("%m%d-%H%M%S"))
+        parent = DATA_ROOT if BUNDLE else source.parent
+        destination = parent / (source.name + "-smooth-v3-" + dt.datetime.now().strftime("%m%d-%H%M%S"))
         def work():
             data.migrate_v2(source, destination, max_seconds=seconds, cancel=self.cancel, emit=self._emit)
             return str(destination)
@@ -586,7 +588,7 @@ class GestureApp(LegacyApp):
                 caps = get_capabilities(host)
             except LegacyFirmwareError:
                 caps = None
-            path = None if caps is None else preservation_model(caps, [directory, PROJECT_ROOT/"my-gesture-data"], FIRMWARE_DIR)
+            path = None if caps is None else preservation_model(caps, [directory, DATA_ROOT], FIRMWARE_DIR)
             expected = caps.get("model_bundle_sha256") if caps else None
             package = validate_model_package(path) if path else source_model_identity(FIRMWARE_DIR)
             def check_identity():

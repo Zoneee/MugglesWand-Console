@@ -8,7 +8,10 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from center_panels import btn, block, line, table
+from app_paths import BUNDLE, round_directory
 from workflow import atomic_json
+import model_install
+import wand_discovery
 import upgrade_flow as flow
 from preprocessing_v3 import validate_seconds
 
@@ -17,9 +20,11 @@ class Upgrade:
     def _layout_upgrade(self, parent):
         self.pending_file = self.storage / "pending-ota.json"
         self.prepared = None
-        self.job_detail = tk.StringVar(value="先选择更新内容。仅编译会生成电脑文件，安装才会写入魔杖。")
+        instruction = ("首次准备请选所有者提供的本地基础固件 .bin。个人模型从手势训练页上传。"
+                       if BUNDLE else "先选择更新内容。仅编译会生成电脑文件，安装才会写入魔杖。")
+        self.job_detail = tk.StringVar(value=instruction)
         self.install_info = tk.StringVar()
-        self.job_action = tk.StringVar(value=flow.ACTIONS["network"])
+        self.job_action = tk.StringVar(value=flow.ACTIONS["file" if BUNDLE else "network"])
         self.files = {}
         self._scan_ticket = 0
         self.job_progress = tk.DoubleVar()
@@ -39,15 +44,17 @@ class Upgrade:
         job = block(parent, "升级向导   ·   选择内容 → 核对与准备 → 安装 → 回读")
         bar = line(job, "Card.TFrame")
         self.action_box = ttk.Combobox(
-            bar, values=list(flow.ACTIONS.values()), state="readonly", textvariable=self.job_action, width=27
+            bar, values=[flow.ACTIONS["file"]] if BUNDLE else list(flow.ACTIONS.values()),
+            state="readonly", textvariable=self.job_action, width=27
         )
         self.action_box.pack(side="left")
         self.action_box.bind("<<ComboboxSelected>>", lambda _: self._invalidate_job())
-        ttk.Label(bar, text="  目标秒数", style="Card.TLabel").pack(side="left")
-        ttk.Spinbox(bar, from_=1, to=5, increment=0.5, textvariable=self.seconds, width=5).pack(
-            side="left", padx=3
-        )
-        self.compile_button = btn(bar, "仅编译固件", self._compile, "Primary.TButton")
+        if not BUNDLE:
+            ttk.Label(bar, text="  目标秒数", style="Card.TLabel").pack(side="left")
+            ttk.Spinbox(bar, from_=1, to=5, increment=0.5, textvariable=self.seconds, width=5).pack(
+                side="left", padx=3
+            )
+            self.compile_button = btn(bar, "仅编译固件", self._compile, "Primary.TButton")
         self.install_button = btn(bar, "安装固件…", self._install, "Save.TButton")
         self.resume_ota = btn(bar, "继续上次升级", lambda: self._install(True))
         self.verify_button = btn(bar, "回读核验", lambda: self.verify_pending(True))
@@ -87,7 +94,8 @@ class Upgrade:
 
     def _invalidate_job(self):
         self.prepared = None
-        self.install_info.set("保留升级和安装光绘沿用设备时长。个人模型、组合更新和调整时长使用目标秒数。")
+        self.install_info.set("选择本地基础固件并核对目标设备。" if BUNDLE
+                              else "保留升级和安装光绘沿用设备时长。个人模型、组合更新和调整时长使用目标秒数。")
         self.refresh_upgrade()
 
     def refresh_upgrade(self):
@@ -98,9 +106,10 @@ class Upgrade:
             if self.last_verification or (self.pending or {}).get("verification")
             else "disabled"
         )
-        self.compile_button.configure(
-            state="normal" if free and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
-        )
+        if not BUNDLE:
+            self.compile_button.configure(
+                state="normal" if free and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
+            )
         self.install_button.configure(
             state="normal"
             if free and self.linked and self.prepared and waiting in (None, "verified")
@@ -207,6 +216,11 @@ class Upgrade:
         if not row:
             return
         if row["kind"] == "模型":
+            if BUNDLE:
+                self.notice("请从「手势训练」上传本轮模型或继续上次模型安装。")
+                self.go("手势训练")
+                self._train_tab("模型训练")
+                return
             self.chosen = Path(row["path"])
             self.job_action.set(flow.ACTIONS["history"])
             self._invalidate_job()
@@ -236,10 +250,86 @@ class Upgrade:
         )
 
     def _deploy(self, action):
+        if BUNDLE:
+            if action == "model":
+                self._upload_model()
+            else:
+                self.go("模型与固件")
+                self.notice("此包从本地 .bin 安装基础固件。")
+            return
         self.go("模型与固件")
         self.job_action.set(flow.ACTIONS[{"color": "combo", "support": "seconds"}.get(action, action)])
         self._invalidate_job()
         self.job_detail.set("先点击「仅编译固件」准备并查看变更，确认后再安装。")
+
+    def _model_pending_file(self):
+        identity = self._wand_id
+        if isinstance(identity, str) and model_install.IDENTITY.fullmatch(identity):
+            return self.storage / "model-installs" / (identity + ".json")
+        return None
+
+    def _upload_model(self):
+        if self.background or self._runtime_blocked():
+            return
+        if not self.linked:
+            self.notice("请先通过局域网连接魔杖。")
+            return
+        if not model_install.supports(self.current_caps):
+            self.go("模型与固件")
+            self.job_detail.set(model_install.UPGRADE_MESSAGE)
+            self.notice(model_install.UPGRADE_MESSAGE)
+            return
+        identity, host = self._wand_id, self.host.get()
+        pending = self._model_pending_file()
+        try:
+            if pending is None:
+                raise ValueError("请先重新核对设备身份。")
+            retrying = pending.is_file()
+            if retrying:
+                record = flow.read(pending)
+            else:
+                if not self.result_path:
+                    raise ValueError("请先完成本轮训练。")
+                directory = round_directory(self.directory.get())
+                current, note = flow.current_model_v3(directory)
+                if current != self.result_path:
+                    raise ValueError(note)
+                record = {"result": str(current), "seconds": validate_seconds(self.seconds.get())}
+            payload = model_install.encode(record["result"], record["seconds"])
+            if retrying and record.get("digest") != payload.digest:
+                raise ValueError("上次安装的本机模型已变化，请保留记录并核对设备。")
+            record["digest"] = payload.digest
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            self.notice(str(error))
+            return
+        if not messagebox.askyesno("上传个人模型",
+                                    f"目标魔杖 {identity}，模型 {payload.bundle_sha256[:12]}。"
+                                    "安装需要重启魔杖。继续？", parent=self.root):
+            return
+
+        def work(cancel, emit):
+            atomic_json(pending, record)
+            client = self.client_factory(host)
+            current_address = host
+
+            def find_client(expected, stopped):
+                nonlocal current_address
+                found = wand_discovery.discover(stopped, lambda *_: None, timeout=4)
+                wand = next((wand for wand in found.devices if wand.device_id == expected and wand.mode != "ota"), None)
+                if wand:
+                    current_address = wand.ip
+                    return self.client_factory(wand.ip)
+                return None
+
+            verified = model_install.install(
+                client, identity, payload, cancel, emit,
+                reconnect=lambda expected, data, stopped: model_install.await_activation(
+                    client, expected, data, stopped, find_client=find_client),
+            )
+            pending.unlink(missing_ok=True)
+            return {"status": verified, "host": current_address, "original_host": host, "device_id": identity}
+
+        self.start_background("模型上传", work)
 
     def _upload_pov(self):
         if self.page_name.get() == "手势与效果":
@@ -248,12 +338,15 @@ class Upgrade:
         self._deploy("pov")
 
     def _compile(self):
+        if BUNDLE:
+            self.notice("请选择本地基础固件 .bin。")
+            return
         if self.background or self._runtime_blocked():
             return
         action = next(k for k, v in flow.ACTIONS.items() if v == self.job_action.get())
         try:
             seconds = validate_seconds(self.seconds.get())
-            directory = Path(self.directory.get()).expanduser().resolve()
+            directory = round_directory(self.directory.get())
             model = self.chosen if action == "history" else self.result_path
             assets = deepcopy(self._pov_library)
             ident = self._wand_id if self.linked else ""
@@ -354,6 +447,8 @@ class Upgrade:
             rows.append({True: "✓ ", False: "× ", None: "待核实 · "}[passed] + name)
             if name == "已安装固件核对":
                 rows.append("    " + result["detail"])
+            if name == "模型包" and result.get("model_bundle_sha256"):
+                rows.append("    设备回报 " + result["model_bundle_sha256"])
         self.report("安装核验详情", "\n".join(rows))
 
     def verify_pending(self, manual=False):
@@ -488,12 +583,22 @@ class Upgrade:
                 self.job_log.append(msg)
             elif kind == "编译":
                 self._prepared(payload["value"])
+            elif kind == "模型上传":
+                result = payload["value"]
+                status = result["status"]
+                msg = "已回读个人模型激活 · " + status["active_model_bundle_sha256"][:14]
+                self.job_detail.set(msg)
+                self.training_note.set(msg)
+                self.notice(msg)
+                if self._wand_id == result["device_id"] and self.host.get() == result["original_host"]:
+                    self.host.set(result["host"])
+                    self.root.after(100, self._check)
             elif kind == "训练":
                 path = payload["value"]
                 current, note = flow.current_model_v3(path.parents[3])
                 msg = (
                     (
-                        "训练完成，已生成本轮模型"
+                        ("训练完成，可上传本轮模型" if BUNDLE else "训练完成，已生成本轮模型")
                         if current == path
                         else "训练完成，数据已变化，结果仅作为历史模型"
                     )

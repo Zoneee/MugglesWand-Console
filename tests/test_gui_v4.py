@@ -14,6 +14,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gui_v3
+import training_recipe
+from test_training_recipe_v3 import defaults
 import gui_v4
 import wand_discovery as discovery
 import main
@@ -77,6 +79,11 @@ class GuiV4Tests(unittest.TestCase):
         gc.collect()
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.directory=Path(temporary.name)/"round"
+        original = self.directory.parent / "default-fixture"
+        defaults(original)
+        default_source = patch.object(training_recipe, "DEFAULT_ORIGINAL_DIR", original)
+        default_source.start()
+        self.addCleanup(default_source.stop)
         self.root=tk.Tk();self.root.withdraw()
         self.errors=[]
         self.root.report_callback_exception=lambda *e:self.errors.append(e)

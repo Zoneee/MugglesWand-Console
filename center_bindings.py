@@ -4,6 +4,7 @@ from copy import deepcopy
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from app_paths import BUNDLE
 import binding_drafts as bd
 from effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
 from gesture_reference import GUIDE_REGIONS
@@ -465,7 +466,7 @@ class BindingEditor:
         self.resolve_button.pack_forget()
         if n in d.conflicts:
             self.resolve_button.pack(side="left", padx=4)
-        elif d.missing(n):
+        elif d.missing(n) and not BUNDLE:
             self.install_asset.pack(side="left", padx=4)
 
     def _undo(self, all_rows=False):

@@ -5,6 +5,7 @@ import json
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from app_paths import BUNDLE
 from binding_drafts import asset_hash, asset_map
 from center_panels import btn, line
 from capture import GESTURES
@@ -29,7 +30,10 @@ class Library:
             text="先做绑定手势，紫灯常亮后停稳，再沿箭头直线平扫。\n不用描字。10 秒未挥或播完即退出，单击可取消。",
             wraplength=380,
         )
-        self.pov_upload_button.configure(text="安装光绘…")
+        if BUNDLE:
+            self.pov_upload_button.pack_forget()
+        else:
+            self.pov_upload_button.configure(text="安装光绘…")
         bar = line(parent, pad=4)
         bar.pack_configure(before=self.light_tabs)
         btn(bar, "用于某个手势", self.use_effect, "Primary.TButton")

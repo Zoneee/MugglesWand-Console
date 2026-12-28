@@ -84,9 +84,20 @@ class DeviceClient:
 
     def _request_once(self, method, path, payload=None):
         body = None if payload is None else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        _, result = self._exchange(method, path, body, {"Accept": "application/json", "Content-Type": "application/json"})
+        return result
+
+    def post_model(self, payload, identity, boot, digest):
+        return self._exchange("POST", "/api/device/model", payload, {
+            "Accept": "application/json", "Content-Type": "application/octet-stream",
+            "Content-Length": str(len(payload)), "X-Wand-Device-Id": identity,
+            "X-Wand-Boot-Id": str(boot), "X-Wand-Model-SHA256": digest,
+        })
+
+    def _exchange(self, method, path, body, headers):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
         try:
-            conn.request(method, path, body, {"Accept": "application/json", "Content-Type": "application/json"})
+            conn.request(method, path, body, headers)
             response = conn.getresponse()
             content = response.read(65537)
             if len(content) > 65536:
@@ -105,7 +116,7 @@ class DeviceClient:
                 raise DeviceError(f"{prefix}（{response.status}）" + (f"：{detail}" if detail else ""), status=response.status, payload=result)
             if not isinstance(result, dict):
                 raise DeviceError("设备未返回有效 JSON；请检查魔杖地址。")
-            return result
+            return response.status, result
         except (OSError, http.client.HTTPException) as exc:
             if method == "GET":
                 raise DeviceError(f"设备暂未响应（{exc}）") from exc

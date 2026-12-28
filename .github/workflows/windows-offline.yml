@@ -1,0 +1,139 @@
+name: Console CI and Windows release
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  CANDIDATE_SHA: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.merge_commit_sha || github.sha }}
+
+jobs:
+  tests:
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk python3-pil
+      - run: python -m pip install pillow==11.3.0 websockets==15.0.1 ruff==0.15.4
+      - run: python -m compileall -q -x '(^|/)(\.git|build|dist|\.venv)(/|$)' .
+      - run: ruff check --select E9,F63,F7,F82 .
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python release/check_console.py
+      - if: runner.os == 'Windows'
+        run: python release/check_console.py
+
+  internal-windows-package:
+    if: github.event_name != 'pull_request_target'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Test the split Windows ZIPs without uploading binaries
+        shell: pwsh
+        run: release/rehearse_windows_package.ps1
+
+  windows-zip:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - run: python release/build_windows.py --check-inputs
+      - name: Require reviewed software evidence for the formal upstream firmware
+        shell: pwsh
+        run: python -c "import sys; sys.path.insert(0, 'release'); from publish_windows import verify_acceptance; verify_acceptance()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: >-
+          python -m pip --isolated install --index-url https://pypi.org/simple
+          --require-hashes --only-binary=:all: -r release/windows-gui-requirements.txt
+      - name: Build the locked Console and training ZIPs
+        shell: pwsh
+        run: python release/build_windows.py --output dist --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+      - name: Accept the exact pair on an isolated Windows profile
+        shell: pwsh
+        run: >-
+          release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip
+          -Training dist/MugglesWand-Training-windows-x64.zip -Receipt dist/verified-windows.json
+          -MissingLauncher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-windows-${{ env.CANDIDATE_SHA }}
+          path: |
+            dist/MugglesWand-Console-windows-x64.zip
+            dist/MugglesWand-Training-windows-x64.zip
+            dist/verified-windows.json
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release-acceptance:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    needs: [tests, windows-zip]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-windows-${{ env.CANDIDATE_SHA }}
+          path: candidate
+      - name: Verify the tested pair and companion firmware software evidence
+        run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    needs: release-acceptance
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-release-${{ github.event.pull_request.merge_commit_sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-windows-${{ env.CANDIDATE_SHA }}
+          path: candidate
+      - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --publish
+        env:
+          GH_TOKEN: ${{ github.token }}

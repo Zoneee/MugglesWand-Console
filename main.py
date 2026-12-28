@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from urllib.parse import urlsplit
 
+from app_paths import DEFAULT_ORIGINAL_DIR, round_directory
 from capture import GESTURES, GestureStatus
 from capture_v2 import CaptureSession
 from dataset_v2 import is_v2, load_attempts, scan_dataset_v2
@@ -21,7 +22,7 @@ from deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepa
 from gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from sound import FeedbackSound
 from trace_view import TraceView, legacy_attempts
-from workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, PROJECT_ROOT, current_model,
+from workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, current_model,
                       make_run_dir, train_dataset, training_problem)
 
 
@@ -276,7 +277,7 @@ class GestureApp:
         self.source_image = self.crop_image = self.display_image = None
         self.guide_key = None
         try:
-            self.source_image = tk.PhotoImage(file=str(PROJECT_ROOT / "3.Software/1.OriginalData/13分类手势数据集/手势图解.png"))
+            self.source_image = tk.PhotoImage(file=str(DEFAULT_ORIGINAL_DIR / "手势图解.png"))
         except tk.TclError:
             pass
 
@@ -387,7 +388,7 @@ class GestureApp:
         value = self.directory.get().strip()
         if not value:
             raise ValueError("请选择本轮手势目录")
-        directory = Path(value).expanduser().resolve()
+        directory = round_directory(value)
         target = int(self.target.get())
         if target < 1:
             raise ValueError("采集次数必须是正整数")
@@ -778,10 +779,55 @@ class GestureApp:
         self.root.destroy()
 
 
+def _observe_windows_acceptance(app):
+    # The hosted test drives the real widgets with Tk pointer events. Message
+    # injection at Win32 level would depend on the runner's physical mouse state.
+    import os
+    from app_paths import BUNDLE, app_data
+    from workflow import atomic_json
+
+    if not (BUNDLE and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("MUGGLESWAND_WINDOWS_ACCEPTANCE") == "1"):
+        return
+    report = app_data() / "windows-ci-window.json"
+    action = report.with_name("windows-ci-click.txt")
+    controls = {"training": app.nav_buttons["手势训练"], "model": app.train_tabs[1],
+                "start": app.train_button, "cancel": app.task_cancel}
+
+    def observe():
+        if action.exists():
+            try:
+                name = action.read_text(encoding="ascii")
+                action.unlink()
+            except OSError:
+                name = None
+            if name == "close":
+                app._close()
+                return
+            widget = controls.get(name)
+            if widget and widget.winfo_ismapped():
+                x, y = widget.winfo_width() // 2, widget.winfo_height() // 2
+                for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+                    widget.event_generate(event, x=x, y=y, when="tail")
+        try:
+            atomic_json(report, {
+                "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
+                "task": app.background, "status": app.training_note.get(), "cancelled": app.app_cancel.is_set(),
+                "training_ready": app.train_button.instate(["!disabled"]),
+            })
+        except PermissionError:
+            # The external reader can briefly hold the previous file open.
+            pass
+        app.root.after(150, observe)
+
+    app.root.after(0, observe)
+
+
 def main():
     from control_center import GestureApp as CurrentGestureApp
     root = tk.Tk()
-    CurrentGestureApp(root)
+    app = CurrentGestureApp(root)
+    _observe_windows_acceptance(app)
     root.mainloop()
 
 

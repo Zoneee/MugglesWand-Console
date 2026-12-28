@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from copy import deepcopy
 import threading
 
+from app_paths import BUNDLE
+from model_install import supports
 from capture import GESTURES
 from center_panels import btn, line, table
 from gui_v3 import GestureApp as V3
@@ -58,7 +60,7 @@ class Training:
         )
         self.training_note = tk.StringVar(value="模型生成在本轮目录。训练和电脑试练均不会改变杖上绑定。")
         ttk.Label(self.source_box, textvariable=self.training_note, wraplength=860).pack(anchor="w", padx=12)
-        self.upload_button.configure(text="前往安装模型")
+        self.upload_button.configure(text="上传本轮模型…" if BUNDLE else "前往安装模型")
         self.trial_button.configure(text="开始电脑试练")
         self.model_choice.configure(text="选择诊断模型…")
         self.reset_model = ttk.Button(
@@ -263,12 +265,20 @@ class Training:
             + "    ·    杖上模型   "
             + (self.current_caps.get("model_bundle_sha256") or "未知")[:14]
             + "    ·    电脑试练不执行功能"
+            + ("    ·    请先更新配套基础固件" if BUNDLE and self.linked and not supports(self.current_caps) else "")
         )
         self.refresh_jobs()
 
     def refresh_jobs(self):
         if not self._v4_ready:
             return
+        if BUNDLE:
+            pending = self._model_pending_file()
+            retry = pending is not None and pending.is_file()
+            self.upload_button.configure(
+                text="继续模型安装…" if retry else "上传本轮模型…",
+                state="normal" if self.linked and not self._runtime_blocked() and (self.result_path or retry) else "disabled",
+            )
         if self.background:
             self.train_button.configure(state="disabled")
             self.upload_button.configure(state="disabled")

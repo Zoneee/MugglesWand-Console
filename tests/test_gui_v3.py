@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main
 import gui_v3
+import training_recipe
+from test_training_recipe_v3 import defaults
 import dataset_v3 as data
 from preprocessing import PROFILE_HASH, PROFILE_ID
 from preprocessing_v3 import Filter
@@ -24,6 +26,11 @@ class GuiV3Tests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)/"round"
+        original = self.directory.parent / "default-fixture"
+        defaults(original)
+        default_source = patch.object(training_recipe, "DEFAULT_ORIGINAL_DIR", original)
+        default_source.start()
+        self.addCleanup(default_source.stop)
         self.root = tk.Tk()
         self.root.withdraw()
         self.errors = []

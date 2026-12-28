@@ -21,12 +21,12 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.data = Path(self.temporary.name) / "data"
+        self.data = Path(self.temporary.name).resolve() / "data"
         self.data.mkdir()
         for gesture in range(13):
             output = io.StringIO(newline="")
             csv.writer(output).writerows([[gesture, *([1, 2] * 100)]] * 5)
-            (self.data / f"{gesture}.csv").write_text(output.getvalue())
+            (self.data / f"{gesture}.csv").write_text(output.getvalue(), newline="")
         self.state_path = self.data / ".gesture-trainer/state.json"
         self.events = []
         self.emit = lambda event, **payload: self.events.append((event, payload))

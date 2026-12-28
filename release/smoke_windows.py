@@ -1,0 +1,378 @@
+"""Drive the extracted Windows candidate through its Tk buttons and a local release."""
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+
+def seed_samples(directory, count=5):
+    from dataset_v3 import save_attempt, validate_dataset
+    from preprocessing_v3 import Filter
+
+    directory.mkdir(parents=True)
+    for label in range(13):
+        for sample in range(count):
+            frames = [
+                dict(stream_id=f"test-{label}-{sample}", seq=i, t_us=i * 10_000,
+                     gx=.70 + sample * .02, gz=.20 + label * .01, flags=0, dropped=0)
+                for i in range(81)
+            ]
+            save_attempt(directory, label, {
+                "mode": "manual", "frames": frames, "initial_state": Filter().state, "max_seconds": 3,
+            }, save_sample=True)
+    validate_dataset(directory, require_complete=True)
+
+
+def loopback_only(event, args):
+    if event == "socket.connect":
+        # A local pipe or the numeric loopback peer is allowed.
+        host = args[1][0]
+    elif event in {"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"}:
+        host = args[0]
+    else:
+        return
+    if host != "127.0.0.1":
+        raise RuntimeError("Windows ZIP smoke permits only its loopback peer.")
+
+
+@contextmanager
+def simulated_release(asset):
+    requests = []
+    mode = "offline"
+    cancelled = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            requests.append((mode, self.path))
+            if mode == "offline" or self.path != "/" + asset.name:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(asset.stat().st_size))
+            self.end_headers()
+            try:
+                with asset.open("rb") as content:
+                    if mode in ("interrupted", "slow", "corrupt"):
+                        block = content.read(1024 * 1024)
+                        self.wfile.write(bytes((block[0] ^ 1,)) + block[1:] if mode == "corrupt" else block)
+                        if mode == "interrupted":
+                            return
+                        if mode == "slow":
+                            cancelled.wait(20)
+                            return
+                    if mode == "parallel":
+                        cancelled.wait(10)
+                    shutil.copyfileobj(content, self.wfile, 1024 * 1024)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def set_mode(value):
+        nonlocal mode
+        mode = value
+        cancelled.clear()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, set_mode, requests, cancelled
+        finally:
+            cancelled.set()
+            server.shutdown()
+            thread.join()
+
+
+def wait_for(description, condition, timeout=50):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if value := condition():
+            return value
+        time.sleep(.15)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def windows_ui():
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user.FindWindowW.restype = wintypes.HWND
+    user.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user.FindWindowExW.restype = wintypes.HWND
+    user.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    return user
+
+
+def post(user, handle, message, button=0, coords=0):
+    if not user.PostMessageW(handle, message, button, coords):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def missing_runtime_guide(user, launcher):
+    with subprocess.Popen([str(launcher)]) as process:
+        try:
+            window = wait_for("simulated missing Visual C++ guidance",
+                              lambda: user.FindWindowW("#32770", "MugglesWand Console · Visual C++ x64"))
+            owner = wintypes.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            if owner.value != process.pid:
+                raise RuntimeError("Runtime guidance belongs to a different process")
+            child = None
+            texts = []
+            while child := user.FindWindowExW(window, child, "Static", None):
+                text = ctypes.create_unicode_buffer(user.GetWindowTextLengthW(child) + 1)
+                user.GetWindowTextW(child, text, len(text))
+                texts.append(text.value)
+            if not any("https://aka.ms/vc14/vc_redist.x64.exe" in text for text in texts):
+                raise RuntimeError("Missing-runtime guidance omitted the official Microsoft URL")
+            post(user, window, 0x0111, 7)  # WM_COMMAND / IDNO
+            if process.wait(timeout=15) != 2:
+                raise RuntimeError("Missing-runtime launcher did not stop before opening the GUI")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def startup_windows(user):
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    windows = []
+
+    def title(window):
+        text = ctypes.create_unicode_buffer(user.GetWindowTextLengthW(window) + 1)
+        user.GetWindowTextW(window, text, len(text))
+        return text.value
+
+    @callback_type
+    def collect(window, _):
+        caption = title(window)
+        if caption and user.IsWindowVisible(window):
+            process = wintypes.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(process))
+            labels = []
+            child = None
+            while child := user.FindWindowExW(window, child, "Static", None):
+                if label := title(child):
+                    labels.append(label)
+            windows.append({"pid": process.value, "title": caption, "labels": labels})
+        return True
+
+    user.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+    user.EnumWindows(collect, 0)
+    return windows
+
+
+def check_system_runtime(paths, *, require_cpp=False):
+    expected = Path(os.environ["SystemRoot"]) / "System32"
+    if not paths.get("vcruntime140.dll") or (require_cpp and not paths.get("msvcp140.dll")):
+        raise RuntimeError(f"Expected runtime DLLs are not loaded: {paths}")
+    if any(Path(path).parent != expected for path in paths.values()):
+        raise RuntimeError(f"Visual C++ runtime did not load from System32: {paths}")
+
+
+def loaded_gui_modules(shell, pid):
+    output = subprocess.check_output([str(shell), "-NoProfile", "-NonInteractive", "-Command",
+        f"@(Get-Process -Id {pid} -Module | Where-Object {{$_.ModuleName -match "
+        "'^(msvcp|vcruntime).*\\.dll$'} | Select-Object ModuleName,FileName) | ConvertTo-Json -AsArray"],
+        encoding="utf-8")
+    return {entry["ModuleName"].lower(): entry["FileName"] for entry in json.loads(output)}
+
+
+def sample_fingerprint(directory):
+    return {str(path.relative_to(directory)): sha256(path.read_bytes()).hexdigest()
+            for path in directory.glob("*.csv")}
+
+
+def exercise(bundle, release_zip, missing_launcher, shell, report):
+    sys.addaudithook(loopback_only)
+    # The test controller imports the extracted client and capture modules.
+    # The actual launcher, GUI and CPU worker use their own candidate binaries.
+    sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
+    from app_paths import DATA_ROOT, app_data
+    from model_package import validate_model_package
+    from training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
+    from workflow import atomic_json
+    sys.path.insert(1, str(Path(__file__).resolve().parent))
+    from model_install_probe import exercise_protocol
+
+    user = windows_ui()
+    missing_runtime_guide(user, missing_launcher)
+    asset = TrainingAsset.read(bundle / MANIFEST)
+    cache = app_data() / "training"
+    installed = component_root(asset, cache)
+    window_map = app_data() / "windows-ci-window.json"
+    click_file = window_map.with_name("windows-ci-click.txt")
+    directory = DATA_ROOT / "train-v3-smooth"
+    seed_samples(directory)
+    samples = sample_fingerprint(directory)
+    if len(samples) != 13 or installed.exists():
+        raise RuntimeError("Expected saved samples and a fresh profile with no training component")
+    launcher = bundle / "MugglesWand-Console.exe"
+    state = directory / ".gesture-trainer/state.json"
+
+    def observe(**conditions):
+        def result():
+            try:
+                value = json.loads(window_map.read_bytes())
+                return value if all(value[key] == expected for key, expected in conditions.items()) else None
+            except (OSError, ValueError):
+                return None
+        return result
+
+    def status_contains(part, *, idle=False):
+        def ready():
+            value = observe(**({"task": None} if idle else {"task": "训练"}))()
+            return value if value and part in value["status"] else None
+        return ready
+
+    def click(control):
+        pending = click_file.with_suffix(".pending")
+        pending.write_text(control, encoding="ascii")
+        pending.replace(click_file)
+        wait_for(f"{control} reached the Tk window", lambda: not click_file.exists())
+
+    @contextmanager
+    def gui(port):
+        window_map.unlink(missing_ok=True)
+        click_file.unlink(missing_ok=True)
+        env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
+                   MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port))
+        with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
+            first = None
+            try:
+                first = wait_for("the extracted Console window", observe(page="魔杖总览"))
+                modules = loaded_gui_modules(shell, first["pid"])
+                check_system_runtime(modules)
+                print(json.dumps({"console_system_modules": modules}), flush=True)
+                click("training")
+                wait_for("training page", observe(page="手势训练"))
+                click("model")
+                wait_for("enabled Start training button", observe(section="模型训练", training_ready=True))
+                yield
+            except Exception:
+                print(f"Windows GUI observation: {observe()()}", flush=True)
+                print(json.dumps({"launcher_pid": process.pid, "exit": process.poll(),
+                                  "visible_windows": startup_windows(user)}), flush=True)
+                raise
+            finally:
+                if not first and process.poll() is None:
+                    subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                                   capture_output=True, timeout=10, check=False)
+                if first and process.poll() is None:
+                    if observe(task=None)():
+                        click("close")
+                    else:
+                        subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                                       capture_output=True, timeout=10, check=False)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                                   capture_output=True, timeout=10, check=False)
+                    process.wait(timeout=15)
+
+    def result_after(previous=None):
+        def result():
+            if failure := status_contains("失败", idle=True)():
+                raise RuntimeError(f"Training through the extracted GUI failed: {failure['status']}")
+            try:
+                record = json.loads(state.read_bytes())
+                path = directory / record["result"]
+                if path != previous and record["status"] in ("failed", "cancelled"):
+                    log = path.parent / "training.log"
+                    details = log.read_bytes()[-4096:].decode("utf-8", "replace") if log.is_file() else ""
+                    raise RuntimeError(f"Training status {record['status']}: {details}")
+                return path if path != previous and record["status"] == "complete" else None
+            except (OSError, ValueError):
+                return None
+        return result
+
+    os.environ["MUGGLESWAND_WINDOWS_ACCEPTANCE"] = "1"
+    with simulated_release(release_zip) as (port, switch, requests, unblock):
+        os.environ["MUGGLESWAND_TRAINING_LOOPBACK_PORT"] = str(port)
+        with gui(port):
+            for scenario in ("interrupted", "corrupt", "slow"):
+                switch(scenario)
+                wait_for("enabled retry", observe(task=None, training_ready=True))
+                click("start")
+                wait_for(scenario + " HTTP request", lambda: any(mode == scenario for mode, _ in requests))
+                if scenario == "slow":
+                    wait_for("initial download byte count", status_contains(f"{asset.bytes:,} 字节"))
+                    click("cancel")
+                    wait_for("the Cancel button action", observe(cancelled=True))
+                    unblock.set()
+                    wait_for("cancelled download", status_contains("已取消训练", idle=True))
+                else:
+                    wait_for(scenario + " handled without installation",
+                             status_contains("长度或 SHA-256", idle=True), timeout=140)
+                if installed.exists() or state.exists() or sample_fingerprint(directory) != samples:
+                    raise RuntimeError(f"{scenario}: incomplete install or changed saved inputs")
+                print(f"{scenario} download recovered with samples intact", flush=True)
+            switch("parallel")
+            wait_for("enabled retry after cancellation", observe(task=None, training_ready=True))
+            click("start")
+            wait_for("first training download", lambda: any(mode == "parallel" for mode, _ in requests))
+            click("start")
+            waiter = []
+            failures = []
+
+            def second_preparation():
+                try:
+                    waiter.append(prepare_training(threading.Event(), lambda *_args, **_kw: None,
+                                                    asset=asset, cache=cache))
+                except Exception as error:
+                    failures.append(error)
+
+            thread = threading.Thread(target=second_preparation, daemon=True)
+            thread.start()
+            time.sleep(.5)
+            unblock.set()
+            first_result = wait_for("first GUI CPU training completion", result_after(), timeout=400)
+            wait_for("first GUI training status", observe(task=None))
+            thread.join(timeout=10)
+            if (failures or waiter != [installed / "python/python.exe"]
+                    or sum(mode == "parallel" for mode, _ in requests) != 1):
+                raise RuntimeError(f"Requests did not share a single install: {failures}, {requests}")
+        switch("offline")
+        count = len(requests)
+        with gui(port):
+            click("start")
+            result = wait_for("CPU training after offline restart", result_after(first_result), timeout=350)
+            wait_for("offline GUI training status", observe(task=None))
+        if len(requests) != count or sample_fingerprint(directory) != samples:
+            raise RuntimeError("Offline restart attempted another download or changed saved samples")
+
+    package = validate_model_package(result)
+    if {item["source"] for item in package["training_recipe"]["class_sources"].values()} != {"personal"}:
+        raise RuntimeError("Training did not use saved samples for every gesture class")
+    for trained in (first_result, result):
+        log = (trained.parent / "training.log").read_text(encoding="utf-8")
+        runtime = next(line.partition(": ")[2] for line in log.splitlines()
+                       if line.startswith("System Visual C++ runtime: "))
+        check_system_runtime(json.loads(runtime), require_cpp=True)
+        print(f"trainer_system_modules={runtime}", flush=True)
+    protocol = exercise_protocol(result)
+    print(json.dumps({"model_install_probe": protocol}), flush=True)
+    atomic_json(report, {
+        **dict.fromkeys(("gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
+                         "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
+                         "offline_restart", "offline_training", "model_protocol"), "passed"),
+        "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
+    })
+
+
+if __name__ == "__main__":
+    exercise(*map(Path, sys.argv[1:]))

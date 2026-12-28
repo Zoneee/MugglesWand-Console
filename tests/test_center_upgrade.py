@@ -106,16 +106,17 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(flow.firmware_identity("0" * 16, {"firmware": "4.4", "elf_sha256": "0" * 16})[0])
 
     def test_explicit_compile_only_no_upload(self):
+        package = {"model_sha256": "e" * 64, "model_bundle_sha256": "a" * 64}
+
         def compile_test(fw, path, destination, cancel, emit, **kwargs):
             self.assertIsNone(path)
             destination.mkdir(parents=True, exist_ok=True)
             target = destination / "firmware.bin"
             target.write_bytes(self.bin.read_bytes())
-            pkg = flow.dep.source_model_identity(fw)
             flow.atomic_json(
                 destination / "firmware.json",
                 dict(
-                    pkg,
+                    package,
                     firmware_sha256=flow.dep._sha256(target),
                     max_motion_ms=3000,
                     pov_library_sha256=kwargs["pov_library"]["pov_library_sha256"],
@@ -124,6 +125,7 @@ class UpgradeTests(unittest.TestCase):
             return target
 
         with (
+            patch.object(flow.dep, "source_model_identity", return_value=package),
             patch.object(flow.dep, "prepare_firmware", side_effect=compile_test),
             patch.object(flow.dep, "upload_firmware") as send,
         ):

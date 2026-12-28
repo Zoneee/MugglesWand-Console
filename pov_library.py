@@ -9,12 +9,12 @@ import copy
 import hashlib
 import json
 import os
+from app_paths import app_data
 from pathlib import Path
 import re
-import tempfile
 import uuid
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from storage_io import atomic_write
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parents[1]
@@ -94,7 +94,7 @@ def _checked_assets(library):
 
 
 def private_root():
-    return Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'MugglesWand' / 'private-assets'
+    return app_data() / 'private-assets'
 
 
 def _read_json(path):
@@ -202,27 +202,13 @@ def load_library(path):
 
 def save_library(path, library):
     value = validate_library(library)
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as out:
-            out.write(_encode(value))
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-        dfd = os.open(path.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    atomic_write(Path(path), _encode(value))
     return value
 
 
 def _make(image, name, *, rows=128, direction='v_left_right', mirror=False, source=None):
+    from PIL import Image, ImageOps
+
     if type(rows) is not int or not 2 <= rows <= MAX_ROWS or direction not in DIRECTIONS:
         raise ValueError('光绘扫描帧数须为 2～128，方向须为横杖或竖杖')
     if not isinstance(name, str) or not name.strip():
@@ -247,6 +233,8 @@ def _make(image, name, *, rows=128, direction='v_left_right', mirror=False, sour
 
 
 def make_text_asset(text, name=None, font_path=None, color='#ffffff', rows=128, direction='v_left_right', mirror=False):
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+
     if not isinstance(text, str) or not text.strip() or len(text) > 80 or any(ord(c) < 32 for c in text):
         raise ValueError('请输入 1～80 个可显示字符，使用单行文字')
     font_path = Path(font_path or FONT)
@@ -272,6 +260,8 @@ def make_text_asset(text, name=None, font_path=None, color='#ffffff', rows=128, 
 
 
 def make_image_asset(path, name=None, rows=128, direction='v_left_right', mirror=False, remove_bg=False, **_):
+    from PIL import Image, ImageOps
+
     with Image.open(path) as opened:
         if getattr(opened, 'n_frames', 1) != 1:
             raise ValueError('本版仅支持静态图片，请先导出需要的一帧')
@@ -287,6 +277,8 @@ def make_image_asset(path, name=None, rows=128, direction='v_left_right', mirror
 
 
 def asset_image(asset):
+    from PIL import Image
+
     rows = asset['rows']
     vertical = asset['direction'] == 'v_left_right'
     im = Image.new('RGB', (rows, WIDTH) if vertical else (WIDTH, rows))

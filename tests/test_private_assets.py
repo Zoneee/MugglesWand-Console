@@ -23,7 +23,7 @@ class LocalReleaseTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = patch.dict(os.environ, XDG_CONFIG_HOME=tmp.name)
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=tmp.name, LOCALAPPDATA=tmp.name)
         env.start()
         self.addCleanup(env.stop)
         self.folder = pov.private_root()

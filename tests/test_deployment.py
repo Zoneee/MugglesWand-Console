@@ -184,7 +184,6 @@ class DeploymentTests(unittest.TestCase):
         (libraries / "marker").write_text("cached dependency")
         compiler = self.root / "fake-pio"
         compiler.write_text(f"#!{sys.executable}\nimport pathlib, sys\nroot = pathlib.Path(sys.argv[sys.argv.index('-d') + 1])\nprint('compiler stdout', flush=True)\nprint('compiler stderr', file=sys.stderr, flush=True)\nif {exit_code}: sys.exit({exit_code})\nassert not (root / '.pio/build/{deployment.FIRMWARE_ENV}/firmware.bin').exists()\nassert (root / 'local-fix.cpp').exists()\nassert (root / '.pio/libdeps/marker').read_text() == 'cached dependency'\nout = root / '.pio/build/{deployment.FIRMWARE_ENV}/firmware.bin'\nout.parent.mkdir(parents=True)\nout.write_bytes({app_image(b'fresh')!r})\n")
-        compiler.chmod(0o755)
         return source, compiler
 
     def test_build_preserves_original_and_uses_fresh_snapshot(self):
@@ -192,7 +191,7 @@ class DeploymentTests(unittest.TestCase):
         source, compiler = self.source_and_compiler()
         original = deployment._source_hashes(source)
         build_dir = self.root / "build"
-        with patch.object(deployment, "PIO_EXECUTABLE", compiler):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]):
             output = deployment.prepare_firmware(source, result, build_dir, self.cancel, self.emit)
         self.assertEqual(output.read_bytes(), app_image(b"fresh"))
         self.assertEqual(deployment._source_hashes(source), original)
@@ -201,13 +200,13 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn("{0.2f, -0.3f}", new_source)
         self.assertIn("compiler stdout", (build_dir / "build.log").read_text())
         self.assertIn("compiler stderr", (build_dir / "build.log").read_text())
-        with patch.object(deployment, "PIO_EXECUTABLE", compiler), self.assertRaisesRegex(deployment.DeploymentError, "已存在"):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]), self.assertRaisesRegex(deployment.DeploymentError, "已存在"):
             deployment.prepare_firmware(source, result, build_dir, self.cancel, self.emit)
 
     def test_failed_build_never_returns_stale_firmware(self):
         _, result, _ = self.manifest()
         source, compiler = self.source_and_compiler(exit_code=2)
-        with patch.object(deployment, "PIO_EXECUTABLE", compiler), self.assertRaisesRegex(deployment.DeploymentError, "编译失败"):
+        with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]), self.assertRaisesRegex(deployment.DeploymentError, "编译失败"):
             deployment.prepare_firmware(source, result, self.root / "failed", self.cancel, self.emit)
         self.assertFalse((self.root / "failed/firmware.bin").exists())
 

@@ -1,0 +1,966 @@
+{
+  "workload": "Windows public PR candidate probe only",
+  "firmware_candidate": "d5f66e9fcc85c0b90927fab83c2cac74e0566375",
+  "console_candidate": "a75e1408982833b46a9e08317a9fe9801c575c68",
+  "windows_ci_job": "https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665303",
+  "platformio_core": "6.1.18",
+  "toolchain_registry_evidence": [
+    {
+      "scope": "platformio/packages",
+      "name": "framework-arduinoespressif32",
+      "version": "3.20017.241212+sha.dcc1105b",
+      "spec": {
+        "owner": "platformio",
+        "id": 8070,
+        "name": "framework-arduinoespressif32",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 771573491,
+      "notice_count": 2,
+      "notice_examples": [
+        "cores/esp32/libb64/LICENSE",
+        "libraries/BLE/LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/platformio/tool/framework-arduinoespressif32",
+      "registry_version": "3.20017.241212+sha.dcc1105b",
+      "declared_license": "LGPL-2.1-or-later",
+      "archives": [
+        {
+          "name": "framework-arduinoespressif32-3.20017.241212+sha.dcc1105b.tar.gz",
+          "bytes": 246321254,
+          "sha256": "7dbcfb86f9dfd5ecf6c881ed8226239d9ef63f27e1e1a2ddd87a87762e2ffbc9",
+          "url": "https://dl.registry.piolabs.com/download/platformio/tool/framework-arduinoespressif32/3.20017.241212+sha.dcc1105b/framework-arduinoespressif32-3.20017.241212+sha.dcc1105b.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "platformio/packages",
+      "name": "tool-esptoolpy",
+      "version": "2.41100.260830",
+      "spec": {
+        "owner": "platformio",
+        "id": 8161,
+        "name": "tool-esptoolpy",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 14601292,
+      "notice_count": 14,
+      "notice_examples": [
+        "LICENSE",
+        "_contrib/bitarray-3.13.0.dist-info/licenses/LICENSE",
+        "_contrib/bitstring-4.3.1.dist-info/licenses/LICENSE",
+        "_contrib/cffi-2.1.1.dist-info/licenses/LICENSE",
+        "_contrib/cryptography-46.0.7.dist-info/licenses/LICENSE",
+        "_contrib/cryptography-46.0.7.dist-info/licenses/LICENSE.APACHE",
+        "_contrib/cryptography-46.0.7.dist-info/licenses/LICENSE.BSD",
+        "_contrib/ecdsa-0.19.2.dist-info/LICENSE",
+        "_contrib/intelhex-2.3.0.dist-info/LICENSE.txt",
+        "_contrib/pycparser-3.12.dist-info/licenses/LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/platformio/tool/tool-esptoolpy",
+      "registry_version": "2.41100.260830",
+      "declared_license": "GPL-2.0-or-later",
+      "archives": [
+        {
+          "name": "tool-esptoolpy-2.41100.260830.tar.gz",
+          "bytes": 520523,
+          "sha256": "0de9971e2949c874387af768e71c4a71c13b63e0242ea931a34ba0a654b56382",
+          "url": "https://dl.registry.piolabs.com/download/platformio/tool/tool-esptoolpy/2.41100.260830/tool-esptoolpy-2.41100.260830.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "platformio/packages",
+      "name": "tool-scons",
+      "version": "4.40801.0",
+      "spec": {
+        "owner": "platformio",
+        "id": 8192,
+        "name": "tool-scons",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 2054722,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/platformio/tool/tool-scons",
+      "registry_version": "4.40801.0",
+      "declared_license": "MIT",
+      "archives": [
+        {
+          "name": "tool-scons-4.40801.0.tar.gz",
+          "bytes": 483365,
+          "sha256": "289b1abf389b730ab5a1018ed9fc84e22d301e0d16c64548eb9db5bf8ba59d06",
+          "url": "https://dl.registry.piolabs.com/download/platformio/tool/tool-scons/4.40801.0/tool-scons-4.40801.0.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "platformio/packages",
+      "name": "toolchain-riscv32-esp",
+      "version": "8.4.0+2021r2-patch5",
+      "spec": {
+        "owner": "espressif",
+        "id": 15395,
+        "name": "toolchain-riscv32-esp",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 952252150,
+      "notice_count": 80,
+      "notice_examples": [
+        "share/licenses/binutils/COPYING",
+        "share/licenses/binutils/COPYING.LIB",
+        "share/licenses/binutils/COPYING.LIBGLOSS",
+        "share/licenses/binutils/COPYING.NEWLIB",
+        "share/licenses/binutils/COPYING3",
+        "share/licenses/binutils/COPYING3.LIB",
+        "share/licenses/binutils/bfd/COPYING",
+        "share/licenses/binutils/gas/COPYING",
+        "share/licenses/binutils/gdb/COPYING",
+        "share/licenses/binutils/include/COPYING"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-riscv32-esp",
+      "registry_version": "8.4.0+2021r2-patch5",
+      "declared_license": "GPL-2.0-or-later",
+      "archives": [
+        {
+          "name": "toolchain-riscv32-esp-windows_amd64-8.4.0+2021r2-patch5.tar.gz",
+          "bytes": 258829021,
+          "sha256": "55c5c36593d87021ff19857d99da17a85fe4d708e77333e98ff54a8ac0ed1804",
+          "url": "https://dl.registry.piolabs.com/download/espressif/tool/toolchain-riscv32-esp/8.4.0+2021r2-patch5/toolchain-riscv32-esp-windows_amd64-8.4.0+2021r2-patch5.tar.gz",
+          "systems": [
+            "windows_amd64",
+            "windows_arm64"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "platformio/packages",
+      "name": "toolchain-xtensa-esp32s3",
+      "version": "8.4.0+2021r2-patch5",
+      "spec": {
+        "owner": "espressif",
+        "id": 12550,
+        "name": "toolchain-xtensa-esp32s3",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 274397176,
+      "notice_count": 80,
+      "notice_examples": [
+        "share/licenses/binutils/COPYING",
+        "share/licenses/binutils/COPYING.LIB",
+        "share/licenses/binutils/COPYING.LIBGLOSS",
+        "share/licenses/binutils/COPYING.NEWLIB",
+        "share/licenses/binutils/COPYING3",
+        "share/licenses/binutils/COPYING3.LIB",
+        "share/licenses/binutils/bfd/COPYING",
+        "share/licenses/binutils/gas/COPYING",
+        "share/licenses/binutils/gdb/COPYING",
+        "share/licenses/binutils/include/COPYING"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/espressif/tool/toolchain-xtensa-esp32s3",
+      "registry_version": "8.4.0+2021r2-patch5",
+      "declared_license": "GPL-2.0-or-later",
+      "archives": [
+        {
+          "name": "toolchain-xtensa-esp32s3-windows_amd64-8.4.0+2021r2-patch5.tar.gz",
+          "bytes": 84769299,
+          "sha256": "c45a0427288d406a530a80f486fba7e77273f8152cb057cc48ef3aa64c085bf5",
+          "url": "https://dl.registry.piolabs.com/download/espressif/tool/toolchain-xtensa-esp32s3/8.4.0+2021r2-patch5/toolchain-xtensa-esp32s3-windows_amd64-8.4.0+2021r2-patch5.tar.gz",
+          "systems": [
+            "windows_amd64",
+            "windows_arm64"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "platformio/platforms",
+      "name": "espressif32",
+      "version": "7.0.1",
+      "spec": {
+        "owner": "platformio",
+        "id": 8026,
+        "name": "espressif32",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 657091,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/platformio/platform/espressif32",
+      "registry_version": "7.0.1",
+      "declared_license": "Apache-2.0",
+      "archives": [
+        {
+          "name": "espressif32-7.0.1.tar.gz",
+          "bytes": 138532,
+          "sha256": "1b8ea7073dbc550c55c367d877daf749694a3a8ce7bf04f3baeafaf69c966c45",
+          "url": "https://dl.registry.piolabs.com/download/platformio/platform/espressif32/7.0.1/espressif32-7.0.1.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "ArduinoJson",
+      "version": "7.4.3",
+      "spec": {
+        "owner": "bblanchon",
+        "id": 64,
+        "name": "ArduinoJson",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 376383,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE.txt"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/bblanchon/library/ArduinoJson",
+      "registry_version": "7.4.3",
+      "declared_license": "MIT",
+      "archives": [
+        {
+          "name": "ArduinoJson-7.4.3.tar.gz",
+          "bytes": 72355,
+          "sha256": "5a6a61292733a365e9384ce6a3d61dbedf7125a814b1424a3417e3135dc25190",
+          "url": "https://dl.registry.piolabs.com/download/bblanchon/library/ArduinoJson/7.4.3/ArduinoJson-7.4.3.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "AsyncTCP",
+      "version": "3.6.1",
+      "spec": {
+        "owner": "esp32async",
+        "id": 18273,
+        "name": "AsyncTCP",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 118624,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/esp32async/library/AsyncTCP",
+      "registry_version": "3.6.1",
+      "declared_license": "LGPL-3.0",
+      "archives": [
+        {
+          "name": "AsyncTCP-3.6.1.tar.gz",
+          "bytes": 32597,
+          "sha256": "b0386f4e54d55a221f7c24f1baa6351341afbfa9231d04cd8d5dd1b913e08c0d",
+          "url": "https://dl.registry.piolabs.com/download/esp32async/library/AsyncTCP/3.6.1/AsyncTCP-3.6.1.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "ElegantOTA",
+      "version": "3.1.7",
+      "spec": {
+        "owner": "ayushsharma82",
+        "id": 6263,
+        "name": "ElegantOTA",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 129560,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/ayushsharma82/library/ElegantOTA",
+      "registry_version": "3.1.7",
+      "declared_license": "AGPL-3.0",
+      "archives": [
+        {
+          "name": "ElegantOTA-3.1.7.tar.gz",
+          "bytes": 43503,
+          "sha256": "2cfc08987ea9e750af189ffc4a6e4b41766deda91999055434beb3458759d765",
+          "url": "https://dl.registry.piolabs.com/download/ayushsharma82/library/ElegantOTA/3.1.7/ElegantOTA-3.1.7.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "ESPAsyncWebServer",
+      "version": "3.12.1",
+      "spec": {
+        "owner": "esp32async",
+        "id": 18274,
+        "name": "ESPAsyncWebServer",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 663764,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/esp32async/library/ESPAsyncWebServer",
+      "registry_version": "3.12.1",
+      "declared_license": "LGPL-3.0",
+      "archives": [
+        {
+          "name": "ESPAsyncWebServer-3.12.1.tar.gz",
+          "bytes": 146798,
+          "sha256": "f6279c9ed1711aab570efb709c48ae20f7d697c714f5b39a22e758c0cc55d7e8",
+          "url": "https://dl.registry.piolabs.com/download/esp32async/library/ESPAsyncWebServer/3.12.1/ESPAsyncWebServer-3.12.1.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "ESPAsyncWebServer@3.12.0",
+      "version": "3.12.0",
+      "spec": {
+        "owner": "esp32async",
+        "id": 18274,
+        "name": "ESPAsyncWebServer",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 661493,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/esp32async/library/ESPAsyncWebServer",
+      "registry_version": "3.12.0",
+      "declared_license": "LGPL-3.0",
+      "archives": [
+        {
+          "name": "ESPAsyncWebServer-3.12.0.tar.gz",
+          "bytes": 146525,
+          "sha256": "6575a7649c1724bf7aa6824c7dadd7289723464f779f1f0c1bc52a7924a184b4",
+          "url": "https://dl.registry.piolabs.com/download/esp32async/library/ESPAsyncWebServer/3.12.0/ESPAsyncWebServer-3.12.0.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "FastLED",
+      "version": "3.10.3",
+      "spec": {
+        "owner": "fastled",
+        "id": 126,
+        "name": "FastLED",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 39332973,
+      "notice_count": 2,
+      "notice_examples": [
+        "LICENSE",
+        "src/third_party/cq_kernel/LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/fastled/library/FastLED",
+      "registry_version": "3.10.3",
+      "declared_license": "MIT",
+      "archives": [
+        {
+          "name": "FastLED-3.10.3.tar.gz",
+          "bytes": 16228428,
+          "sha256": "b3a31137a0489e90c43bf7881299dac0da4dc599c516fd36a3b8ac35b2f43e03",
+          "url": "https://dl.registry.piolabs.com/download/fastled/library/FastLED/3.10.3/FastLED-3.10.3.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "ICM42670P",
+      "version": "1.0.9",
+      "spec": {
+        "owner": "invensenseinc",
+        "id": 14400,
+        "name": "ICM42670P",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 325384,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/invensenseinc/library/ICM42670P",
+      "registry_version": "1.0.9",
+      "declared_license": "BSD-3-Clause",
+      "archives": [
+        {
+          "name": "ICM42670P-1.0.9.tar.gz",
+          "bytes": 62461,
+          "sha256": "e6784e3bb331f2af479eaf9b5821a0789963b302aea20f8484c51ad435daa4d3",
+          "url": "https://dl.registry.piolabs.com/download/invensenseinc/library/ICM42670P/1.0.9/ICM42670P-1.0.9.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "NimBLE-Arduino",
+      "version": "2.5.1",
+      "spec": {
+        "owner": "h2zero",
+        "id": 11070,
+        "name": "NimBLE-Arduino",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 5984383,
+      "notice_count": 5,
+      "notice_examples": [
+        "LICENSE",
+        "NOTICE",
+        "src/nimble/LICENSE",
+        "src/nimble/NOTICE",
+        "src/nimble/ext/tinycrypt/LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/h2zero/library/NimBLE-Arduino",
+      "registry_version": "2.5.1",
+      "declared_license": "Apache-2.0",
+      "archives": [
+        {
+          "name": "NimBLE-Arduino-2.5.1.tar.gz",
+          "bytes": 1123523,
+          "sha256": "5a3aa3afab4e680ab9731cc0d83c731a74f9b3f7615acf0242e9b0422e239e02",
+          "url": "https://dl.registry.piolabs.com/download/h2zero/library/NimBLE-Arduino/2.5.1/NimBLE-Arduino-2.5.1.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "PubSubClient",
+      "version": "2.8.0",
+      "spec": {
+        "owner": "knolleary",
+        "id": 89,
+        "name": "PubSubClient",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 56649,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE.txt"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/knolleary/library/PubSubClient",
+      "registry_version": "2.8",
+      "declared_license": "MIT",
+      "archives": [
+        {
+          "name": "PubSubClient-2.8.tar.gz",
+          "bytes": 13541,
+          "sha256": "2ffda9c356d109224218da192fdeeab6f024ee8b25bed61a26dc56e38610288a",
+          "url": "https://dl.registry.piolabs.com/download/knolleary/library/PubSubClient/2.8/PubSubClient-2.8.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "SparkFun MAX1704x Fuel Gauge Arduino Library",
+      "version": "1.0.4",
+      "spec": {
+        "owner": "sparkfun",
+        "id": 11375,
+        "name": "SparkFun MAX1704x Fuel Gauge Arduino Library",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 64147,
+      "notice_count": 1,
+      "notice_examples": [
+        "LICENSE"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/sparkfun/library/SparkFun%20MAX1704x%20Fuel%20Gauge%20Arduino%20Library",
+      "registry_version": "1.0.4",
+      "declared_license": "MIT",
+      "archives": [
+        {
+          "name": "SparkFunMAX1704xFuelGaugeArduinoLibrary-1.0.4.tar.gz",
+          "bytes": 14326,
+          "sha256": "3797f31c892c7f2ae77a067824cefbf4349b12c510f79f97cb91d12c8d8f85fa",
+          "url": "https://dl.registry.piolabs.com/download/sparkfun/library/SparkFun%20MAX1704x%20Fuel%20Gauge%20Arduino%20Library/1.0.4/SparkFunMAX1704xFuelGaugeArduinoLibrary-1.0.4.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "scope": "firmware/.pio/libdeps/esp32-s3-fh4r2",
+      "name": "TensorFlowLite_ESP32",
+      "version": "1.0.0",
+      "spec": {
+        "owner": "tanakamasayuki",
+        "id": 7394,
+        "name": "TensorFlowLite_ESP32",
+        "requirements": null,
+        "uri": null
+      },
+      "bytes": 13868956,
+      "notice_count": 6,
+      "notice_examples": [
+        "LICENSE",
+        "examples/micro_speech/LICENSE",
+        "examples/person_detection/LICENSE",
+        "src/third_party/flatbuffers/LICENSE.txt",
+        "src/third_party/gemmlowp/LICENSE",
+        "src/third_party/kissfft/COPYING"
+      ],
+      "registry": "https://api.registry.platformio.org/v3/packages/tanakamasayuki/library/TensorFlowLite_ESP32",
+      "registry_version": "1.0.0",
+      "declared_license": "Apache-2.0",
+      "archives": [
+        {
+          "name": "TensorFlowLite_ESP32-1.0.0.tar.gz",
+          "bytes": 2535670,
+          "sha256": "6f2a029a5f4db094d1e88e876700734e8a570477dcf68336faad681bf3d51ab6",
+          "url": "https://dl.registry.piolabs.com/download/tanakamasayuki/library/TensorFlowLite_ESP32/1.0.0/TensorFlowLite_ESP32-1.0.0.tar.gz",
+          "systems": [
+            "*"
+          ]
+        }
+      ]
+    }
+  ],
+  "stage_python_wheels": [
+    {
+      "python_package": "platformio",
+      "version": "6.1.18",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/23/25/e6a3bf27ddc146f5a48a50f17e54cac5f3fd88c8474228791df4e0d031a8/platformio-6.1.18-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "94ef70a242ddcb93e020b0250c4f61e65b347411e8dfe36f79efb759c09324fa"
+          },
+          "hash": "sha256=94ef70a242ddcb93e020b0250c4f61e65b347411e8dfe36f79efb759c09324fa"
+        }
+      }
+    },
+    {
+      "python_package": "ajsonrpc",
+      "version": "1.2.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/cf/6f/6abff7fe6813e6f94129a50c8c70bf70fb33ed2515b1037e703cef6d7a7e/ajsonrpc-1.2.0-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "0fa2c1cf8e619d18ffee96043822032d6520eda65d3b712f9540a3a63e9cac25"
+          },
+          "hash": "sha256=0fa2c1cf8e619d18ffee96043822032d6520eda65d3b712f9540a3a63e9cac25"
+        }
+      }
+    },
+    {
+      "python_package": "bottle",
+      "version": "0.13.5",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/e2/6c/8c8b179c5056c278d83fa087cb1b0eec264ee3c9b8dfe374038ea75b79fb/bottle-0.13.5-py2.py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "34b4b21ca35a387d7870a5d05550620eb4eedc19210b8746040f809358f7ffa8"
+          },
+          "hash": "sha256=34b4b21ca35a387d7870a5d05550620eb4eedc19210b8746040f809358f7ffa8"
+        }
+      }
+    },
+    {
+      "python_package": "click",
+      "version": "8.1.7",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/00/2e/d53fa4befbf2cfa713304affc7ca780ce4fc1fd8710527771b58311a3229/click-8.1.7-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "ae74fb96c20a0277a1d615f1e4d73c8414f5a98db8b799a7931d1582f3390c28"
+          },
+          "hash": "sha256=ae74fb96c20a0277a1d615f1e4d73c8414f5a98db8b799a7931d1582f3390c28"
+        }
+      }
+    },
+    {
+      "python_package": "marshmallow",
+      "version": "3.26.2",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/be/2f/5108cb3ee4ba6501748c4908b908e55f42a5b66245b4cfe0c99326e1ef6e/marshmallow-3.26.2-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "013fa8a3c4c276c24d26d84ce934dc964e2aa794345a0f8c7e5a7191482c8a73"
+          },
+          "hash": "sha256=013fa8a3c4c276c24d26d84ce934dc964e2aa794345a0f8c7e5a7191482c8a73"
+        }
+      }
+    },
+    {
+      "python_package": "pyelftools",
+      "version": "0.33",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/46/2a/f9697576603dae937727827505a6126a066affb227034e77e6f9068910da/pyelftools-0.33-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "f215ad5f47d3f1373a21496a6c9e0707c622840d0622f23ff7ce08678b020036"
+          },
+          "hash": "sha256=f215ad5f47d3f1373a21496a6c9e0707c622840d0622f23ff7ce08678b020036"
+        }
+      }
+    },
+    {
+      "python_package": "pyserial",
+      "version": "3.5",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0"
+          },
+          "hash": "sha256=c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0"
+        }
+      }
+    },
+    {
+      "python_package": "requests",
+      "version": "2.34.2",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+          },
+          "hash": "sha256=2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+        }
+      }
+    },
+    {
+      "python_package": "charset-normalizer",
+      "version": "3.5.3",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/82/78/7913aa5816c1606298274f47caf208efdd4245a0da1e309a13e518cc007b/charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13"
+          },
+          "hash": "sha256=40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13"
+        }
+      }
+    },
+    {
+      "python_package": "idna",
+      "version": "3.22",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+          },
+          "hash": "sha256=31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+        }
+      }
+    },
+    {
+      "python_package": "semantic-version",
+      "version": "2.10.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/6a/23/8146aad7d88f4fcb3a6218f41a60f6c2d4e3a72de72da1825dc7c8f7877c/semantic_version-2.10.0-py2.py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "de78a3b8e0feda74cabc54aab2da702113e33ac9d9eb9d2389bcf1f58b7d9177"
+          },
+          "hash": "sha256=de78a3b8e0feda74cabc54aab2da702113e33ac9d9eb9d2389bcf1f58b7d9177"
+        }
+      }
+    },
+    {
+      "python_package": "starlette",
+      "version": "0.46.2",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/8b/0c/9d30a4ebeb6db2b25a841afbb80f6ef9a854fc3b41be131d249a977b4959/starlette-0.46.2-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "595633ce89f8ffa71a015caed34a5b2dc1c0cdb3f0f1fbd1e69339cf2abeec35"
+          },
+          "hash": "sha256=595633ce89f8ffa71a015caed34a5b2dc1c0cdb3f0f1fbd1e69339cf2abeec35"
+        }
+      }
+    },
+    {
+      "python_package": "anyio",
+      "version": "4.16.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+          },
+          "hash": "sha256=c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+        }
+      }
+    },
+    {
+      "python_package": "tabulate",
+      "version": "0.10.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/99/55/db07de81b5c630da5cbf5c7df646580ca26dfaefa593667fc6f2fe016d2e/tabulate-0.10.0-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3"
+          },
+          "hash": "sha256=f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3"
+        }
+      }
+    },
+    {
+      "python_package": "urllib3",
+      "version": "2.8.1",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435"
+          },
+          "hash": "sha256=12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435"
+        }
+      }
+    },
+    {
+      "python_package": "uvicorn",
+      "version": "0.34.3",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/6d/0d/8adfeaa62945f90d19ddc461c55f4a50c258af7662d34b6a3d5d1f8646f6/uvicorn-0.34.3-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "16246631db62bdfbf069b0645177d6e8a77ba950cfedbfd093acef9444e4d885"
+          },
+          "hash": "sha256=16246631db62bdfbf069b0645177d6e8a77ba950cfedbfd093acef9444e4d885"
+        }
+      }
+    },
+    {
+      "python_package": "wsproto",
+      "version": "1.3.2",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/a4/f5/10b68b7b1544245097b2a1b8238f66f2fc6dcaeb24ba5d917f52bd2eed4f/wsproto-1.3.2-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "61eea322cdf56e8cc904bd3ad7573359a242ba65688716b0710a5eb12beab584"
+          },
+          "hash": "sha256=61eea322cdf56e8cc904bd3ad7573359a242ba65688716b0710a5eb12beab584"
+        }
+      }
+    },
+    {
+      "python_package": "h11",
+      "version": "0.16.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+          },
+          "hash": "sha256=63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+        }
+      }
+    },
+    {
+      "python_package": "certifi",
+      "version": "2026.11.20",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+          },
+          "hash": "sha256=7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+        }
+      }
+    },
+    {
+      "python_package": "packaging",
+      "version": "26.4",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+          },
+          "hash": "sha256=81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+        }
+      }
+    },
+    {
+      "python_package": "typing_extensions",
+      "version": "4.16.0",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+          },
+          "hash": "sha256=481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+        }
+      }
+    },
+    {
+      "python_package": "colorama",
+      "version": "0.4.6",
+      "download": {
+        "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+        "archive_info": {
+          "hashes": {
+            "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+          },
+          "hash": "sha256=4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+        }
+      }
+    }
+  ],
+  "results": [
+    {
+      "probe_source": {
+        "url": "https://codeload.github.com/Zoneee/MugglesWand-src/zip/d5f66e9fcc85c0b90927fab83c2cac74e0566375",
+        "sha256": "039c13246c4ff76e6a098778da0a7f3ae76ee285b0a29707f68a039b5c1ec126",
+        "repository": "Zoneee/MugglesWand-src",
+        "commit": "d5f66e9fcc85c0b90927fab83c2cac74e0566375",
+        "paths": [
+          "platformio.ini",
+          "src"
+        ],
+        "licenses": [
+          "LICENSE"
+        ]
+      },
+      "platformio_ini_sha256": "2f7b53235a3c7ab8e127bcd1d7d590b5219b5fba0f904b0caae2b6cab69ee054"
+    },
+    {
+      "offline_public_firmware": "d5f66e9fcc85c0b90927fab83c2cac74e0566375",
+      "bytes": 1702912,
+      "sha256": "fadcd9ab8e5fbccd61aab7e0ba727404bc057b61f97d684f8dd632ee3905052f",
+      "ota_slots": [
+        {
+          "slot": 0,
+          "label": "app0",
+          "offset": 65536,
+          "bytes": 1966080
+        },
+        {
+          "slot": 1,
+          "label": "app1",
+          "offset": 2031616,
+          "bytes": 1966080
+        }
+      ],
+      "ota_margin_bytes": 263168,
+      "embedded": {
+        "pov_library_sha256": "73f2a860fca332dd9e7c7456f83870705789a8d93abc22a4e7d7789803b992eb"
+      }
+    },
+    {
+      "synthetic_training": "passed",
+      "recipe_sha256": "6c84536c0efade2cfc09dd6b388f18ee3dd7055cb54a775c9196aef4bc662807",
+      "model_sha256": "545e979011637eb64f234981c5ce3775bc1fed6ff5d842620a8e7eccfe61888e",
+      "model_bundle_sha256": "7eb03dffaa5e0357f50fc54e8900da43efb3c0d0bdd4cab5c6f8d84076f47d97"
+    },
+    {
+      "offline_synthetic_model_firmware": "d5f66e9fcc85c0b90927fab83c2cac74e0566375",
+      "bytes": 1709680,
+      "sha256": "0aad035326349ab08969a1265ae9bb98c937fac42c14dfb795ec429a96d6a467",
+      "ota_slots": [
+        {
+          "slot": 0,
+          "label": "app0",
+          "offset": 65536,
+          "bytes": 1966080
+        },
+        {
+          "slot": 1,
+          "label": "app1",
+          "offset": 2031616,
+          "bytes": 1966080
+        }
+      ],
+      "ota_margin_bytes": 256400,
+      "embedded": {
+        "model_sha256": "545e979011637eb64f234981c5ce3775bc1fed6ff5d842620a8e7eccfe61888e",
+        "model_bundle_sha256": "7eb03dffaa5e0357f50fc54e8900da43efb3c0d0bdd4cab5c6f8d84076f47d97",
+        "preprocess_id": "smooth100-v3",
+        "preprocess_hash": "dba4c4e518214314fa877eb56835b596cb64b17afdc652058442f9b07c400298",
+        "pov_library_sha256": "73f2a860fca332dd9e7c7456f83870705789a8d93abc22a4e7d7789803b992eb"
+      }
+    }
+  ],
+  "firewall_and_dependency_lines": [
+    "outbound_block_rules=202; candidate_checkout=D:\\a\\_temp\\pio-probe-b41bd7ae-023f-4914-b9e0-02ff04a3e40d\\搬移 工具链"
+  ],
+  "observed_esptool_wheel_install": [
+    "Successfully installed bitarray-3.13.0 bitstring-4.3.1 cffi-2.1.1 cryptography-46.0.7 ecdsa-0.19.2 intelhex-2.3.0 pycparser-3.12 reedsolo-1.7.0 six-1.17.0"
+  ],
+  "source_ini_sha256": "2f7b53235a3c7ab8e127bcd1d7d590b5219b5fba0f904b0caae2b6cab69ee054",
+  "component_zip": [
+    "Candidate component ZIP: 647929933 bytes, below 2147483648 bytes, sha256:6a9f6fba5f61ba6d30850e6899a0fc76c174c9ca2fe3d0bb8649ce3a7425c014"
+  ],
+  "status": "test evidence only; no release authorization",
+  "community_payload": {
+    "job": "https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665037",
+    "version": "14.52.37029",
+    "archive_sha256": "40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b",
+    "all_five_files_match_runner": true,
+    "input_record": "../windows-community-redist-probe.json"
+  },
+  "internal_package": {
+    "job": "https://github.com/Zoneee/MugglesWand-Console/actions/runs/52106272903/job/161118665037",
+    "bytes": 1106700139,
+    "sha256": "d91ff7a6998e097b428de5dbb91135af7c112f2d16f8381e979425fc49c8d99a",
+    "outbound_block_rules": 223,
+    "gui": "opened and closed",
+    "app_local_tensorflow": "passed; four REDIST DLLs loaded by interpreter/import and the fifth loaded explicitly",
+    "smoke_failure": "embedded interpreter imported Pillow before reading the POV catalog",
+    "binary_uploaded": false
+  }
+}

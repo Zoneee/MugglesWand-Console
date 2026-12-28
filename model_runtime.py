@@ -5,7 +5,6 @@ from collections import deque
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import queue
 import subprocess
@@ -13,6 +12,7 @@ import sys
 import threading
 import time
 
+from app_paths import CONSOLE_SCRIPTS, python_environment, python_script
 from model_package import validate_model_package
 
 
@@ -32,13 +32,14 @@ class InferenceClient:
         if python is None:
             from workflow import training_python
             python = training_python()
-        env = os.environ.copy()
+        env = python_environment()
         env.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", CUDA_VISIBLE_DEVICES="-1",
                    TF_CPP_MIN_LOG_LEVEL="3", TF_NUM_INTRAOP_THREADS="1", TF_NUM_INTEROP_THREADS="1")
-        self.process = subprocess.Popen([str(python), "-B", "-u", str(Path(__file__).resolve()),
+        self.process = subprocess.Popen([*python_script(python, CONSOLE_SCRIPTS / "model_runtime.py"),
                                          "--worker", str(Path(result_path).resolve())],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        text=True, bufsize=1, env=env)
+                                        text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         def read():
             try:
                 for line in self.process.stdout:

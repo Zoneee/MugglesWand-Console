@@ -13,13 +13,15 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
 import uuid
+
+from app_paths import BUNDLE
+from process_job import tool_process
 
 
 FIRMWARE_ENV = "esp32-s3-fh4r2"
@@ -347,19 +349,6 @@ def _source_hashes(root):
     return hashes
 
 
-def _stop_process(process):
-    if process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    except ProcessLookupError:
-        process.wait()
-
-
 def _validate_firmware(path):
     path = Path(path)
     if not path.is_file() or not 0 < path.stat().st_size <= OTA_PARTITION_BYTES:
@@ -375,6 +364,13 @@ def _validate_firmware_bytes(content):
             or int.from_bytes(content[32:36], "little") != 0xABCD5432
             or not 256 <= int.from_bytes(content[28:32], "little") <= len(content)-32):
         raise DeploymentError("读取后的固件内容不是可上传的 ESP32-S3 应用，请重新生成固件。")
+
+
+def local_pio_command():
+    pio = str(PIO_EXECUTABLE) if PIO_EXECUTABLE.is_file() else shutil.which("pio")
+    if not pio:
+        raise DeploymentError("未找到 PlatformIO，请先安装或配置 pio。")
+    return [pio]
 
 
 def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Path, cancel: threading.Event, emit,
@@ -404,11 +400,11 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
         raise DeploymentError("构建目录必须在原固件工程之外。")
     if build_dir.exists():
         raise DeploymentError("构建目录已存在，请使用新的目录；不会复用旧固件。")
-    pio = str(PIO_EXECUTABLE) if PIO_EXECUTABLE.is_file() else shutil.which("pio")
-    if not pio:
-        raise DeploymentError("未找到 PlatformIO，请先安装或配置 pio。")
     if not (firmware_dir / "platformio.ini").is_file():
-        raise DeploymentError("未找到固件工程的 platformio.ini。")
+        raise DeploymentError("缺少兼容的固件源码及 platformio.ini。")
+    if BUNDLE:
+        raise DeploymentError("Windows 便携包请使用本地基础固件 .bin，个人模型在训练页上传。")
+    command = local_pio_command()
     before = _source_hashes(firmware_dir)
     build_dir.mkdir(parents=True, exist_ok=False)
     snapshot = build_dir / "source"
@@ -492,14 +488,12 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     _emit(emit, "log", message=f"完整编译日志：{logfile}")
     _cancelled(cancel)
     with logfile.open("wb") as log:
-        process = subprocess.Popen([pio, "run", "-j", str(build_jobs), "-d", str(snapshot), "-e", FIRMWARE_ENV], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
+        _cancelled(cancel)
+        with tool_process([*command, "run", "-j", str(build_jobs), "-d", str(snapshot), "-e", FIRMWARE_ENV],
+                          stdout=log, stderr=subprocess.STDOUT) as process:
             while process.poll() is None:
                 if cancel.wait(0.2):
-                    _stop_process(process)
                     _cancelled(cancel)
-        finally:
-            _stop_process(process)
     if _source_hashes(firmware_dir) != before:
         raise DeploymentError("原固件工程在制作过程中发生变化；本次构建不用于上传。")
     if process.returncode:
@@ -523,14 +517,19 @@ def prepare_capture_firmware(firmware_dir: Path, build_dir: Path, cancel, emit):
 def source_model_identity(firmware_dir):
     """Identity of the explicit built-in source model, never inferred from a device."""
     root = Path(firmware_dir)
-    header = (root / "src/Model/gesture_model.h").read_text()
+    model_dir = root / "src/Model"
+    try:
+        header = (model_dir / "gesture_model.h").read_text(encoding="utf-8")
+        source = (model_dir / "gesture_inference.cpp").read_text(encoding="utf-8")
+        profile = (model_dir / "gesture_model_profile.h").read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise DeploymentError(f"缺少兼容固件源文件：{Path(error.filename).name}") from error
     body = re.search(r"gesture_model_tflite\s*\[\s*\]\s*=\s*\{(.*?)\}", header, re.S)
     if not body:
         raise DeploymentError("无法核验工程内置模型数组")
     model = bytes(int(token, 16) for token in re.findall(r"0x([0-9a-fA-F]{2})\b", body[1]))
     if len(model) < 8 or model[4:8] != b"TFL3":
         raise DeploymentError("工程内置模型无效")
-    source = (root / "src/Model/gesture_inference.cpp").read_text()
     descriptor = {"identity_version": "builtin-source-v1", "model_sha256": hashlib.sha256(model).hexdigest(),
                   "preprocess_id": "legacy100-v1", "threshold": 0.6}
     for key, symbol in (("mean", "kMean"), ("std", "kStd")):
@@ -538,7 +537,6 @@ def source_model_identity(firmware_dir):
         if not found:
             raise DeploymentError("内置模型的归一化参数无法核验")
         descriptor[key] = [float(v.strip().rstrip("fF")) for v in found[1].split(",")]
-    profile = (root / "src/Model/gesture_model_profile.h").read_text()
     if not re.search(r"#define\s+GESTURE_MODEL_PREPROCESS_VERSION\s+1\b", profile):
         raise DeploymentError("工程当前不是可确认的内置模型，不能作为采集支持固件覆盖设备")
     descriptor["model_bundle_sha256"] = hashlib.sha256(

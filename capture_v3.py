@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
+from collections.abc import Iterator
 import json
 import math
 from pathlib import Path
@@ -35,9 +36,8 @@ class NDJSONDecoder:
     def __init__(self):
         self.pending = bytearray()
 
-    def feed(self, content: bytes) -> list[dict]:
+    def feed(self, content: bytes) -> Iterator[dict]:
         self.pending.extend(content)
-        packets = []
         while b"\n" in self.pending:
             index = self.pending.index(b"\n")
             if index + 1 > MAX_LINE_BYTES:
@@ -52,10 +52,9 @@ class NDJSONDecoder:
                     raise ValueError("missing packet type")
             except (ValueError, UnicodeError) as error:
                 raise ProtocolError(f"V2 数据包损坏，已停止采集：{error}") from error
-            packets.append(packet)
+            yield packet
         if len(self.pending) >= MAX_LINE_BYTES:
             raise ProtocolError("V2 数据行超过 512 字节，已停止采集。")
-        return packets
 
 
 def _frame(packet: dict) -> dict:
@@ -565,6 +564,16 @@ class CaptureSession:
                     except queue.Empty:
                         receiver_error = None
                     if receiver_error is not None:
+                        # Preserve a preceding lease acknowledgement so the failure
+                        # can abort the exact lease even if both lines shared a recv.
+                        if self.hello_seen and not self.started:
+                            try:
+                                confirmation, _ = packets.get_nowait()
+                            except queue.Empty:
+                                pass
+                            else:
+                                if confirmation["type"] == "started":
+                                    self._packet(confirmation, send)
                         raise receiver_error
                     self._commands()
                     if self.count >= self.target:
