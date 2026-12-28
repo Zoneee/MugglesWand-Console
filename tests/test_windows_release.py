@@ -332,7 +332,15 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(writes[0]["payload"]["tag_name"], self.tag)
         self.assertEqual(writes[0]["payload"]["target_commitish"], self.commit)
         self.assertIs(writes[0]["payload"]["draft"], True)
-        self.assertIn(f"/{self.repo}/actions/runs/42", writes[0]["payload"]["body"])
+        body = writes[0]["payload"]["body"]
+        self.assertIn(f"/{self.repo}/actions/runs/42", body)
+        self.assertEqual(body.count("\n## 可选配套固件\n"), 1)
+        self.assertIn("**模型安装协议 v1**", body)
+        self.assertIn("**ESP32-S3-FH4R2**", body)
+        self.assertIn("[下载 firmware.bin](https://github.com/Zoneee/MugglesWand-src/releases/"
+                      "download/console-model-install-v1-f644da2/firmware.bin)", body)
+        self.assertIn("[固件说明与校验值](https://github.com/Zoneee/MugglesWand-src/releases/"
+                      "tag/console-model-install-v1-f644da2)", body)
         self.assertEqual([write["archive"] for write in writes[1:3]],
                          [self.folder / build.ARCHIVE, self.folder / build.ASSET])
         self.assertEqual(writes[3]["payload"], {"draft": False})
@@ -368,8 +376,10 @@ class PublicationTests(unittest.TestCase):
 
     def test_rerunning_publication_reuses_the_exact_public_release_even_if_list_is_stale(self):
         self.discover(self.draft)
-        self.read(self.public)
+        self.read(dict(self.public, body="已手工编辑的说明。\n\n## 可选配套固件\n\n设备升级说明。"))
         self.assertEqual(self.run_publish(), self.url)
+        self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list],
+                         ["GET", "GET"])
         self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
 
     def test_lost_publish_response_still_verifies_public_release_by_id(self):
