@@ -75,9 +75,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  windows-zip:
+  release-preflight:
     if: needs.merged-main.outputs.pull-request != ''
     needs: [tests, internal-windows-package, merged-main]
+    runs-on: ubuntu-latest
+    outputs:
+      firmware-ready: ${{ steps.firmware.outputs.firmware-ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Check the official firmware lock and reviewed software evidence
+        id: firmware
+        run: python3 -c "import sys; sys.path.insert(0, 'release'); from publish_windows import release_preflight; release_preflight()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows-zip:
+    if: needs.release-preflight.outputs.firmware-ready == 'true'
+    needs: release-preflight
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -89,11 +106,6 @@ jobs:
         with:
           python-version: '3.12.10'
       - run: python release/build_windows.py --check-inputs
-      - name: Require reviewed software evidence for the formal upstream firmware
-        shell: pwsh
-        run: python -c "import sys; sys.path.insert(0, 'release'); from publish_windows import verify_acceptance; verify_acceptance()"
-        env:
-          GH_TOKEN: ${{ github.token }}
       - run: >-
           python -m pip --isolated install --index-url https://pypi.org/simple
           --require-hashes --only-binary=:all: -r release/windows-gui-requirements.txt
