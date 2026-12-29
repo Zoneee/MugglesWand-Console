@@ -12,13 +12,6 @@ from tests.fixtures.training import attempt
 
 
 class DeviceModeTests(CenterFixture):
-    def connect_simulation(self):
-        app = self.app
-        self.assertTrue(app._switch_device_mode())
-        app._check()
-        self.pump(lambda: app.linked and not app._device_job_active and not app.want_bindings)
-        return app
-
     def test_seven_pages_simulation_uses_zero_real_transports_and_no_personal_files(self):
         from console.storage.gesture_dataset import save_attempt, scan_dataset_v3
 
@@ -56,8 +49,9 @@ class DeviceModeTests(CenterFixture):
 
             save_attempt(simulation_directory, 2, attempt(), save_sample=True)
             self.assertEqual(scan_dataset_v3(simulation_directory)[2].count, 1)
-            app.recognition_enabled.set(True)
-            app._save_preferences()
+            self.pump(lambda: app.recognition_switch.instate(("!disabled",)) and not app._check_state_pending
+                      and not app.want_verify)
+            app.recognition_switch.invoke()
             self.pump(lambda: not app._device_job_active and app._device_settings["recognition_enabled"])
             app.open_web()
             self.assertIn("尚未提供", app.task_text.get())
@@ -156,6 +150,7 @@ class DeviceModeTests(CenterFixture):
 
         old_commands = app.log_commands
         old_commands.put_nowait("reboot")
+        app._after_device(0, lambda: self.fail("retired command ran after switching"))
         with patch.object(real, "observe_motion", side_effect=view):
             app.view_enabled.set(True)
             app._view_changed()
