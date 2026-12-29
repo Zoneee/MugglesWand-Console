@@ -6,6 +6,7 @@ callers read the current state before offering another change.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import nullcontext
 import http.client
 import json
 import socket
@@ -71,6 +72,7 @@ class DeviceClient:
         self.retry_reads = retry_reads
         self.host, self.port = address(host)
         self.timeout = timeout
+        self.lifetime = None
 
     def request(self, method, path, payload=None):
         try:
@@ -95,6 +97,12 @@ class DeviceClient:
         })
 
     def _exchange(self, method, path, body, headers):
+        if self.lifetime:
+            self.lifetime.check()
+        with self.lifetime.write() if self.lifetime and method != "GET" else nullcontext():
+            return self._http_exchange(method, path, body, headers)
+
+    def _http_exchange(self, method, path, body, headers):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
         try:
             conn.request(method, path, body, headers)

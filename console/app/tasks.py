@@ -1,10 +1,12 @@
 """Worker execution and bounded delivery to the Tk event loop."""
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from queue import Empty, Queue
 from threading import Event, Thread
 from traceback import format_exc
 from typing import TypeVar
+
+from console.device.session import DeviceLifetime
 
 T = TypeVar("T")
 
@@ -56,8 +58,14 @@ class ConnectionEpoch:
     generation: int = 0
     status_ticket: int = 0
 
-    def change_host(self) -> None:
+    lifetime: DeviceLifetime = field(default_factory=DeviceLifetime)
+
+    def change_host(self) -> bool:
+        if not self.lifetime.retire():
+            return False
         self.generation += 1
+        self.lifetime = DeviceLifetime()
+        return True
 
     def invalidate_status(self) -> None:
         self.status_ticket += 1

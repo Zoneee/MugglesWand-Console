@@ -1,6 +1,10 @@
 """The checked device facts handed to the application session owner."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Event, Lock
+
+from console.device.device_client import DeviceError
 
 
 FIRMWARE_LABELS = {
@@ -70,3 +74,43 @@ def report_for(details="", *, mode="unknown", identity_changed=False):
                 capability_status="unknown", capabilities=None, network=None, state=None, control_state=None,
                 identity_changed=identity_changed, details=details,
                 session=DeviceSession(firmware="ota" if mode == "ota" else "unknown"))
+
+
+class SessionEnded(DeviceError):
+    """A retired session cannot start new device work."""
+
+
+class DeviceLifetime:
+    """Arbitrate retirement and write start on one lock, without blocking Tk."""
+
+    def __init__(self):
+        self.cancel = Event()
+        self._lock = Lock()
+        self._writes = 0
+
+    def check(self):
+        if self.cancel.is_set():
+            raise SessionEnded("设备会话已结束，请重新连接。")
+
+    @property
+    def writing(self):
+        with self._lock:
+            return bool(self._writes)
+
+    def retire(self):
+        with self._lock:
+            if self._writes:
+                return False
+            self.cancel.set()
+            return True
+
+    @contextmanager
+    def write(self):
+        with self._lock:
+            self.check()
+            self._writes += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._writes -= 1
