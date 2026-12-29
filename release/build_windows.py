@@ -220,14 +220,19 @@ def validate_package_members(names, *, training=False):
     allowed = {"python", "licenses", COMPONENT.lower()} if training else {
         "program", "project", "licenses", "bundle.json", MANIFEST.lower(), "muggleswand-console.exe",
     }
+    ota_helpers = PurePosixPath("project", CONSOLE.as_posix().lower(), "console/firmware")
     for name in names:
         path = PurePosixPath(name.lower())
+        parts = path.parts
+        if not training and (path == ota_helpers or path.parent == ota_helpers and path.suffix == ".py"):
+            # This exact namespace contains the Console's Python OTA client.
+            parts = (*parts[:len(ota_helpers.parts) - 1], *parts[len(ota_helpers.parts):])
         if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in allowed
                 or is_runtime(path.name)
                 or any(part in {"2.firmware", "firmware", "platformio", ".pio", "libdeps", "esptool"}
                        or part.startswith(("platformio-", "toolchain-xtensa", "toolchain-riscv",
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
-                       for part in path.parts)
+                       for part in parts)
                 or path.suffix in {".bin", ".elf", ".obj", ".lib", ".whl"}
                 or (training and path.suffix == ".exe"
                     and path.as_posix() not in {"python/python.exe", "python/pythonw.exe"})

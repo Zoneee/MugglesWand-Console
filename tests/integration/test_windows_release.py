@@ -29,10 +29,11 @@ class ReleaseGateTests(unittest.TestCase):
         self.folder = Path(folder.name)
 
     def test_staged_scripts_keep_the_package_and_offline_guide(self):
-        scripts = self.folder / "解包 Console" / build.CONSOLE
+        bundle = self.folder / "解包 Console"
+        scripts = bundle / "project" / build.CONSOLE
         build.stage_console_sources(scripts)
         for name in ("main.py", "train_offline.py", "model_runtime.py",
-                     "console/app/startup.py", "console/storage/paths.py"):
+                     "console/app/startup.py", "console/storage/paths.py", "console/firmware/deployment.py"):
             self.assertTrue((scripts / name).is_file(), name)
         manual = scripts / build.GUIDE
         html, images = build.render_manual(build.MANUAL_SOURCE)
@@ -41,11 +42,17 @@ class ReleaseGateTests(unittest.TestCase):
         for image in images:
             self.assertEqual((manual.parent / image).read_bytes(), (build.MANUAL_SOURCE.parent / image).read_bytes())
         self.assertIn('<html lang="zh-CN">', html)
+        build.validate_package_members(path.relative_to(bundle).as_posix() for path in bundle.rglob("*"))
+        archive = self.folder / build.ARCHIVE
+        build.zip_release(bundle, archive)
+        build.audit_package(archive)
 
     def test_program_inputs_and_archive_exclude_firmware_tools(self):
         with self.assertRaisesRegex(ValueError, "embedded Python"):
             build.check_inputs({"default_data": {"repository": "test/test"}})
-        for member in ("project/2.Firmware/src/Config.h", "python/Lib/site-packages/platformio/__init__.py",
+        helpers = f"project/{build.CONSOLE.as_posix()}/console/firmware"
+        for member in (f"{helpers}/Config.h", f"{helpers}/image.bin", f"{helpers}/toolchain/esptool.exe",
+                       "project/2.Firmware/src/Config.h", "python/Lib/site-packages/platformio/__init__.py",
                        "project/candidate.bin", "program/toolchain-xtensa/gcc.exe",
                        "program/_internal/VCRUNTIME140.dll", "program/_internal/msvcp140_1.dll"):
             with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unexpected"):
