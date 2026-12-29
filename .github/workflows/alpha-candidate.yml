@@ -1,0 +1,81 @@
+name: Alpha dependency candidate
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-alpha:
+    # Temporary draft check until #28 and #31 are on main. The combined
+    # revision exists on this runner only and has no publication job.
+    if: >-
+      github.repository == 'Zoneee/MugglesWand-Console' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'Zoneee/v5-alpha-regression'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      PYTHONUTF8: '1'
+      ALPHA_MAIN: 5509103484d23856908d90d660d89938a92c49c3
+      ALPHA_VERSION: ecbca8b55c00e4f55c1b2d3fdddc5c5c03fef997
+      ALPHA_FEEDBACK: 15ab5cf4afbdf07f343d032f720e2ee0a116bd71
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compose the two pinned dependencies on the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$ALPHA_MAIN" HEAD
+          regression="$(git rev-parse HEAD)"
+          git fetch --no-tags origin "$ALPHA_VERSION" "$ALPHA_FEEDBACK"
+          for revision in "$ALPHA_VERSION" "$ALPHA_FEEDBACK"; do
+            test "$(git merge-base "$revision" "$ALPHA_MAIN")" = "$ALPHA_MAIN"
+            git -c user.name='Console Alpha CI' -c user.email='actions@users.noreply.github.com' \
+              merge --no-edit "$revision"
+          done
+          candidate="$(git rev-parse HEAD)"
+          printf 'CANDIDATE_SHA=%s\n' "$candidate" >> "$GITHUB_ENV"
+          printf '{"base":"%s","regression":"%s","version":"%s","feedback":"%s","candidate":"%s","tree":"%s"}\n' \
+            "$ALPHA_MAIN" "$regression" "$ALPHA_VERSION" "$ALPHA_FEEDBACK" "$candidate" "$(git rev-parse 'HEAD^{tree}')" \
+            > alpha-revisions.json
+          cat alpha-revisions.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - run: python release/build_windows.py --check-inputs
+      - run: >-
+          python -m pip --isolated install --index-url https://pypi.org/simple
+          --require-hashes --only-binary=:all: -r release/windows-gui-requirements.txt
+      - name: Build candidate ZIPs
+        id: build
+        shell: pwsh
+        run: python release/build_windows.py --output dist --github-output "$env:GITHUB_OUTPUT" --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+      - name: Run the extracted Console and export F8 feedback inside the software acceptance
+        shell: pwsh
+        env:
+          CONSOLE_ZIP: ${{ steps.build.outputs.console-archive }}
+          TRAINING_ZIP: ${{ steps.build.outputs.training-archive }}
+          MUGGLESWAND_ALPHA_RECEIPT: ${{ github.workspace }}\dist\verified-alpha-feedback.json
+        run: |
+          release/test_windows_zip.ps1 -Zip "dist/$env:CONSOLE_ZIP" -Training "dist/$env:TRAINING_ZIP" -Receipt dist/verified-windows.json -MissingLauncher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+          python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA"
+          if ($LASTEXITCODE -ne 0) { throw 'The standard Windows receipt did not verify' }
+          $Package = Get-Content -Raw -LiteralPath dist/verified-windows.json | ConvertFrom-Json
+          $Feedback = Get-Content -Raw -LiteralPath $env:MUGGLESWAND_ALPHA_RECEIPT | ConvertFrom-Json
+          if ($Package.console_commit -ne $Feedback.console_build.commit -or
+              $Package.package_fingerprint -ne $Feedback.package_fingerprint -or
+              $Feedback.status -ne 'passed') { throw 'F8 and Windows software receipts identify different builds' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpha-windows-receipts-${{ env.CANDIDATE_SHA }}-${{ github.run_attempt }}
+          path: |
+            alpha-revisions.json
+            dist/verified-windows.json
+            dist/verified-alpha-feedback.json
+          if-no-files-found: error

@@ -395,6 +395,9 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
         raise RuntimeError("Expected saved samples and a fresh profile with no training component")
     launcher = bundle / "MugglesWand-Console.exe"
     state = directory / ".gesture-trainer/state.json"
+    alpha_receipt = os.environ.get("MUGGLESWAND_ALPHA_RECEIPT")
+    if alpha_receipt and Path(alpha_receipt).exists():
+        raise RuntimeError("The Alpha feedback receipt must start absent")
 
     def observe(**conditions):
         def result():
@@ -431,8 +434,15 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 modules = loaded_gui_modules(shell, first["pid"])
                 check_system_runtime(modules)
                 print(json.dumps({"console_system_modules": modules}), flush=True)
+                alpha_pending = alpha_receipt and not Path(alpha_receipt).exists()
+                if alpha_pending:
+                    from alpha_acceptance import capture_feedback, write_feedback_receipt
+                    capture_feedback(click, wait_for, app_data(), "魔杖总览")
                 click("training")
                 wait_for("training page", observe(page="手势训练"))
+                if alpha_pending:
+                    capture_feedback(click, wait_for, app_data(), "手势训练")
+                    write_feedback_receipt(bundle, app_data(), first["window_title"], click, wait_for)
                 click("model")
                 wait_for("enabled Start training button", observe(section="模型训练", training_ready=True))
                 yield

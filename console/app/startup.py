@@ -42,6 +42,7 @@ def _observe_windows_acceptance(app):
         return
     report = app_data() / "windows-ci-window.json"
     action = report.with_name("windows-ci-click.txt")
+    alpha_feedback = os.environ.get("MUGGLESWAND_ALPHA_RECEIPT")
     trial_port = os.environ.get("MUGGLESWAND_TRIAL_LOOPBACK_PORT", "")
     trial_host = (f"127.0.0.1:{trial_port}" if trial_port.isascii() and trial_port.isdecimal()
                   and len(trial_port) <= 5 and 1 <= int(trial_port) <= 65535 else None)
@@ -77,6 +78,13 @@ def _observe_windows_acceptance(app):
                 x, y = widget.winfo_width() // 2, widget.winfo_height() // 2
                 for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
                     widget.event_generate(event, x=x, y=y, when="tail")
+            if alpha_feedback and name == "record-alpha-feedback":
+                app.root.focus_force()
+                app.root.event_generate("<KeyPress-F8>", when="tail")
+            if alpha_feedback and name == "export-alpha-feedback":
+                store = app.feedback_records.store
+                store.export(report.with_name("windows-ci-feedback.zip"),
+                             [row["id"] for row in store.records()])
         try:
             state = {
                 "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
