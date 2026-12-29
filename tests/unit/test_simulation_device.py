@@ -24,6 +24,7 @@ class SimulationDeviceTests(unittest.TestCase):
             for _ in range(2):
                 with self.subTest(name=name):
                     sim.load_scenario(name)
+                    self.assertEqual(sim.scenario, name)
                     hosts = sim.discover(Event(), None).devices
                     self.assertEqual(len(hosts), {"no_device": 0, "multiple": 2}.get(name, 1))
                     if name == "multiple":
@@ -51,6 +52,7 @@ class SimulationDeviceTests(unittest.TestCase):
                         self.assertFalse(sim.discover(Event(), None).devices)
                         sim.configure(host, **dict(state, network="sta"))
                     sim.recover()
+                    self.assertEqual(sim.scenario, name)
                     self.assertTrue(sim.discover(Event(), None).devices)
                     self.assertFalse(sim.faults)
 

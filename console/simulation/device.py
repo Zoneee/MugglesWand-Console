@@ -1,6 +1,6 @@
 """In-process counterpart of the device access protocol used by the Console."""
 
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import json
@@ -78,7 +78,7 @@ class SimulatedOperations:
             if "primary" not in self._saved_devices:
                 self._saved_devices["primary"] = SimulatedWand(self.default_id, self.default_host, "模拟魔杖")
             primary = self._saved_devices["primary"]
-            primary.online = True
+            primary.online = name != "no_device"
             primary.mode = "ap" if name == "hotspot" else "sta"
             primary.hotspot_visible = name != "hidden_hotspot"
             primary.managed = name != "legacy"
@@ -157,17 +157,15 @@ class SimulatedOperations:
                     wand.online = True
                     wand.network_event("recovered")
             self.faults.clear()
-            if self.scenario == "no_device":
-                self.scenario = "home"
 
     def _wand(self, host, *, reachable=True):
         wand = self.devices.get(host)
-        if wand is None or (reachable and (not wand.online or self.scenario == "no_device")):
+        if wand is None or (reachable and not wand.online):
             raise DeviceError("模拟魔杖不可达，请恢复网络或查找当前地址。", status=503)
         return wand
 
     def _visible(self, wand):
-        return self.scenario != "no_device" and wand.online and (wand.mode != "ap" or wand.hotspot_visible)
+        return wand.online and (wand.mode != "ap" or wand.hotspot_visible)
 
     def client(self, host, *, lifetime=None):
         if not re.fullmatch(r"wand(?:-[0-9]+)?\.simulation\.invalid", host):
@@ -565,13 +563,15 @@ class SimulatedOperations:
     def observe_motion(self, host, cancel, emit, *, port=None, expected_id=None, lifetime):
         stream = uuid4().hex
         seq = 0
+        # Match the real observer's window because Tk may discard older updates.
+        frames = deque(maxlen=600)
         with self.motion_lease(host, "view", expected_id) as read_fault:
             while not cancel.wait(.05):
                 lifetime.check()
                 flags = 2 if read_fault() else 0
-                frames = [sample(i, stream, i % 100 - 20, flags=flags) for i in range(seq, seq + 5)]
+                frames.extend(sample(i, stream, i % 100 - 20, flags=flags) for i in range(seq, seq + 5))
                 seq += 5
-                emit("frames", frames=frames)
+                emit("frames", frames=list(frames))
 
     def network_check(self, client, operation, cancel, cursors, caps, emit, *, session=None):
         if operation == "measure":

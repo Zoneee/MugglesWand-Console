@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import json
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from console.bindings.effects import FUNCTIONS
@@ -126,6 +127,14 @@ class SimulatedWandGUI(CenterFixture):
         data = json.loads(exported.read_text(encoding="utf-8"))
         self.assertEqual(data["device_mode"], "simulation")
         self.assertTrue(any(row["code"] == "device_config" for row in data["events"]))
+        text_export = app.storage / "runtime.txt"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(text_export)):
+            button(app.runtime.page, "导出日志…").invoke()
+        self.assertIn("模拟魔杖", text_export.read_text(encoding="utf-8").splitlines()[:3])
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(real_file)):
+            button(app.runtime.page, "导出日志…").invoke()
+        self.assertIn("导出失败", app.runtime.note.get())
+        self.assertEqual(real_file.read_text(encoding="utf-8"), "personal")
         panel.fault.set(FAULTS["network_loss"])
         panel.arm_button.invoke()
         self.assertFalse(app.linked)
@@ -182,9 +191,17 @@ class SimulatedWandGUI(CenterFixture):
         self.assertTrue(app.save_button.instate(("disabled",)))
         self.assertEqual(app.preview["status"], "rejected")
         panel.recover_button.invoke()
+        retake_starts_recording = hasattr(app, "discard_button")
         app.retry_button.invoke()
-        self.pump(lambda: app.manual_state == "ready")
-        app.begin_button.invoke()
+        if retake_starts_recording:
+            self.pump(lambda: app.manual_state == "recording")
+            self.assertTrue(app.begin_button.instate(("disabled",)))
+            self.assertTrue(app.end_button.instate(("!disabled",)))
+        else:
+            self.pump(lambda: app.manual_state == "ready")
+            self.assertTrue(app.begin_button.instate(("!disabled",)))
+            app.begin_button.invoke()
+        self.assertEqual(app.statuses[0].count, 0)
         self.pump(lambda: app.session and len(app.session.recording) >= 45)
         app.end_button.invoke()
         self.pump(lambda: app.manual_state == "preview" and app.save_button.instate(("!disabled",)))
@@ -249,6 +266,61 @@ class SimulatedWandGUI(CenterFixture):
         self.assertTrue(all(app.last_verification["checks"].values()))
         self.assertEqual(app.last_verification["firmware"], "5.0-alpha-demo-upgrade")
         self.assertEqual(app.device_access.writes["firmware_uploads"], 2)
+
+    def test_motion_snapshot_survives_view_event_coalescing(self):
+        app = self.app
+        app.global_check.invoke()
+        self.ready()
+        self.page("魔杖设置")
+        observe = app.device_access.observe_motion
+        allow_burst, burst_queued, finish_view = Event(), Event(), Event()
+        self.addCleanup(allow_burst.set)
+        self.addCleanup(finish_view.set)
+
+        def burst(host, cancel, emit, **options):
+            count = 0
+
+            def forward(kind, **payload):
+                nonlocal count
+                emit(kind, **payload)
+                count += 1
+                if count == 1:
+                    if not allow_burst.wait(5):
+                        raise AssertionError("Tk did not consume the first snapshot")
+                elif count == 3:
+                    burst_queued.set()
+                    if not finish_view.wait(5):
+                        raise AssertionError("Tk did not consume the burst")
+
+            observe(host, cancel, forward, **options)
+
+        with patch.object(app.device_access, "observe_motion", side_effect=burst):
+            app.view_enabled.set(True)
+            app._view_changed()
+            self.pump(lambda: len(app._motion_frames) == 5)
+            allow_burst.set()
+            self.assertTrue(burst_queued.wait(5))
+            self.pump(lambda: len(app._motion_frames) == 15)
+            self.assertEqual([frame["seq"] for frame in app._motion_filtered], list(range(15)))
+            app.view_enabled.set(False)
+            app._view_changed()
+            finish_view.set()
+            self.pump(lambda: app._view_thread is None)
+
+    def test_no_device_restore_keeps_selected_scenario(self):
+        app, panel = self.app, self.panel
+        panel.scenario.set(SCENARIOS["no_device"])
+        panel.load_button.invoke()
+        app.find_button.invoke()
+        self.pump(lambda: app._finder and "没有找到" in app._finder.title_line.cget("text"))
+        self.assertEqual(app.device_access.scenario, "no_device")
+        panel.recover_button.invoke()
+        self.assertEqual(panel.scenario.get(), SCENARIOS["no_device"])
+        self.assertEqual(app.device_access.scenario, "no_device")
+        app._finder.retry_button.invoke()
+        self.ready()
+        self.assertEqual(app.device_access.scenario, "no_device")
+        self.assertIn("76%", app.headline.get())
 
     def test_multiple_devices_and_legacy_controls(self):
         app, panel = self.app, self.panel
