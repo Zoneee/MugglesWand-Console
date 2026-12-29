@@ -81,7 +81,7 @@ class TrainingPageTests(unittest.TestCase):
         self.app.target.set("1")
         with LocalV2Wand() as wand:
             caps = self.caps(wand.port)
-            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+            with patch("console.device.probe.get_capabilities", return_value=caps):
                 self.app._capture(8)
                 self.pump(lambda: self.app.manual_state == "ready")
                 self.app.begin_button.invoke()
@@ -120,7 +120,7 @@ class TrainingPageTests(unittest.TestCase):
         before = (self.directory / "8.csv").read_bytes()
         with LocalV2Wand() as wand:
             caps = self.caps(wand.port)
-            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+            with patch("console.device.probe.get_capabilities", return_value=caps):
                 self.app._capture(8)
                 self.pump(lambda: self.app.manual_state == "ready")
                 self.app.begin_button.invoke()

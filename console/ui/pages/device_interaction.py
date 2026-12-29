@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import deque
-from pathlib import Path
 import queue
 import threading
 import time
@@ -11,10 +10,9 @@ from tkinter import filedialog, messagebox
 
 from console.diagnostics import runtime_log as runtime_log
 from console.app.tasks import ConnectionEpoch, pending
-from console.device.device_client import address, observe_motion
+from console.device.device_client import address
 from console.bindings.effects import (FUNCTIONS, LIGHTS)
 from console.capture.smooth_preprocessing import Filter
-from console.diagnostics.network_panel import run_network_check
 from console.diagnostics.network_diagnostics import select_fields, STATUS_FIELDS, stamp
 from console.device import wand_discovery as discovery
 from console.device.discovery_dialog import FindWand
@@ -27,8 +25,7 @@ MODE_NAMES = {"stopped": "已停止", "recognition": "日常识别", "view": "�
 
 
 class DeviceInteraction:
-    def _initialize_device(self, root, client_factory, history_path):
-        self.client_factory = client_factory
+    def _initialize_device(self, root, history_path):
         self._history_path = history_path
         self._finder = None
         self._wand_id = ""
@@ -64,7 +61,8 @@ class DeviceInteraction:
                 self.critical or self.closing or self.network_panel.running):
             return
         self._finder = FindWand(self.root, self._accept_wand, self._close_finder,
-                                check_revision=self._bindings is not None, cache_path=self._history_path)
+                                check_revision=self._bindings is not None, cache_path=self._history_path,
+                                access=self.device_access)
         self._refresh_device_controls()
 
     def _queue_device_event(self, kind, **payload):
@@ -84,8 +82,9 @@ class DeviceInteraction:
         def emit(action, data):
             self._queue_device_event("network", generation=generation, action=action, data=data)
         session = getattr(self, "checked_session", None)
-        self._device_job("网络诊断", lambda c: run_network_check(c, operation, cancel, cursors, caps, emit,
-                                                               session=session),
+        access = self.device_access
+        self._device_job("网络诊断", lambda c: access.network_check(c, operation, cancel, cursors, caps, emit,
+                                                                 session=session),
                          self.network_panel.done)
         if not self._device_job_active:
             self.network_panel.done(self.device_status.get())
@@ -113,10 +112,13 @@ class DeviceInteraction:
         def emit(kind, **value):
             self._queue_device_event("motion" if kind == "frames" else "view_status", generation=generation, **value)
         expected_id = self._wand_id
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
         def work():
             error = None
             try:
-                observe_motion(host, cancel, emit, port=port, **({"expected_id":expected_id} if expected_id else {}))
+                lifetime.check()
+                access.observe_motion(host, cancel, emit, port=port, expected_id=expected_id or None,
+                                      lifetime=lifetime)
             except Exception as exc:
                 error = exc
             self._queue_device_event("view_done", generation=generation, error=error)
@@ -137,8 +139,8 @@ class DeviceInteraction:
         path = filedialog.asksaveasfilename(parent=self.root, title="保存当前设备日志", defaultextension=".log", filetypes=(("日志", "*.log"),))
         if path:
             try:
-                Path(path).write_text(self.device_log.get("1.0", "end-1c"), encoding="utf-8")
-            except OSError as exc:
+                self.session_path(path).write_text(self.device_log.get("1.0", "end-1c"), encoding="utf-8")
+            except (OSError, ValueError) as exc:
                 self.device_status.set(str(exc))
 
     def _draw_motion(self, frames):
@@ -155,11 +157,6 @@ class DeviceInteraction:
         latest = None
         for kind, payload in pending(self._device_events, 100):
             if payload.get("generation", self._device_generation) != self._device_generation:
-                if kind == "view_done":
-                    self._view_thread = None; self.view_enabled.set(False)
-                elif kind == "log_done":
-                    self._log_thread = None; self.logs_enabled.set(False)
-                self.refresh()
                 continue
             if kind == "runtime":
                 self.runtime.accept(payload["token"],payload["value"])
@@ -231,15 +228,16 @@ class DeviceInteraction:
         self._refresh_device_controls()
         self.root.after(50, self._poll_device_events)
 
-    def _emit(self, event, **payload):
+    def _emit(self, event, *, mailbox=None, generation=None, **payload):
+        generation = self._device_generation if generation is None else generation
         if event == "device_session_released":
-            self._queue_device_event("session_released", generation=self._device_generation, **payload)
+            self._queue_device_event("session_released", generation=generation, **payload)
         else:
-            if event == "critical" and payload.get("active"):
-                self._queue_device_event("device_restarting", generation=self._device_generation)
-            if event == "critical":
+            if event == "critical" and generation == self._device_generation:
                 self.critical = payload["active"]
-            self.events.put((event, payload))
+                if self.critical:
+                    self._queue_device_event("device_restarting", generation=generation)
+            (mailbox or self.events).put((event, payload))
 
     def _update_control_state(self, value):
         if "settings" in value:
@@ -327,7 +325,7 @@ class DeviceInteraction:
                 if wand.seconds:
                     labels.append(f"{wand.seconds:g} 秒")
             try:
-                discovery.remember(wand,self._history_path)
+                self.device_access.remember(wand, self._history_path)
             except OSError:
                 note = "未能保存上次连接的地址。"
         elif value["mode"]=="ota":
@@ -342,8 +340,28 @@ class DeviceInteraction:
             labels.append(note)
         self.device_identity.set("  ·  ".join(labels))
 
+    def _stop_device_streams(self):
+        self._view_cancel.set()
+        self._log_cancel.set()
+        self._view_thread = self._log_thread = None
+        self.view_enabled.set(False)
+        self.logs_enabled.set(False)
+        self._motion_frames.clear()
+        self._motion_filtered.clear()
+        self._motion_key = None
+        self.motion_trace.set_data([])
+        while True:
+            try:
+                self.log_commands.get_nowait()
+            except queue.Empty:
+                break
+        self.log_commands = queue.Queue()
+
     def _reset_device_for_host(self, keep_draft):
-        self.connection_epoch.change_host()
+        self.status_inflight = self._device_job_active = False
+        self._stop_device_streams()
+        self._trigger_pending = None
+        self.round_checking = False
         self._device_state = self._device_settings = None
         self._control_available = self._check_state_pending = False
         self._state_poll_until = 0.
@@ -364,8 +382,6 @@ class DeviceInteraction:
                 self.effects_status.set("草稿已保留，待核对设备和绑定版本。")
             else:
                 self._clear_bindings()
-        self._view_cancel.set()
-        self._log_cancel.set()
         self.device_status.set("地址已改变，请重新读取设备状态。")
         self.capabilities = None
         self.connection_mode = "unknown"
@@ -428,7 +444,7 @@ class DeviceInteraction:
                 row=draft or self._saved_rows[number]
                 function="无功能" if row["function"]["type"]=="none" else ("功能已受理" if reply["function_ok"] else "功能失败")
                 light="无灯效" if row["light"]["type"]=="none" else ("灯效已受理" if reply["light_ok"] else "灯效失败")
-                message=f"实机 #{trigger} · {function} · {light} · 最终结果见运行日志"
+                message=f"{'模拟' if self.simulated else '实机'} #{trigger} · {function} · {light} · 最终结果见运行日志"
             badge={"executed":"已受理", "disabled":"已禁用", "no_action":"未绑定",
                    "function_failed":"功能失败", "light_failed":"灯效失败"}.get(outcome,"")
             self._recent_action=(number,badge,time.monotonic()+1.8)

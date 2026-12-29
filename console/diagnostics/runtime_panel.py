@@ -1,7 +1,6 @@
 """Read-only runtime viewer. Real operations are delegated to the binding page."""
 import datetime
 import json
-from pathlib import Path
 import threading
 import time
 import tkinter as tk
@@ -147,14 +146,17 @@ class RuntimePanel:
         host=self.app.host.get()
         device=self.app._wand_id
         cursor=self.feed.cursor
+        generation = self.app._device_generation
+        access, lifetime = self.app.device_access, self.app.connection_epoch.lifetime
         if not self.info:
             self.note.set("正在读取魔杖运行记录…")
         def worker():
             try:
-                value=log.read_batch(self.app.client_factory(host),device,cursor)
+                lifetime.check()
+                value=log.read_batch(access.client(host, lifetime=lifetime),device,cursor)
             except Exception as exc:
                 value=exc
-            self.app._queue_device_event("runtime",token=token,value=value)
+            self.app._queue_device_event("runtime",generation=generation,token=token,value=value)
         threading.Thread(target=worker,name="runtime-reader",daemon=True).start()
 
     def accept(self,token,value):
@@ -299,7 +301,7 @@ class RuntimePanel:
         content=("\n".join(f"{r['device_id']} {r['boot_id']}:{r['seq']}  "+"  ".join(log.fields(r)) for r in rows)
                  if path.lower().endswith(".txt") else json.dumps(report,ensure_ascii=False,indent=2))
         try:
-            Path(path).write_text(content,encoding="utf-8")
+            self.app.session_path(path).write_text(content,encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.note.set(f"导出失败 · {exc}")

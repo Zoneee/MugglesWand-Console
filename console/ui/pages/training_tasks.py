@@ -5,11 +5,12 @@ from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
 from types import SimpleNamespace
 from copy import deepcopy
+from contextlib import nullcontext
 import datetime as dt
 from console.app.tasks import start_worker
 import uuid
 
-from console.storage.paths import BUNDLE, DATA_ROOT, round_directory
+from console.storage.paths import BUNDLE, DATA_ROOT
 from console.models import model_install
 from console.models.install_journal import InstallJournal
 from console.storage.round_backup import backup_round, restore_round
@@ -17,7 +18,6 @@ from console.capture.gestures import GESTURES
 from console.ui.components.controls import btn, line, table
 from console.training.workflow import current_model_v3, inspect_round, train_dataset_v3
 from console.bindings.binding_drafts import row_text
-from console.device import wand_discovery
 from console.ui.pages.training import TrainingCapture
 
 
@@ -64,7 +64,7 @@ class Training(TrainingCapture):
         self.round_checking = False
         self._train_tab()
 
-    def _start(self, name, work):
+    def _start(self, name, work, **options):
         if self.wizard_running or self.background in self.ROUND_FILE_JOBS:
             self.notice("请等待当前设备或文件任务结束。")
             return
@@ -72,7 +72,7 @@ class Training(TrainingCapture):
                 (not self.snapshot_ready and name in ("采集", "恢复归档", "恢复中断操作", "旧数据转换", "补采保存"))):
             self.notice("请等待训练结束或样本快照固定。")
             return
-        super()._start(name, work)
+        super()._start(name, work, **options)
 
     def _round_file_job(self, restore=False):
         if self.busy or self.background or self.critical:
@@ -83,22 +83,23 @@ class Training(TrainingCapture):
                 choice = filedialog.askdirectory(parent=self.root, title="选择 Console 手势备份文件夹")
                 if not choice:
                     return
-                source = Path(choice).resolve()
-                parent = DATA_ROOT if BUNDLE or not initial.strip() else round_directory(initial.strip()).parent
+                source = self.session_path(choice).resolve()
+                parent = self.storage if self.simulated else (
+                    DATA_ROOT if BUNDLE or not initial.strip() else self.sample_directory(initial.strip()).parent)
                 action, label = restore_round, "恢复"
             else:
                 if not initial.strip():
                     raise ValueError("请先选择手势目录。")
-                source = round_directory(initial.strip())
+                source = self.sample_directory(initial.strip())
                 choice = filedialog.askdirectory(parent=self.root, title="选择备份要存放的位置")
                 if not choice:
                     return
-                parent = Path(choice).resolve()
+                parent = self.session_path(choice).resolve()
                 action, label = backup_round, "备份"
             suffix = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
             destination = parent / f"{source.name}-{label}-{suffix}"
             if restore:
-                destination = round_directory(destination)
+                destination = self.sample_directory(destination)
         except (OSError, ValueError) as error:
             self.notice(str(error))
             return
@@ -158,6 +159,7 @@ class Training(TrainingCapture):
             return deepcopy(self.round_result[1])
         note = "正在后台核对样本与模型…"
         if self._controls_ready and not self.round_checking:
+            generation = self._device_generation
             self.round_checking = True
             mailbox = self.center_queue
 
@@ -166,7 +168,7 @@ class Training(TrainingCapture):
                     snapshot = inspect_round(directory, target, seconds)
                 except Exception as exc:
                     snapshot = Training._empty_round(str(exc))
-                mailbox.put(("round", key, snapshot))
+                mailbox.put(("round", generation, key, snapshot))
 
             start_worker("wand-dataset-check", read)
         return self._empty_round(note)
@@ -232,6 +234,9 @@ class Training(TrainingCapture):
             self.refresh()
 
     def _train(self):
+        if self.simulated:
+            self.notice("当前模拟场景尚未提供模型训练。")
+            return
         if self.background or self.busy or self.critical:
             return
         try:
@@ -309,23 +314,30 @@ class Training(TrainingCapture):
             return
         self.model_recovery = None
         self.wizard_running = True
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
+        history_path = self._history_path
+        critical = not self.simulated and kind == "模型上传"
 
         def work(cancel, emit):
-            client = self.client_factory(host)
+            lifetime.check()
+            client = access.client(host, lifetime=lifetime)
             current_address = host
 
             def find_client(expected, stopped):
                 nonlocal current_address
-                wand = wand_discovery.find_reconnected(expected, stopped, path=self._history_path, timeout=4)
+                wand = access.find_reconnected(expected, stopped, path=history_path, timeout=4)
                 if wand:
                     current_address = wand.ip
-                    return self.client_factory(wand.ip)
+                    return access.client(wand.ip, lifetime=lifetime)
                 return None
 
             def reconnect(expected, target, stopped):
                 return model_install.await_activation(client, expected, target, stopped, find_client=find_client)
 
-            result = operation(journal, client, cancel, emit, reconnect)
+            with lifetime.write() if critical else nullcontext():
+                if cancel.is_set():
+                    raise ValueError("已停止模型任务。")
+                result = operation(journal, client, cancel, emit, reconnect)
             return result, (identity, host), current_address
 
         self.start_background(kind, work)
@@ -395,6 +407,11 @@ class Training(TrainingCapture):
                                                 filetypes=[("训练结果", "*.json")])
             if not source:
                 return
+            try:
+                source = self.session_path(source)
+            except ValueError as error:
+                self.notice(str(error))
+                return
         message = result.message + f"\n魔杖 {key[0]} · 目标模型 {result.target.bundle_sha256[:12]}\n确认继续并重启？"
         if not messagebox.askyesno("继续上次模型安装", message, parent=self.root):
             return
@@ -431,7 +448,7 @@ class Training(TrainingCapture):
             if self.host.get() != host:
                 self.host.set(host)
             self.pinned_device_id = key[0]
-            self.root.after(100, lambda: self._check(expected_id=key[0]) if self.host.get() == host else None)
+            self._after_device(100, lambda: self._check(expected_id=key[0]) if self.host.get() == host else None)
         self.training_note.set(message)
         self.notice(message)
 
@@ -488,7 +505,7 @@ class Training(TrainingCapture):
             return
         pending = self._model_pending_file()
         try:
-            directory = round_directory(self.directory.get().strip()) if self.directory.get().strip() else None
+            directory = self.sample_directory(self.directory.get().strip()) if self.directory.get().strip() else None
         except (OSError, ValueError):
             directory = None
         self.round_path.set(f"当前手势目录 · {directory}" if directory else "请选择可用的手势目录")
@@ -511,6 +528,9 @@ class Training(TrainingCapture):
                 button.pack(side="left", padx=4)
             else:
                 button.pack_forget()
+        if self.simulated:
+            self.train_button.configure(state="disabled")
+            self.train_button.disabled_reason = "当前模拟场景尚未提供模型训练。"
         if self.background:
             self.train_button.configure(state="disabled")
             self.upload_button.configure(state="disabled")

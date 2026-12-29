@@ -6,12 +6,15 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import queue
+from contextlib import nullcontext
 import socket
 import threading
 import time
 import uuid
 
 from console.storage.gesture_dataset import ensure_dataset, save_attempt
+from console.device.session import SessionEnded
+
 from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID, Filter, Segmenter, preprocess, validate_seconds
 from console.capture.raw_preprocessing import PROFILE_ID as V2_PROFILE_ID, PROFILE_HASH as V2_PROFILE_HASH
 from console.capture.raw_preprocessing import _pair, validate_frames
@@ -27,6 +30,7 @@ PACKET_QUEUE_SIZE = 1024
 
 class CaptureSession:
     def __init__(self, host, directory, gesture, target, mode, emit, port=8081, max_seconds=3):
+        self.lifetime = None
         if type(gesture) is not int or gesture not in range(13):
             raise ValueError("手势编号必须是 0～12。")
         if type(target) is not int or target < 1:
@@ -392,16 +396,20 @@ class CaptureSession:
         is an unknown state, never evidence that inference resumed or stopped.
         """
         if not self.transport_finish_supported or not self.transport_session_id:
-            connection.sendall(b'{"type":"stop"}\n')
+            with self.lifetime.write() if self.lifetime else nullcontext():
+                connection.sendall(b'{"type":"stop"}\n')
             return
         if not receiver_errors.empty():
             normal = False
         operation = "finish" if normal else "abort"
         request_id = (uuid.uuid4().int & 0xffffffff) or 1
         command = {"type": operation, "id": request_id, "session_id": self.transport_session_id}
-        connection.sendall((json.dumps(command, separators=(",", ":"))+"\n").encode())
+        with self.lifetime.write() if self.lifetime else nullcontext():
+            connection.sendall((json.dumps(command, separators=(",", ":"))+"\n").encode())
         deadline = time.monotonic()+2.5
         while time.monotonic() < deadline:
+            if self.lifetime:
+                self.lifetime.check()
             try:
                 packet, _ = packets.get(timeout=.1)
             except queue.Empty:
@@ -435,11 +443,14 @@ class CaptureSession:
         with log.open("xb") as raw:
             try:
                 self._phase("正在连接魔杖 V2 采集端口 8081…")
+                if self.lifetime:
+                    self.lifetime.check()
                 connection = socket.create_connection((self.host, self.port), timeout=5)
                 connection.settimeout(POLL_SECONDS)
 
                 def send(packet):
-                    connection.sendall((json.dumps(packet, separators=(",", ":")) + "\n").encode("utf-8"))
+                    with self.lifetime.write() if self.lifetime else nullcontext():
+                        connection.sendall((json.dumps(packet, separators=(",", ":")) + "\n").encode("utf-8"))
 
                 self._last_received = last_ping = handshake_started = time.monotonic()
 
@@ -555,8 +566,10 @@ class CaptureSession:
             finally:
                 if connection is not None:
                     try:
+                        if self.lifetime:
+                            self.lifetime.check()
                         self._end_transport(connection, packets, receiver_errors, normal=failure is None)
-                    except OSError as error:
+                    except (OSError, SessionEnded) as error:
                         self.emit("log", message=f"停止命令未送达；关闭连接后设备会停止数据流：{error}")
                     receiver_stop.set()
                     try:

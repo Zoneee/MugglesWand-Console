@@ -2,24 +2,18 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from console.app.tasks import pending
-from console.capture.service import prepare_capture
-from console.inference.service import prepare_trial
 from console.capture.gestures import GESTURES
-from console.capture.session import CaptureSession
 from console.storage import gesture_dataset as data
 from console.storage.legacy_dataset import is_v2, load_attempts as load_v2_attempts
-from console.device.probe import check_wand, get_capabilities
 from console.models.model_package import validate_model_package
 from console.capture.smooth_preprocessing import validate_seconds
 from console.ui.components.trace_view import StableTraceView
 from console.storage.legacy_traces import legacy_attempts
-from console.inference.trial import TrialSession
 from console.storage.paths import BUNDLE, DATA_ROOT
 
 from datetime import datetime
@@ -27,7 +21,7 @@ import queue
 from urllib.parse import urlsplit
 
 from console.app.tasks import start_capture_job
-from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
+from console.storage.paths import DEFAULT_ORIGINAL_DIR
 from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from console.ui.components.sound import FeedbackSound
 from console.ui.dialogs.common import choose_directory
@@ -501,16 +495,17 @@ class TrainingCapture:
         self.trace.reset_view()
         mode = "manual" if self.mode.get() == "手动" else "auto"
         expected_id = self.capabilities.get("device_id")
-        def work():
-            cancel = self.cancel
-            self.session = prepare_capture(
-                host, hostname, directory, number, target, mode, seconds, expected_id, cancel, self._emit,
-                read_capabilities=get_capabilities, check_capture=check_wand, recollect=recollect,
-                session_factory=CaptureSession,
-            )
-            return self.session.run(cancel)
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
 
-        self._start("采集", work)
+        def work(cancel, emit):
+            session = access.prepare_capture(
+                host, hostname, directory, number, target, mode, seconds, expected_id, cancel, emit,
+                recollect=recollect, lifetime=lifetime,
+            )
+            emit("session", session=session)
+            return session.run(cancel)
+
+        self._start("采集", work, with_events=True)
 
     def _history(self, number):
         self._select(number)
@@ -553,13 +548,19 @@ class TrainingCapture:
             chosen = filedialog.askdirectory(title="选择要转换的第二版数据目录")
             if not chosen:
                 return
-            source = Path(chosen)
-        parent = DATA_ROOT if BUNDLE else source.parent
+            try:
+                source = self.session_path(chosen)
+            except ValueError as error:
+                self._error(str(error))
+                return
+        parent = self.storage if self.simulated else (DATA_ROOT if BUNDLE else source.parent)
         destination = parent / (source.name + "-smooth-v3-" + datetime.now().strftime("%m%d-%H%M%S"))
-        def work():
-            data.migrate_v2(source, destination, max_seconds=seconds, cancel=self.cancel, emit=self._emit)
+
+        def work(cancel, emit):
+            data.migrate_v2(source, destination, max_seconds=seconds, cancel=cancel, emit=emit)
             return str(destination)
-        self._start("旧数据转换", work)
+
+        self._start("旧数据转换", work, with_events=True)
 
     def _restore(self):
         try:
@@ -598,22 +599,24 @@ class TrainingCapture:
         expected_id = (self.capabilities or {}).get("device_id")
         self.trial_info.set("电脑模型试练 · 正在核对模型和设备")
 
-        def work():
-            cancel = self.cancel
-            self.session = prepare_trial(
-                host, hostname, directory, number, selected, seconds, expected_id, cancel, self._emit,
-                read_capabilities=get_capabilities, session_factory=TrialSession,
-            )
-            return self.session.run(cancel)
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
 
-        self._start("试练", work)
+        def work(cancel, emit):
+            session = access.prepare_trial(
+                host, hostname, directory, number, selected, seconds, expected_id, cancel, emit, lifetime=lifetime,
+            )
+            emit("session", session=session)
+            return session.run(cancel)
+
+        self._start("试练", work, with_events=True)
 
     def _choose_model(self):
         chosen = filedialog.askopenfilename(title="选择诊断模型的 training-result.json", filetypes=[("训练结果", "*.json")])
         if chosen:
             try:
-                manifest = validate_model_package(Path(chosen))
-                self.diagnostic_path = Path(chosen)
+                path = self.session_path(chosen)
+                manifest = validate_model_package(path)
+                self.diagnostic_path = path
                 self.trial_info.set(f"诊断模型：{self.diagnostic_path.parent.name} · {manifest['preprocess_id']} · 不改变上传选择")
                 self.refresh()
             except (ValueError, RuntimeError, OSError) as error:
@@ -684,7 +687,9 @@ class TrainingCapture:
     def _poll(self):
         latest = None
         for event, payload in pending(self.events, 500):
-            if event == "frames":
+            if event == "session":
+                self.session = payload["session"]
+            elif event == "frames":
                 self.live_frames = payload["frames"]
                 self.live_filtered = payload.get("filtered_frames", [])
                 self.live_initial = payload.get("initial_state")
@@ -761,7 +766,7 @@ class TrainingCapture:
                     return
                 if self.pending_action:
                     action, self.pending_action = self.pending_action, None
-                    self.root.after(0, action)
+                    self._after_device(0, action)
 
         if latest and self.view_mode == "live":
             self.trace.set_data(self.live_frames, filtered_frames=self.live_filtered or None,
@@ -844,7 +849,7 @@ class TrainingCapture:
         value = self.directory.get().strip()
         if not value:
             raise ValueError("请选择本轮手势目录")
-        directory = round_directory(value)
+        directory = self.sample_directory(value)
         target = int(self.target.get())
         if target < 1:
             raise ValueError("采集次数必须是正整数")
@@ -902,9 +907,17 @@ class TrainingCapture:
             self.root.geometry(f"{self.root.winfo_width()}x900")
 
     def _browse(self):
-        choose_directory(self.root, self.directory, "选择本轮手势目录")
+        if not self.simulated:
+            choose_directory(self.root, self.directory, "选择本轮手势目录")
+            return
+        choice = filedialog.askdirectory(parent=self.root, title="选择模拟手势目录", initialdir=self.storage)
+        if choice:
+            try:
+                self.directory.set(str(self.session_path(choice)))
+            except ValueError as error:
+                self._error(str(error))
 
-    def _start(self, name, operation):
+    def _start(self, name, operation, *, with_events=False):
         if self._finder or self._device_job_active or self._view_thread is not None:
             self._error("请先完成设备操作或关闭“查看运动数据”。")
             return
@@ -927,4 +940,14 @@ class TrainingCapture:
             self.progress.set(0)
             self.progressbar.configure(mode="indeterminate")
             self.progressbar.start(20)
-        self.worker = start_capture_job(name, operation, self.cancel, self._emit)
+        cancel, mailbox, generation = self.cancel, self.events, self._device_generation
+
+        def emit(event, **payload):
+            self._emit(event, mailbox=mailbox, generation=generation, **payload)
+
+        def run():
+            if cancel.is_set():
+                return None
+            return operation(cancel, emit) if with_events else operation()
+
+        self.worker = start_capture_job(name, run, cancel, emit)

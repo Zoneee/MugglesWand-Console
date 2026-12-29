@@ -1,5 +1,6 @@
 """Device operations selected by the Console when it starts a session."""
 
+from contextlib import nullcontext
 import json
 import webbrowser
 from threading import Lock
@@ -22,7 +23,7 @@ class DeviceAccess:
     client = check = get_capabilities = unavailable
     discover = find_at = verify = find_reconnected = unavailable
     observe_motion = terminal = network_check = read_password = open_web = install_firmware = unavailable
-    prepare_capture = prepare_trial = unavailable
+    prepare_capture = prepare_trial = build_firmware = unavailable
 
     def remember(self, wand, path):
         """Persist a verified address when the backend uses device history."""
@@ -83,14 +84,25 @@ class RealDeviceAccess(DeviceAccess):
         hostname, port = address(host)
         return webbrowser.open("http://" + (f"[{hostname}]" if ":" in hostname else hostname) + f":{port}/")
 
-    def prepare_capture(self, *args, **kwargs):
-        return prepare_capture(*args, read_capabilities=self.get_capabilities, check_capture=self.check, **kwargs)
+    def prepare_capture(self, *args, lifetime, **kwargs):
+        lifetime.check()
+        session = prepare_capture(*args, read_capabilities=self.get_capabilities,
+                                  check_capture=lambda host: self.check(host, cancel=lifetime.cancel), **kwargs)
+        session.lifetime = lifetime
+        return session
 
-    def prepare_trial(self, *args, **kwargs):
-        return prepare_trial(*args, read_capabilities=self.get_capabilities, **kwargs)
+    def prepare_trial(self, *args, lifetime, **kwargs):
+        lifetime.check()
+        session = prepare_trial(*args, read_capabilities=self.get_capabilities, **kwargs)
+        session.lifetime = lifetime
+        return session
 
-    def install_firmware(self, *args, **kwargs):
-        return upgrade_flow.install(*args, **kwargs)
+    def build_firmware(self, *args, **kwargs):
+        return upgrade_flow.build(*args, **kwargs)
+
+    def install_firmware(self, *args, lifetime, **kwargs):
+        lifetime.check()
+        return upgrade_flow.install(*args, write_guard=lifetime.write, **kwargs)
 
 
 class _SimulationClient(DeviceClient):
@@ -102,7 +114,8 @@ class _SimulationClient(DeviceClient):
     def _exchange(self, method, path, body, headers):
         if self.lifetime:
             self.lifetime.check()
-        return self.access.exchange(method, path, body)
+        with self.lifetime.write() if self.lifetime and method != "GET" else nullcontext():
+            return self.access.exchange(method, path, body)
 
 
 class SimulationDeviceAccess(DeviceAccess):

@@ -318,7 +318,7 @@ class AppTests(CenterFixture):
         self.pump(lambda: a.linked and not a._device_job_active and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
-        with patch("console.ui.pages.device_interaction.run_network_check", return_value=None) as run:
+        with patch("console.device.access.run_network_check", return_value=None) as run:
             a._network_check("measure")
             self.pump(lambda: not a._device_job_active)
             run.assert_called_once()

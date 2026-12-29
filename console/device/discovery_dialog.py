@@ -8,7 +8,7 @@ from console.device import wand_discovery as discovery
 
 
 class FindWand(tk.Toplevel):
-    def __init__(self, parent, accept, close, *, check_revision, cache_path):
+    def __init__(self, parent, accept, close, *, check_revision, cache_path, access):
         super().__init__(parent)
         self.withdraw()
         self.title("查找魔杖")
@@ -16,7 +16,7 @@ class FindWand(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.bind("<Escape>", lambda _: self.cancel())
         self.accept, self.close = accept, close
-        self.check_revision, self.cache_path = check_revision, cache_path
+        self.check_revision, self.cache_path, self.access = check_revision, cache_path, access
         self.stop = threading.Event()
         self.messages = queue.SimpleQueue()
         self.devices = ()
@@ -57,7 +57,8 @@ class FindWand(tk.Toplevel):
         self.manual_button.pack(side="right", before=self.cancel_button)
         direct = ttk.Frame(body, style="Card.TFrame")
         direct.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(direct, text="检查魔杖热点 192.168.4.1",
+        if self.access.mode == "real":
+            ttk.Button(direct, text="检查魔杖热点 192.168.4.1",
                    command=lambda: self._check_ip(discovery.AP_IP)).pack(side="left")
         self.ip_entry = ttk.Entry(direct, width=20)
         self.ip_entry.pack(side="left", padx=(16, 5))
@@ -107,14 +108,14 @@ class FindWand(tk.Toplevel):
         self.devices=()
         self.note=""
         path=self.cache_path
-        self._run(lambda cancel,progress:discovery.discover(cancel,progress,path=path))
+        self._run(lambda cancel,progress:self.access.discover(cancel,progress,path=path))
 
     def _check_ip(self, ip):
         self.title_line.configure(text="正在检查指定 IP")
         self.detail.configure(text="请确认电脑已连接相应的 Wi-Fi。")
         self.devices = ()
         self.note = ""
-        self._run(lambda cancel, progress: discovery.find_at(ip, cancel, progress, path=self.cache_path))
+        self._run(lambda cancel, progress: self.access.find_at(ip, cancel, progress, path=self.cache_path))
 
     def _selected(self, _event=None):
         selected=self.listing.selection()
@@ -137,7 +138,7 @@ class FindWand(tk.Toplevel):
         self.title_line.configure(text=f"已找到 {wand.title}    {wand.ip}")
         self.detail.configure(text="正在核对设备…")
         revision=self.check_revision
-        self._run(lambda cancel,progress:discovery.verify(wand,cancel,progress,check_revision=revision))
+        self._run(lambda cancel,progress:self.access.verify(wand,cancel,progress,check_revision=revision))
 
     def _display(self, result):
         self.devices,self.note=result.devices,result.note
