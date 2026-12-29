@@ -80,7 +80,6 @@ class NetworkHistory:
         self.device_id = ""
         self.capabilities = {}
         self.dropped = 0
-        self.next_run = 0
 
     def select(self, identity, capabilities):
         if self.device_id != identity:
@@ -101,10 +100,8 @@ class NetworkHistory:
                 for kind, row in self.rows if kind == "event"}
 
     def start_measurement(self, snapshot):
-        self.next_run += 1
         status = snapshot["status"]
-        run = dict(run_id=self.next_run, started=snapshot["time"],
-                   boot_id=status["boot_id"], mode=status["mode"])
+        run = dict(started=snapshot["time"], boot_id=status["boot_id"], mode=status["mode"])
         self.append("measurement", run)
         return run
 
@@ -118,13 +115,12 @@ class NetworkHistory:
         runs = {}
         for kind, row in self.rows:
             if kind == "measurement":
-                runs.setdefault(row["run_id"], dict(row, samples=[]))
+                runs.setdefault(id(row), dict(row, samples=[]))
             elif kind == "sample":
                 run, sample = row
-                runs.setdefault(run["run_id"], dict(run, samples=[]))["samples"].append(sample)
+                runs.setdefault(id(run), dict(run, samples=[]))["samples"].append(sample)
         return dict(
             device_id=self.device_id, capabilities=self.capabilities,
-            dropped=self.dropped,
             snapshots=[row for kind, row in self.rows if kind == "snapshot"],
             events=[row for kind, row in self.rows if kind == "event"],
             measurements=list(runs.values()),

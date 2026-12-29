@@ -117,9 +117,10 @@ class NetworkPanel(ttk.Frame):
             f"运行 {diag.clock_ms(n['uptime_ms'])}    意外断线 {n['losses']} 次    最近原因 {diag.reason(n)}"
             f"    上次恢复 {recovery}    设备 {identifier}")
         missing = max(0, n["latest_seq"]-cursor)
+        dropped = f"已从本次会话移除最早 {self.history.dropped} 条。" if self.history.dropped else ""
         self.message.set(f"本次启动已读 {len(events)} 条，待更新 {missing} 条。"
                          + ("事件队列有缺口。" if n.get("queue_overflow") else "")
-                         + "电脑会话内至多 2000 条，需留存请主动导出。")
+                         + dropped + "电脑会话内至多 2000 条，需留存请主动导出。")
 
     def begin(self, operation):
         self.cancel.set()

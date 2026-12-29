@@ -130,7 +130,9 @@ class DiagnosticHistoryTests(unittest.TestCase):
             self.assertFalse(path.exists())
             diag.export_report(path, report)
             saved = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["dropped"], 17)
+            self.assertEqual(set(saved), {"tool", "exported_at", "device_id", "capabilities",
+                                          "snapshots", "events", "measurements"})
+            self.assertEqual(set(saved["measurements"][0]), {"started", "boot_id", "mode", "samples"})
             self.assertNotIn("secret", str(saved))
         log.select("different", {})
         self.assertFalse(log.rows)
