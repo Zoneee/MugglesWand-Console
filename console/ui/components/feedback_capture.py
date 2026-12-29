@@ -98,12 +98,38 @@ def _windows_client(window, width, height):
 
 
 
+class _Extension(C.Structure):
+    _fields_ = [("name", C.c_char_p), ("global_id", C.c_int)]
+
+
+class _ProtocolRequest(C.Structure):
+    _fields_ = [("count", C.c_size_t), ("extension", C.POINTER(_Extension)),
+                ("opcode", C.c_uint8), ("is_void", C.c_uint8)]
+
+
+class _IOVector(C.Structure):
+    _fields_ = [("base", C.c_void_p), ("length", C.c_size_t)]
+
+
+_COMPOSITE = _Extension(b"Composite", 0)
+
+
+def _composite_request(send, connection, opcode, payload):
+    """Send one fixed-size Composite request using the base XCB library."""
+    data = C.create_string_buffer(payload)
+    request = _ProtocolRequest(1, C.pointer(_COMPOSITE), opcode, 1)
+    # XCB may use the two vectors immediately preceding the payload.
+    vectors = (_IOVector * 3)()
+    vectors[2] = _IOVector(C.addressof(data), len(payload))
+    return send(connection, 1, C.byref(vectors, 2 * C.sizeof(_IOVector)), C.byref(request))
+
+
+
 def _x11_client(display, window, width, height):
     """Read a window-backed Composite pixmap, never X11 screen pixels."""
     if sys.byteorder != "little":
         raise OSError("Unsupported X11 pixel layout")
     xcb = C.CDLL("libxcb.so.1")
-    composite = C.CDLL("libxcb-composite.so.0")
     libc = C.CDLL("libc.so.6")
 
     ptr, u32, u8 = C.c_void_p, C.c_uint32, C.c_uint8
@@ -113,8 +139,8 @@ def _x11_client(display, window, width, height):
     connection_error = signature(xcb, "xcb_connection_has_error", C.c_int, ptr)
     generate = signature(xcb, "xcb_generate_id", u32, ptr)
     free = signature(libc, "free", None, ptr)
-    redirect = signature(composite, "xcb_composite_redirect_window_checked", u32, ptr, u32, u8)
-    pixmap_name = signature(composite, "xcb_composite_name_window_pixmap_checked", u32, ptr, u32, u32)
+    extension_data = signature(xcb, "xcb_get_extension_data", ptr, ptr, C.POINTER(_Extension))
+    send = signature(xcb, "xcb_send_request", u32, ptr, C.c_int, ptr, C.POINTER(_ProtocolRequest))
     request = signature(xcb, "xcb_get_image", u32, ptr, u8, u32,
                         C.c_int16, C.c_int16, C.c_uint16, C.c_uint16, u32)
     reply = signature(xcb, "xcb_get_image_reply", ptr, ptr, u32, ptr)
@@ -125,15 +151,20 @@ def _x11_client(display, window, width, height):
     try:
         if connection_error(connection):
             raise OSError("X11 connection unavailable")
+        extension = extension_data(connection, C.byref(_COMPOSITE))
+        if not extension or not C.string_at(extension + 8, 1)[0]:
+            raise OSError("X11 Composite extension unavailable")
         pixmap = generate(connection)
-        error = check(connection, pixmap_name(connection, window, pixmap))
+        name_window = struct.pack("=4xII", window, pixmap)
+        error = check(connection, _composite_request(send, connection, 6, name_window))
         if error:
             free(error)
             # Use a temporary automatic redirect only when a compositor has
             # not already created a backing pixmap. Disconnect releases it.
-            error = check(connection, redirect(connection, window, 0))
+            automatic_redirect = struct.pack("=4xIB3x", window, 0)
+            error = check(connection, _composite_request(send, connection, 1, automatic_redirect))
             if not error:
-                error = check(connection, pixmap_name(connection, window, pixmap))
+                error = check(connection, _composite_request(send, connection, 6, name_window))
             if error:
                 free(error)
                 raise OSError("X11 window backing pixmap unavailable")

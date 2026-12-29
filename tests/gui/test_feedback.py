@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 from console.diagnostics.feedback import SCREENSHOT_MISSING, UNKNOWN, FeedbackStore
-from console.ui.components.feedback_capture import MASK
+from console.ui.components.feedback_capture import MASK, _grab_client
 from console.ui.pages.feedback import _public_regions
 from tests.fixtures.center import CenterFixture
 
@@ -281,6 +281,11 @@ class FeedbackGui(CenterFixture):
         self.root.geometry("1150x850+0+0")
         self.pump()
         row = self.hotkey(self.root)
+        if row["screenshot"] != "saved":
+            # Reveal the native error only in this isolated test, while the
+            # exported record keeps a privacy-preserving status.
+            with _grab_client(self.root, self.root.winfo_width(), self.root.winfo_height()) as native:
+                self.assertIsNotNone(native.getbbox())
         self.assertEqual(row["screenshot"], "saved")
         with Image.open(BytesIO(base64.b64decode(row["png"]))) as image:
             self.assertEqual(image.size, (self.root.winfo_width(), self.root.winfo_height()))
