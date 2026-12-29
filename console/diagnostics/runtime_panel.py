@@ -1,6 +1,7 @@
 """Read-only runtime viewer. Real operations are delegated to the binding page."""
 import datetime
 import json
+from pathlib import Path
 import threading
 import time
 import tkinter as tk
@@ -301,7 +302,7 @@ class RuntimePanel:
         content=("\n".join(f"{r['device_id']} {r['boot_id']}:{r['seq']}  "+"  ".join(log.fields(r)) for r in rows)
                  if path.lower().endswith(".txt") else json.dumps(report,ensure_ascii=False,indent=2))
         try:
-            self.app.session_path(path).write_text(content,encoding="utf-8")
+            self.app.session_path(Path(path)).write_text(content,encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
         except (OSError, ValueError) as exc:
             self.note.set(f"导出失败 · {exc}")
