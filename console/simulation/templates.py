@@ -1,6 +1,5 @@
 """Offline template rehearsal, with a separate optional Alpha matcher."""
 from hashlib import sha256
-from importlib import import_module
 import math
 import re
 
@@ -95,18 +94,16 @@ def _reference_frames(count, peak, *, reverse=False):
 
 def match_example(slot, seconds):
     """Run the actual optional #25 implementation on independent samples."""
-    module = "console.inference.alpha_trajectory"
     try:
-        engine = import_module(module)
+        from console.inference.alpha_trajectory import GYRO_FRAME, Template, TemplateMatcher, project_window
     except ModuleNotFoundError as error:
-        if error.name != module:
+        if error.name != "console.inference.alpha_trajectory":
             raise
         raise ValueError("实际模板匹配未接入本构建（#25）；没有识别结果。") from error
-    options = dict(gyro_frame=engine.GYRO_FRAME, units="rad/s", complete=True,
+    options = dict(gyro_frame=GYRO_FRAME, units="rad/s", complete=True,
                    max_seconds=validate_seconds(seconds))
-    matcher = engine.TemplateMatcher([
-        engine.Template(slot, "顺向样本", engine.project_window(_reference_frames(41, 1.2), **options)),
-        engine.Template((slot + 1) % 13, "反向样本",
-                        engine.project_window(_reference_frames(41, 1.2, reverse=True), **options)),
+    matcher = TemplateMatcher([
+        Template(slot, "顺向样本", project_window(_reference_frames(41, 1.2), **options)),
+        Template((slot + 1) % 13, "反向样本", project_window(_reference_frames(41, 1.2, reverse=True), **options)),
     ])
     return matcher.match_window(_reference_frames(57, 0.95), **options)

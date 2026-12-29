@@ -83,6 +83,11 @@ class LocalMotion:
 class SimulatedCapture(LocalMotion, CaptureSession):
     """Use the production validation, preview, acceptance and archive code."""
 
+    def _finish_manual(self, reason="", interrupted=False):
+        if reason and not interrupted and motion_length(self.gesture) > self.max_seconds * 100:
+            self.invalid_reasons.append(f"模拟动作在 {self.max_seconds:g} 秒上限内尚未结束")
+        super()._finish_manual(reason, interrupted)
+
 
 class DemoInference:
     """Fixed answer for exercising the trial UI, with no inference runtime."""

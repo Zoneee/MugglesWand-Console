@@ -15,6 +15,7 @@ from console.device import center_device, probe, wand_discovery as discovery
 from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice
 from console.device.session import DeviceSession, Features, report_for
 from console.diagnostics import network_diagnostics, runtime_log
+from console.firmware import upgrade_flow
 from console.simulation.motion import SimulatedCapture, SimulatedTrial, sample
 from console.simulation.scenarios import FAULTS, PRESET_FAULTS, SCENARIOS
 from console.simulation.state import SimulatedWand, initial_config
@@ -616,7 +617,7 @@ class SimulatedOperations:
                 target = dict(id=wand.device_id, boot=wand.boot, caps=caps,
                               bindings=deepcopy(self._bindings(wand)), settings=self._settings(wand))
             else:
-                target = upgrade.flow.capture_device(client, identity)
+                target = upgrade_flow.capture_device(client, identity)
             route = "模拟家庭 Wi-Fi" if wand.mode == "sta" else "模拟专用热点"
             return target, route
 

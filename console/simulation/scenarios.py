@@ -28,4 +28,4 @@ FAULTS = {
 
 # Fault presets arm the failure. Network loss and an address change are
 # triggered by the panel after the normal connection has been established.
-PRESET_FAULTS = frozenset(FAULTS) - {"network_loss", "binding_conflict"}
+PRESET_FAULTS = frozenset(SCENARIOS.keys() & FAULTS.keys()) - {"network_loss"}
