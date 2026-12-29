@@ -1,4 +1,5 @@
 """Run the existing Console suites, reporting tests that need separate public sources."""
+import argparse
 from pathlib import Path
 import sys
 import unittest
@@ -23,32 +24,50 @@ def flatten(suite):
             yield entry
 
 
-def main():
+def stable_id(test: unittest.TestCase) -> str:
+    return test.id().split(".", 2)[2] if test.id().startswith("tests.") else test.id()
+
+
+def collect(directory: Path, *, with_companion: bool = False) -> unittest.TestSuite:
+    excluded = set() if with_companion else FIRMWARE_TESTS | {"test_training"}
+    suite = unittest.TestSuite()
+    for path in sorted(directory.rglob("test_*.py")):
+        if "fixtures" in path.relative_to(directory).parts or path.stem in excluded:
+            continue
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+        for test in flatten(unittest.TestLoader().loadTestsFromName(module)):
+            identifier = stable_id(test)
+            if not any(identifier == name or identifier.startswith(name + ".") for name in excluded):
+                suite.addTest(test)
+    return suite
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--collect", action="store_true", help="list selected test IDs")
+    parser.add_argument("--with-companion", action="store_true", help="include firmware and trainer tests")
+    parser.add_argument("--allow-headless", action="store_true", help="allow explicit Tk display skips")
+    args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     directory = ROOT / "tests"
-    loader = unittest.TestLoader()
-    missing = FIRMWARE_TESTS | {"test_training"}
-    print("Console-only test run. Tests requiring the companion firmware or training checkout:", flush=True)
-    for name in sorted(missing):
-        print(f"  {name}", flush=True)
-    print("The Windows ZIP smoke separately opens the Console, trains on CPU and tests the model protocol on loopback.",
-          flush=True)
+    suite = collect(directory, with_companion=args.with_companion)
+    if args.collect:
+        for item in sorted(stable_id(test) for test in flatten(suite)):
+            print(item)
+        return 0 if suite.countTestCases() else 1
+    if not args.with_companion:
+        print("Console-only test run. Tests requiring the companion firmware or training checkout:", flush=True)
+        for name in sorted(FIRMWARE_TESTS | {"test_training"}):
+            print(f"  {name}", flush=True)
+        print("The Windows ZIP smoke exercises the GUI, CPU training, inference and model install on loopback.",
+              flush=True)
 
-    suite = unittest.TestSuite()
-    for path in sorted(directory.glob("test_*.py")):
-        if path.stem in missing:
-            continue
-        for test in flatten(loader.discover(str(directory), pattern=path.name)):
-            identifier = test.id()
-            if not any(identifier == name or identifier.startswith(name + ".") for name in missing):
-                suite.addTest(test)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful() or result.testsRun == 0:
         return 1
-    if any("Tk display unavailable" in reason for _, reason in result.skipped):
-        if "--allow-headless" not in sys.argv:
-            print("GUI tests did not run. Provide a display or use xvfb-run.", file=sys.stderr)
-            return 1
+    if any("Tk display unavailable" in reason for _, reason in result.skipped) and not args.allow_headless:
+        print("GUI tests did not run. Provide a display or use xvfb-run.", file=sys.stderr)
+        return 1
     return 0
 
 

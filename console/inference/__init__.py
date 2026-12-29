@@ -1,0 +1,1 @@
+"""Console inference implementation."""

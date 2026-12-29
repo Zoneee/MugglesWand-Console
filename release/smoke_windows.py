@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 from hashlib import sha256
+from math import isfinite
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,11 +13,12 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import patch
 
 
 def seed_samples(directory, count=5):
-    from dataset_v3 import save_attempt, validate_dataset
-    from preprocessing_v3 import Filter
+    from console.storage.dataset_v3 import save_attempt, validate_dataset
+    from console.capture.preprocessing_v3 import Filter
 
     directory.mkdir(parents=True)
     for label in range(13):
@@ -196,21 +198,35 @@ def sample_fingerprint(directory):
             for path in directory.glob("*.csv")}
 
 
-def exercise(bundle, release_zip, missing_launcher, shell, report):
+def open_offline_manual(manual, browser, profile):
+    command = [str(browser), "--headless", "--disable-gpu", "--disable-background-networking",
+               "--no-first-run", "--no-default-browser-check", "--proxy-server=127.0.0.1:9",
+               f"--user-data-dir={profile}", "--dump-dom", manual.as_uri()]
+    page = subprocess.run(command, check=True, capture_output=True, timeout=60).stdout.decode("utf-8")
+    for phrase in ("魔杖控制中心使用手册", "安装个人模型与回读", "问题排查与导出诊断"):
+        if phrase not in page:
+            raise RuntimeError(f"Offline browser omitted guide content: {phrase}")
+    print("offline_manual_loaded=1", flush=True)
+
+
+def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     sys.addaudithook(loopback_only)
     # The test controller imports the extracted client and capture modules.
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
-    from app_paths import DATA_ROOT, app_data
-    from model_package import validate_model_package
-    from training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
-    from workflow import atomic_json
+    from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
+    from console.storage import paths
+    from console.inference.model_runtime import InferenceClient
+    from console.models.model_package import validate_model_package
+    from console.training.training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
+    from console.training.workflow import atomic_json
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     from model_install_probe import exercise_protocol
 
     user = windows_ui()
     missing_runtime_guide(user, missing_launcher)
     asset = TrainingAsset.read(bundle / MANIFEST)
+    open_offline_manual(USER_GUIDE, browser, report.parent / "manual-browser-profile")
     cache = app_data() / "training"
     installed = component_root(asset, cache)
     window_map = app_data() / "windows-ci-window.json"
@@ -364,12 +380,29 @@ def exercise(bundle, release_zip, missing_launcher, shell, report):
                        if line.startswith("System Visual C++ runtime: "))
         check_system_runtime(json.loads(runtime), require_cpp=True)
         print(f"trainer_system_modules={runtime}", flush=True)
+    # The controller is not frozen. Select the embedded interpreter's normal
+    # script loader while retaining paths from the extracted Console tree.
+    with patch.object(paths, "BUNDLE", bundle):
+        inference = InferenceClient(result, python=installed / "python/python.exe")
+        try:
+            recipe = json.loads((result.parent / package["recipe_file"]).read_bytes())
+            features = recipe["samples"][0]["features"]
+            prediction = inference.infer(features)
+        finally:
+            inference.close()
+    if (inference.bundle_hash != package["model_bundle_sha256"] or
+            prediction["prediction"] not in range(13) or len(prediction["scores"]) != 13 or
+            not all(map(isfinite, prediction["scores"])) or
+            not (CONSOLE_SCRIPTS / "console").is_dir()):
+        raise RuntimeError("Offline inference returned an invalid result from the extracted package")
+    print(f"offline_inference_model={inference.bundle_hash}", flush=True)
     protocol = exercise_protocol(result)
     print(json.dumps({"model_install_probe": protocol}), flush=True)
     atomic_json(report, {
         **dict.fromkeys(("gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
                          "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
-                         "offline_restart", "offline_training", "model_protocol"), "passed"),
+                         "offline_restart", "offline_training", "offline_inference",
+                         "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
     })
 

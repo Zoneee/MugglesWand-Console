@@ -1,0 +1,32 @@
+"""Shared Tk widget styles for capture, training and device pages."""
+from tkinter import Misc, ttk
+
+
+def install(root: Misc) -> None:
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=("Noto Sans CJK SC", 10), background="#f1f5f9", foreground="#233044")
+    style.configure("TEntry", fieldbackground="white", padding=5)
+    style.configure("TSpinbox", fieldbackground="white", padding=5)
+    style.configure("TCombobox", fieldbackground="white", padding=4)
+    style.configure("TButton", padding=(10, 5), background="#e2e8f0", borderwidth=0)
+    style.map("TButton", background=[("active", "#dbeafe")], foreground=[("disabled", "#94a3b8")])
+    style.configure("Capture.TButton", padding=(8, 2), background="#dbeafe", foreground="#1d4ed8")
+    style.configure("Trace.TButton", padding=(7, 2), background="#ede9fe", foreground="#6d28d9")
+    style.configure("Primary.TButton", background="#2563eb", foreground="white")
+    style.map("Primary.TButton", background=[("disabled", "#dbe3f0"), ("active", "#1d4ed8")], foreground=[("disabled", "#94a3b8")])
+    style.configure("Save.TButton", background="#dcfce7", foreground="#166534")
+    style.configure("Retry.TButton", background="#ffedd5", foreground="#9a3412")
+    style.configure("Card.TFrame", background="white")
+    style.configure("Card.TLabel", background="white")
+    style.configure("Title.TLabel", font=("Noto Sans CJK SC", 18, "bold"))
+    style.configure("Section.TLabel", font=("Noto Sans CJK SC", 11, "bold"), background="white")
+    style.configure("Count.TLabel", font=("Noto Sans CJK SC", 19, "bold"), background="white", foreground="#2563eb")
+    style.configure("Phase.TLabel", font=("Noto Sans CJK SC", 13, "bold"), background="white", foreground="#1d4ed8")
+    style.configure("Muted.TLabel", foreground="#64748b")
+    style.configure("CardMuted.TLabel", background="white", foreground="#64748b")
+    style.configure("Success.TLabel", foreground="#15803d", background="#f0fdf4")
+    style.configure("Warning.TLabel", foreground="#9a3412", background="#fff7ed")
+    style.configure("Error.TLabel", foreground="#b91c1c", background="#fef2f2")
+    style.configure("Selected.TLabel", background="#dbeafe", foreground="#1d4ed8")
+    style.configure("TProgressbar", background="#2563eb", troughcolor="#e2e8f0", borderwidth=0)

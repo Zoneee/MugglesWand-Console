@@ -23,7 +23,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
+from build_manual import GUIDE, SOURCE as MANUAL_SOURCE, build as build_manual, render as render_manual
+from console.training.training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
 from windows_native import build_launcher, is_runtime, stage_system_runtime
 
 RELEASE = ROOT / "release"
@@ -65,12 +66,16 @@ def source_paths():
     return sorted(
         ROOT / name for name in tracked.decode("utf-8").split("\0") if name
         and (Path(name).parent == Path(".") and name.endswith(".py") and name not in SOURCE_ONLY
-             or name.startswith("assets/"))
+             or name.startswith("assets/")
+             or name.startswith("console/") and name.endswith(".py"))
     )
 
 
 def package_fingerprint():
+    _, manual_images = render_manual(MANUAL_SOURCE)
     paths = [*source_paths(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
+             RELEASE / "build_manual.py", MANUAL_SOURCE,
+             *(MANUAL_SOURCE.parent / image for image in manual_images),
              RELEASE / "windows-inputs.json", Path(__file__).resolve(),
              RELEASE / "console_launcher.c", RELEASE / "windows_native.py",
              *sorted((RELEASE / "pyinstaller-hooks").glob("hook-*.py"))]
@@ -215,14 +220,19 @@ def validate_package_members(names, *, training=False):
     allowed = {"python", "licenses", COMPONENT.lower()} if training else {
         "program", "project", "licenses", "bundle.json", MANIFEST.lower(), "muggleswand-console.exe",
     }
+    ota_helpers = PurePosixPath("project", CONSOLE.as_posix().lower(), "console/firmware")
     for name in names:
         path = PurePosixPath(name.lower())
+        parts = path.parts
+        if not training and (path == ota_helpers or path.parent == ota_helpers and path.suffix == ".py"):
+            # This exact namespace contains the Console's Python OTA client.
+            parts = (*parts[:len(ota_helpers.parts) - 1], *parts[len(ota_helpers.parts):])
         if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in allowed
                 or is_runtime(path.name)
                 or any(part in {"2.firmware", "firmware", "platformio", ".pio", "libdeps", "esptool"}
                        or part.startswith(("platformio-", "toolchain-xtensa", "toolchain-riscv",
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
-                       for part in path.parts)
+                       for part in parts)
                 or path.suffix in {".bin", ".elf", ".obj", ".lib", ".whl"}
                 or (training and path.suffix == ".exe"
                     and path.as_posix() not in {"python/python.exe", "python/pythonw.exe"})
@@ -315,6 +325,16 @@ def stage_training(inputs, work, commit, output):
     return asset, requirements, python_home / "LICENSE.txt"
 
 
+def stage_console_sources(scripts: Path) -> None:
+    scripts.mkdir(parents=True)
+    for path in source_paths():
+        destination = scripts / path.relative_to(ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+
+    build_manual(scripts / GUIDE, copy_images=True)
+
+
 def stage_console(inputs, work, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
     from dataclasses import asdict
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
@@ -329,11 +349,7 @@ def stage_console(inputs, work, asset, training_imports, python_license, *, test
     (work / "dist/MugglesWand-Console").rename(bundle / "program")
     project = bundle / "project"
     scripts = project / CONSOLE
-    scripts.mkdir(parents=True)
-    for path in source_paths():
-        destination = scripts / path.relative_to(ROOT)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
+    stage_console_sources(scripts)
 
     data_source = stage_defaults(inputs["default_data"], project)
     notices = bundle / "licenses"

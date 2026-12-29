@@ -2,6 +2,10 @@
 
 这是 MugglesWand 的 Python 桌面工具仓库。它独立维护界面、设备客户端、采集与训练调度、光绘素材及测试。内置 Web 控制台随魔杖固件维护。
 
+- [普通用户使用手册](docs/user-guide.md) · Windows 启动、魔杖连接、训练、模型安装和备份。
+- [调试速查](docs/diagnostic-quick-start.md) · 连接、任务恢复和诊断导出。
+- [开发说明](docs/development.md) · 模块、测试和双包构建。
+
 ## 在主工程中使用
 
 完整运行需要配套的 MugglesWand 主工程和固件源码。请在已经引用此子模块的主工程根目录执行以下命令。
@@ -290,7 +294,7 @@ python3 3.Software/4.GestureTrainer/setup_env.py
 运行测试：
 
 ```bash
-python3 -m unittest discover -s 3.Software/4.GestureTrainer/tests -v
+python3 3.Software/4.GestureTrainer/release/check_console.py --with-companion
 ```
 
 图形测试需要可用的桌面显示。测试使用临时目录及本地模拟服务，不连接魔杖。固件共享向量测试使用本机 C++ 编译器。模型、配方与固件各有摘要；模型包自身完整性与当前数据是否过期分开检查。
@@ -299,15 +303,15 @@ python3 -m unittest discover -s 3.Software/4.GestureTrainer/tests -v
 
 ## Windows x64 Console
 
-下载 `MugglesWand-Console-windows-x64.zip`，完整解压后双击根目录的 `MugglesWand-Console.exe`。界面、采集、局域网设备管理和模型上传随 Console 提供。个人样本、训练结果和设备任务记录保存在 `%LOCALAPPDATA%\MugglesWand`。
+下载 `MugglesWand-Console-windows-x64.zip`，完整解压后双击根目录的 `MugglesWand-Console.exe`。界面、采集、局域网设备管理和模型上传随 Console 提供。打开左下角「使用帮助」即可阅读包内的离线手册。个人样本、训练结果和设备任务记录保存在 `%LOCALAPPDATA%\MugglesWand`。
 
 - 有兼容的 Visual C++ x64 运行库时可以直接打开。启动器发现缺失或不兼容时会给出微软官方下载入口。请自行运行安装程序、阅读条款，并按 Windows 的提示确认。 [微软 x64 官方安装包](https://aka.ms/vc14/vc_redist.x64.exe)
 - 首次在「手势训练 → 模型训练」点击「开始训练」时，Console 显示实际下载量，从当前版本的 GitHub Release 获取 `MugglesWand-Training-windows-x64.zip`。校验长度和 SHA-256、解包及 CPU 自检完成后，自动继续本次训练。
 - 训练组件解压在本机用户目录。相同版本在断网或重启后可继续训练，无需安装 Python、全局 pip 或 Visual Studio。下载中断、校验失败或取消后，可以再次点击「开始训练」，已保存的样本可继续使用。
-- 基础固件由设备提供方单独发放。设备需要更新时，在「模型与固件」选择本地 `.bin`，核对目标、安装并复连回读。训练后点击「上传本轮模型」，支持模型安装 v1 的设备会接收 MWM1 模型并返回活动摘要。遇到不支持该协议的固件，Console 会提示使用本地固件文件更新。中断后可点击「继续模型安装」，Console 会先读回设备状态，再确认如何继续。
+- 基础固件由设备提供方单独发放。设备需要更新时，在「模型与固件」选择本地 `.bin`，核对目标、安装并复连回读。训练后点击「上传本轮模型」，支持模型安装 v1 的设备会接收 MWM1 模型并返回活动摘要。遇到不支持该协议的固件，Console 会提示使用本地固件文件更新。中断后点击「核验上次安装」。Console 先只读核对同一设备，再根据结果提供继续等待、确认后继续或归档记录的选项。
 
 ### 构建与发布验收
 
 - `release/build_windows.py` 先根据现有的 Python 3.12.10、Windows CPU wheels 和固定许可材料构建训练组件，再把该 ZIP 的版本、地址、大小和 SHA-256 锁入 Console。两个 ZIP 都使用 Windows 系统安装的 Visual C++ 运行库。基础固件、固件源码、ESP32 工具链及 PlatformIO 均独立交付。 [Windows 构建与许可记录](release/windows-dependencies.md)
-- Linux 和 Windows 执行 Console 单测。Windows runner 从中文和空格路径解压同一候选的双 ZIP，使用空白用户目录和本机模拟发行地址，验收实际点击、首次下载、中断与校验失败、取消与并行准备、断网重启、CPU 训练和模型安装 v1 回环。回环还覆盖旧固件、丢失上传响应后的恢复以及拒绝错误模型回读。PR 和直接推送的 ZIP 留在 runner 上。
+- Linux 和 Windows 执行 Console 单测。Windows runner 从中文和空格路径解压同一候选的双 ZIP，使用空白用户目录和本机模拟发行地址，验收实际点击、首次下载、中断与校验失败、取消与并行准备、断网重启、CPU 训练、实际推理、离线手册和模型安装 v1 回环。回环还覆盖旧固件、丢失上传响应后的恢复以及拒绝错误模型回读。PR 和直接推送的 ZIP 留在 runner 上。
 - 正式发布仅由真实 PR 合并到 `main` 的提交触发，要求本仓 Linux 和 Windows 单测通过，且同一提交的双 ZIP 通过 Windows 软件验收。发布前核对两份 ZIP 与回执中的提交、版本绑定、大小和 SHA-256，发布后读回标签和资产。每个附件必须小于 2 GiB。实机 OTA、离线手势识别和掉电恢复仍未验证。

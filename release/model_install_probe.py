@@ -6,10 +6,12 @@ import json
 import socket
 from struct import unpack
 import threading
+from tempfile import TemporaryDirectory
 
-from device_client import DeviceClient, DeviceError
-import model_install
-from preprocessing_v3 import PROFILE_HASH
+from console.device.device_client import DeviceClient, DeviceError
+from console.models import model_install
+from console.models.install_journal import InstallJournal
+from console.capture.preprocessing_v3 import PROFILE_HASH
 
 DEVICE = "123456abcdef"
 OTHER = "fedcba654321"
@@ -126,5 +128,25 @@ def exercise_protocol(result):
                 expected_writes = {"unavailable": 1, "wrong-readback": 2}.get(mode, 0)
                 assert sum(verb == "POST" for verb, _ in events) == expected_writes
             checks[mode] = "passed"
+    with TemporaryDirectory(prefix="model-recovery-") as storage, peer(payload, "wrong-readback") as (client, events):
+        journal = InstallJournal(storage, DEVICE)
+
+        def reconnect(identity, target, cancel):
+            return model_install.await_activation(
+                client, identity, target, cancel, find_client=lambda *_: None, timeout=.4, interval=.02)
+
+        try:
+            journal.start(client, payload, result, 3, threading.Event(), lambda *_, **__: None,
+                          reconnect=reconnect)
+        except DeviceError:
+            pass
+        else:
+            raise AssertionError("Wrong digest cleared the installation journal")
+        assert journal.path.is_file()
+        before = len(events)
+        inspection = journal.verify(client, settle=True)
+        assert inspection.action == "archive" and journal.path.is_file()
+        assert events[before:] and all(method == "GET" for method, _ in events[before:])
+    checks["journal-readback-only"] = "passed"
     return {"model_install_version": 1, "payload_bytes": len(payload.content),
             "install_sha256": payload.digest, "simulated_cases": checks}

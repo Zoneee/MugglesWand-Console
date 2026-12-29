@@ -39,3 +39,6 @@ firmware.json
 *.bin
 *.elf
 .pio/
+
+# Generated from the user guide Markdown source
+/docs/user-guide.html
