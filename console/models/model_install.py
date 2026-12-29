@@ -63,7 +63,7 @@ def encode(result_path, seconds):
 
 
 def validate_status(value, identity):
-    if value.get("device_id") != identity:
+    if not isinstance(value, dict) or value.get("device_id") != identity:
         raise DeviceError("设备身份不一致，已停止模型安装。")
     if (not supports(value) or not uint32(value.get("boot_id"))
             or type(value.get("storage_available")) is not bool
@@ -85,19 +85,26 @@ def read_status(client, identity):
 def active(state, payload):
     if state["active_model_install_sha256"] != payload.digest:
         return False
-    if (state["active_model_sha256"] != payload.model_sha256
-            or state["active_model_bundle_sha256"] != payload.bundle_sha256):
+    model, bundle = state["active_model_sha256"], state["active_model_bundle_sha256"]
+    if (state["active_model_kind"] != "personal" or not model or not bundle
+            or (payload.model_sha256 and model != payload.model_sha256)
+            or (payload.bundle_sha256 and bundle != payload.bundle_sha256)):
         raise DeviceError("设备读回的模型摘要与已激活负载不一致，请保留现场并重新检查。")
     return True
 
 
-def install(client, identity, payload, cancel, emit, *, reconnect):
-    """Send at most one upload and one reboot. A user retry first reads again."""
+def checked_status(client, identity):
     if not isinstance(identity, str) or not IDENTITY.fullmatch(identity):
         raise DeviceError("请先连接并核实魔杖身份。")
     if not supports(inspect_device(client, identity)):
         raise UnsupportedDevice(UPGRADE_MESSAGE)
-    state = read_status(client, identity)
+    return read_status(client, identity)
+
+
+def install(client, identity, payload, cancel, emit, *, reconnect,
+            load_payload=None, before_upload=None, before_reboot=None):
+    """Send at most one upload and one reboot. A user retry first reads again."""
+    state = checked_status(client, identity)
     if active(state, payload):
         return state
     pending = state["pending_model_install_sha256"]
@@ -108,9 +115,14 @@ def install(client, identity, payload, cancel, emit, *, reconnect):
     if not pending:
         if not state["storage_available"]:
             raise DeviceError("设备的模型存储暂不可用。训练结果已保存，可稍后重试。")
+        upload = load_payload() if load_payload is not None else payload
+        if cancel.is_set():
+            raise DeviceError("已停止模型安装，可重新读取设备后重试。")
         emit("phase", message="正在向已核对的设备上传模型…")
+        if before_upload is not None:
+            before_upload()
         try:
-            status, value = client.post_model(payload.content, identity, state["boot_id"], payload.digest)
+            status, value = client.post_model(upload.content, identity, state["boot_id"], payload.digest)
         except DeviceError as error:
             if error.status is not None:
                 raise
@@ -139,6 +151,8 @@ def install(client, identity, payload, cancel, emit, *, reconnect):
         raise DeviceError("设备身份或启动状态已变化，回读后才能继续。")
     if cancel.is_set():
         raise DeviceError("已停止重启；待激活模型可在回读后继续。")
+    if before_reboot is not None:
+        before_reboot()
     emit("phase", message="设备已保存待激活模型，正在重启并回读…")
     try:
         client.request("POST", "/api/device/actions", {
