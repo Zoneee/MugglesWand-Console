@@ -1,9 +1,13 @@
+from contextlib import nullcontext
 from tests.fixtures.device import state, settings, MotionPeer
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import unittest
+from unittest.mock import Mock, patch
 
+from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
+from console.capture.wire import ProtocolError
 from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion
 
 
@@ -77,6 +81,59 @@ class DeviceClientTests(unittest.TestCase):
             self.assertEqual(finish["session_id"], "a"*16)
             self.assertTrue(any(kind=="released" for kind,_ in events))
             self.assertEqual(next(value for kind,value in events if kind=="frames")["frames"][0]["flags"],1)
+
+    def test_bad_line_in_hello_batch_prevents_start(self):
+        peer = Mock()
+        peer.recv.return_value = self._view_hello() + b"{bad}\n"
+        emit = Mock()
+        with (patch("console.device.device_client.socket.create_connection", return_value=nullcontext(peer)),
+              self.assertRaises(ProtocolError)):
+            observe_motion("127.0.0.1", threading.Event(), emit, expected_id="123456abcdef")
+        peer.sendall.assert_not_called()
+        emit.assert_not_called()
+
+    def test_bad_line_after_matching_finish_prevents_release(self):
+        peer = Mock()
+        session = "a" * 16
+        hello = self._view_hello()
+        started = self._packet(type="started", id=1, session_id=session, stream_id=session)
+        sample = self._packet(type="sample", stream_id=session, seq=0, t_us=0,
+                              gx=0, gz=0, dropped=0, flags=0)
+        cancel = threading.Event()
+        events = []
+
+        def emit(kind, **_):
+            events.append(kind)
+            if kind == "frames":
+                cancel.set()
+
+        def finish_reply():
+            request = json.loads(peer.sendall.call_args.args[0])
+            self.assertEqual(request["type"], "finish")
+            return self._packet(type="finished", id=request["id"], session_id=session) + b"{bad}\n"
+
+        chunks = iter((hello[:19], hello[19:], started + sample))
+
+        def receive(size):
+            try:
+                return next(chunks)
+            except StopIteration:
+                return finish_reply()
+
+        peer.recv.side_effect = receive
+        with (patch("console.device.device_client.socket.create_connection", return_value=nullcontext(peer)),
+              self.assertRaises(ProtocolError)):
+            observe_motion("127.0.0.1", cancel, emit, expected_id="123456abcdef")
+        self.assertEqual(events, ["connected", "frames"])
+
+    @staticmethod
+    def _packet(**fields):
+        return json.dumps(fields).encode("ascii") + b"\n"
+
+    def _view_hello(self):
+        return self._packet(type="hello", protocol=2, device_control_version=4, session_finish=True,
+                            capture_preprocess=PROFILE_ID, capture_preprocess_hash=PROFILE_HASH,
+                            device_id="123456abcdef")
     def test_missing_ack_does_not_silently_claim_restore_or_repeat_finish(self):
         with MotionPeer("no_ack") as peer:
             cancel = threading.Event()

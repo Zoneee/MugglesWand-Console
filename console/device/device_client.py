@@ -255,7 +255,8 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     continue
                 if not content:
                     break
-                for packet in decoder.feed(content):
+                # Validate every complete line in this read before trusting an ACK.
+                for packet in list(decoder.feed(content)):
                     if packet["type"] == "error":
                         raise DeviceError("结束查看被设备拒绝："+str(packet.get("message") or packet.get("code") or "未知错误"))
                     if (packet["type"] == ("finished" if normal else "aborted")
@@ -278,7 +279,8 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     continue
                 if not content:
                     raise DeviceError("运动数据连接中断；请检查设备是否需要恢复识别。")
-                for packet in decoder.feed(content):
+                # A malformed line in the same read must prevent START and events.
+                for packet in list(decoder.feed(content)):
                     last_packet = time.monotonic()
                     kind = packet["type"]
                     if kind == "hello":
