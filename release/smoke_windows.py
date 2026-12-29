@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-from unittest.mock import patch
 
 
 def seed_samples(directory, count=5):
@@ -215,11 +214,10 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
     from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
-    from console.storage import paths
     from console.inference.model_runtime import InferenceClient
     from console.models.model_package import validate_model_package
     from console.training.training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
-    from console.training.workflow import atomic_json
+    from console.storage.io import atomic_json
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     from model_install_probe import exercise_protocol
 
@@ -380,16 +378,13 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                        if line.startswith("System Visual C++ runtime: "))
         check_system_runtime(json.loads(runtime), require_cpp=True)
         print(f"trainer_system_modules={runtime}", flush=True)
-    # The controller is not frozen. Select the embedded interpreter's normal
-    # script loader while retaining paths from the extracted Console tree.
-    with patch.object(paths, "BUNDLE", bundle):
-        inference = InferenceClient(result, python=installed / "python/python.exe")
-        try:
-            recipe = json.loads((result.parent / package["recipe_file"]).read_bytes())
-            features = recipe["samples"][0]["features"]
-            prediction = inference.infer(features)
-        finally:
-            inference.close()
+    inference = InferenceClient(result, python=installed / "python/python.exe")
+    try:
+        recipe = json.loads((result.parent / package["recipe_file"]).read_bytes())
+        features = recipe["samples"][0]["features"]
+        prediction = inference.infer(features)
+    finally:
+        inference.close()
     if (inference.bundle_hash != package["model_bundle_sha256"] or
             prediction["prediction"] not in range(13) or len(prediction["scores"]) != 13 or
             not all(map(isfinite, prediction["scores"])) or

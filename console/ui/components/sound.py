@@ -1,12 +1,13 @@
 """Brief non-blocking feedback; audio failure never stops a capture."""
 from __future__ import annotations
+
 import array
 import math
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import wave
+from pathlib import Path
 
 
 class FeedbackSound:

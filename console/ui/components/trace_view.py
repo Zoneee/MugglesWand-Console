@@ -1,9 +1,9 @@
 """Time-domain signals and an explicitly approximate angular-motion view."""
 from __future__ import annotations
 
-from collections import OrderedDict
 import math
 import tkinter as tk
+from collections import OrderedDict
 from tkinter import ttk
 
 

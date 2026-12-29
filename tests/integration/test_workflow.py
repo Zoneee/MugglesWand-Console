@@ -30,8 +30,8 @@ class WorkflowTests(unittest.TestCase):
     def test_quiet_child_cancellation_terminates_process_and_keeps_log(self):
         log = self.root / "cancel.log"
         cancel = threading.Event()
-        pid_file = self.data / "child.pid"
-        script = self.data / "child.py"
+        pid_file = self.root / "child.pid"
+        script = self.root / "child.py"
         script.write_text(
             "import os,pathlib,sys,time\n"
             "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"

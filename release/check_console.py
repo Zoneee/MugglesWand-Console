@@ -5,14 +5,14 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRMWARE_TESTS = {
+COMPANION_TESTS = {
     "test_device_control_firmware", "test_device_control_policy", "test_firmware_bindings_v4",
     "test_firmware_lights_v4", "test_firmware_management", "test_firmware_runtime43",
     "test_firmware_transport", "test_network_policy", "test_runtime43", "test_web_bindings44",
     "test_web_network", "test_effects.EffectsTests.test_preview_matches_actual_portable_firmware_renderer",
     "test_pov_v4.PovTests.test_isolated_build_embeds_selected_assets_and_records_exact_identity",
-    "test_pov_v4.PovTests.test_network_upgrade_preserves_hardware_duration_and_rejects_drift",
     "test_preprocessing_v2.FirmwareParityTests", "test_preprocessing_v3.FirmwareParityTests",
+    "test_training",
 }
 
 
@@ -29,13 +29,17 @@ def stable_id(test: unittest.TestCase) -> str:
 
 
 def collect(directory: Path, *, with_companion: bool = False) -> unittest.TestSuite:
-    excluded = set() if with_companion else FIRMWARE_TESTS | {"test_training"}
+    excluded = set() if with_companion else COMPANION_TESTS
     suite = unittest.TestSuite()
     for path in sorted(directory.rglob("test_*.py")):
         if "fixtures" in path.relative_to(directory).parts or path.stem in excluded:
             continue
         module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-        for test in flatten(unittest.TestLoader().loadTestsFromName(module)):
+        loader = unittest.TestLoader()
+        loaded = loader.loadTestsFromName(module)
+        if loader.errors:
+            raise RuntimeError(f"Could not load {module}:\n" + "\n".join(loader.errors))
+        for test in flatten(loaded):
             identifier = stable_id(test)
             if not any(identifier == name or identifier.startswith(name + ".") for name in excluded):
                 suite.addTest(test)
@@ -50,14 +54,18 @@ def main() -> int:
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     directory = ROOT / "tests"
-    suite = collect(directory, with_companion=args.with_companion)
+    try:
+        suite = collect(directory, with_companion=args.with_companion)
+    except Exception as error:
+        print(f"Console test collection failed: {error}", file=sys.stderr)
+        return 1
     if args.collect:
         for item in sorted(stable_id(test) for test in flatten(suite)):
             print(item)
         return 0 if suite.countTestCases() else 1
     if not args.with_companion:
         print("Console-only test run. Tests requiring the companion firmware or training checkout:", flush=True)
-        for name in sorted(FIRMWARE_TESTS | {"test_training"}):
+        for name in sorted(COMPANION_TESTS):
             print(f"  {name}", flush=True)
         print("The Windows ZIP smoke exercises the GUI, CPU training, inference and model install on loopback.",
               flush=True)

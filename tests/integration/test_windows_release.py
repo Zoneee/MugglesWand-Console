@@ -32,9 +32,11 @@ class ReleaseGateTests(unittest.TestCase):
         bundle = self.folder / "解包 Console"
         scripts = bundle / "project" / build.CONSOLE
         build.stage_console_sources(scripts)
-        for name in ("main.py", "console/training/train_offline.py", "console/inference/model_runtime.py",
-                     "console/app/startup.py", "console/storage/paths.py", "console/firmware/deployment.py"):
+        for name in ("console/training/train_offline.py", "console/inference/worker.py", "console/inference/model_runtime.py",
+                     "console/storage/paths.py", "assets/wand_lineart.png"):
             self.assertTrue((scripts / name).is_file(), name)
+        for name in ("main.py", "console/app/startup.py", "console/firmware/deployment.py"):
+            self.assertFalse((scripts / name).exists(), name)
         manual = scripts / build.GUIDE
         html, images = build.render_manual(build.MANUAL_SOURCE)
         self.assertEqual(manual.read_text(encoding="utf-8"), html)

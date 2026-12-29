@@ -6,10 +6,10 @@ does not import ImageTk, PySide or NumPy and never contacts the wand.
 """
 from __future__ import annotations
 
-from copy import deepcopy
-from io import BytesIO
 import time
 import tkinter as tk
+from copy import deepcopy
+from io import BytesIO
 from tkinter import ttk
 
 from PIL import Image

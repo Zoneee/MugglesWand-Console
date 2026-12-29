@@ -3,7 +3,12 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from console.bindings.effects import effect_directions, brightness_percent, render_effect, validate_params
+from console.bindings.effects import (
+    brightness_percent,
+    effect_directions,
+    render_effect,
+    validate_params,
+)
 
 # Convert linear LED intensities for the display only, as in the POV canvas.
 DISPLAY = tuple(round(255 * (n / 255) ** (1 / 2.2)) for n in range(256))

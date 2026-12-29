@@ -160,10 +160,11 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_ota_build_stops_before_compiling_for_different_wand(self):
         from tests.fixtures.device import Sim44
+        from console.device.identity import DeviceChanged
         client = Sim44()
         client.caps["device_id"] = OTHER
         with patch.object(upgrade_flow.dep, "prepare_firmware") as build, \
-             self.assertRaisesRegex(connection.IdentityMismatch, "身份"):
+             self.assertRaisesRegex(DeviceChanged, "身份"):
             upgrade_flow.capture_device(client, ID)
         build.assert_not_called()
 
