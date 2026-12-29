@@ -420,11 +420,17 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             kind = "个人模型" if model.get("kind") == "personal" else "内置模型" if model else "未知模型"
             sec = model.get("max_motion_ms", 0) / 1000
             self.headline.set(f"{self._wand_id}  ·  {rssi}  ·  {battery} {charge}  ·  {ble}  ·  {rec}")
+            network_name = net.get("wifi_ssid") if self.simulated and net.get("mode") == "sta" else None
+            config_revision = ""
+            if self.simulated and self.config_session == (self._wand_id, self.boot()) and self.config:
+                config_revision = f"  ·  配置版本 {self.config['revision']}"
             cards = [
                 (
                     ip,
                     ("家庭 Wi-Fi   " if net.get("mode") == "sta" else "")
+                    + (f"{network_name}  ·  " if network_name else "")
                     + rssi
+                    + config_revision
                     + "  ·  "
                     + time.strftime("%H:%M:%S", time.localtime(self.seen)),
                 ),
@@ -469,6 +475,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 channel_label = f"信道 {channel}"
             self.network_live.set(
                 f"当前运行  ·  {net.get('mode', '未知').upper()}  ·  {ip}  ·  {rssi}  ·  {channel_label}"
+                + (f"  ·  {network_name}" if network_name else "")
             )
             missing = "读取失败" if self.telemetry_error else "当前固件未提供"
             mqtt = {True: "未连接", False: "未配置"}.get(t.get("mqtt_configured"), missing)

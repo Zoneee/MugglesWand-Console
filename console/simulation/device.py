@@ -13,7 +13,7 @@ from console.bindings.effects import THEME_IDS, default_params, editable_params,
 from console.capture.service import prepare_capture
 from console.device import center_device, probe, wand_discovery as discovery
 from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice
-from console.device.session import DeviceSession, Features, firmware_level, report_for
+from console.device.session import DeviceSession, Features, report_for
 from console.diagnostics import network_diagnostics, runtime_log
 from console.simulation.motion import SimulatedCapture, SimulatedTrial, sample
 from console.simulation.scenarios import FAULTS, PRESET_FAULTS, SCENARIOS
@@ -305,7 +305,7 @@ class SimulatedOperations:
             reject("busy", "模拟魔杖工作中，请先结束当前会话。")
         wand.recognition, wand.debug = value["recognition_enabled"], value["debug_enabled"]
         wand.settings_revision += 1
-        wand.event("config", "settings", a=int(wand.recognition), b=int(wand.debug))
+        wand.event("config", "settings", a=int(wand.recognition), b=int(wand.debug), c=wand.settings_revision)
         return probe.control_payload(self._state(wand))
 
     def _control(self, wand, value):
@@ -458,7 +458,7 @@ class SimulatedOperations:
                               rssi=-51, protocol=2 if wand.managed else None,
                               seconds=wand.seconds if wand.managed else None, control=4 if wand.managed else None,
                               require_choice=len(self.devices) > 1, boot_id=wand.boot,
-                              firmware=firmware_level(self._caps(wand), web_only=True))
+                              firmware="simulated" if wand.managed else "web_only")
 
     def discover(self, cancel, progress, *, path=None):
         with self._lock:
@@ -484,7 +484,7 @@ class SimulatedOperations:
                 return report_for("模拟魔杖身份或启动周期已变化。", identity_changed=True)
             caps = self._caps(wand)
             features = Features(control=wand.managed, capture=wand.managed)
-            session = DeviceSession(host, wand.device_id, wand.boot, firmware_level(caps, web_only=True), features)
+            session = DeviceSession(host, wand.device_id, wand.boot, "simulated" if wand.managed else "web_only", features)
             state = self._state(wand) if wand.managed else None
             report = report_for("已连接本机模拟魔杖。 " + session.compatibility_text, mode="normal")
             report.update(control=features.control, capture=features.capture, capabilities=caps, state=state,

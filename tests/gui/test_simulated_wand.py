@@ -143,6 +143,7 @@ class SimulatedWandGUI(CenterFixture):
         self.assertGreater(app.boot(), before_boot)
         self.assertTrue(app._device_settings["recognition_enabled"])
         self.assertEqual(app.config["wifi"], "离线验收")
+        self.assertIn("离线验收", app.network_live.get())
         self.assertEqual(app._bindings["bindings"][0]["function"]["parameter"], "offline_action")
         self.assertEqual(real_file.read_text(encoding="utf-8"), "personal")
 
