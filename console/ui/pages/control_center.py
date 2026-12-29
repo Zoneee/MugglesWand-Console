@@ -187,7 +187,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         foot.pack(side="bottom", fill="x")
         self.task_cancel = btn(foot, "取消任务", self.cancel_task, side="right")
         self.global_stop = btn(foot, "停止效果 / 退出模式", lambda: self._perform("stop"), side="right")
-        self.feedback_records = Feedback(self, foot, PAGES, console_version=lambda: VERSION)
+        self.feedback_records = Feedback(self, foot, PAGES, legacy_version=globals().get("VERSION"))
         self.foot_text = tk.StringVar()
         ttk.Label(foot, textvariable=self.foot_text, style="Card.TLabel", wraplength=650).pack(anchor="w")
         self.notebook = ttk.Notebook(root, style="Pages.TNotebook")

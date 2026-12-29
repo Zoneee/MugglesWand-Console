@@ -194,6 +194,10 @@ def format_record(row, logs=None):
     context = row["context"]
     where = " → ".join(filter(None, (context["page"], context["section"], row["window"])))
     env = row["environment"]
+    identity = row.get("console_build") or {}
+    build_label = env["build"]
+    if identity.get("build_id"):
+        build_label = f"{identity['build_id']} · 构建日期（UTC） {identity['build_date']} · 提交 {identity['commit']}"
     recent = "\n".join(
         f"  {item['at']} · {' / '.join(filter(None, (item['page'], item['section'])))}"
         f" · {item['action']} · {_control_label(item['control'])}"
@@ -204,7 +208,7 @@ def format_record(row, logs=None):
     lines = [
         f"记录 {row['id']} · {row['created']} ({row['trigger']})",
         f"位置 {where}",
-        f"控制台 {env['console_version']} · 构建 {env['build']} · 固件 {context['firmware']}",
+        f"控制台 {env['console_version']} · 构建 {build_label} · 固件 {context['firmware']}",
         f"环境 {env['os']} {env['os_release']} · Python {env['python']} · Tk {env['tk']}",
         f"设备 {context['device_mode']} · 场景 {context['scenario']} · 连接 {context['connection']}"
         f" · 模式 {context['actual_mode']} · 网络 {context['network_mode']}",

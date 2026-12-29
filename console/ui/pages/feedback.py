@@ -121,12 +121,27 @@ def _public_regions(window, pages):
     return [box for box in public if not any(_overlap(box, private) for private in blocked)]
 
 
+def _console_build():
+    try:
+        from console.build_info import get_build_info
+    except ModuleNotFoundError as error:
+        if error.name != "console.build_info":
+            raise
+        return None
+    try:
+        identity = get_build_info().as_dict()
+        return {key: identity[key] for key in
+                ("version", "build_date", "commit", "short_commit", "build_id", "prerelease")}
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
 class Feedback:
-    def __init__(self, app, parent, pages, *, console_version, session_context=None):
+    def __init__(self, app, parent, pages, *, legacy_version=None, session_context=None):
         self.app, self.root, self.pages = app, app.root, pages
         # Version and device owners can supply whitelisted metadata without
         # giving feedback access to a transport, session ID, profile or files.
-        self.console_version = console_version
+        self.legacy_version = legacy_version
         self.session_context = session_context
         self.store = FeedbackStore(app.storage / "feedback")
         self.private_text = PrivateText()
@@ -278,18 +293,16 @@ class Feedback:
             "device_busy": bool(app._device_job_active or app.wizard_running),
         }
 
-    def _environment(self):
-        try:
-            package = selected_asset() if BUNDLE else None
-        except RuntimeError:
-            package = None
-        identity = self.console_version()
-        if isinstance(identity, str):
-            identity = {"version": identity}
-        candidate = build(identity.get("commit"))
+    def _environment(self, identity):
+        package = None
+        if identity is None and BUNDLE:
+            try:
+                package = selected_asset()
+            except RuntimeError:
+                pass
         return {
-            "console_version": version(identity.get("version")),
-            "build": candidate if candidate != UNKNOWN else build(package.console_commit if package else None),
+            "console_version": identity["version"] if identity else version(self.legacy_version),
+            "build": (identity["commit"] or UNKNOWN) if identity else build(package.console_commit if package else None),
             "os": _fixed(platform.system(), {"Windows", "Linux", "Darwin"}),
             "os_release": version((platform.version() if BUNDLE else platform.release()).split("-", 1)[0]),
             "python": platform.python_version(),
@@ -345,8 +358,10 @@ class Feedback:
             title = getattr(window, "feedback_kind", None) or _fixed(window.title(), _WINDOWS)
             if title == UNKNOWN:
                 title = "应用弹窗"
+        identity = _console_build()
         snapshot = dict(created=created, trigger=trigger, context=context, window=title, target=target,
-                        focus=focused, attempted=attempted, environment=self._environment(),
+                        focus=focused, attempted=attempted, environment=self._environment(identity),
+                        console_build=identity,
                         recent=list(self.history), logs=self._logs())
         try:
             png = screenshot(window, _public_regions(window, self.pages))

@@ -4,6 +4,7 @@ import json
 import sys
 from io import BytesIO
 from tkinter import messagebox
+from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -50,9 +51,10 @@ class FeedbackGui(CenterFixture):
         rows = self.store.records()
         self.assertEqual([row["context"]["page"] for row in rows], [p for p in self.feedback.pages for _ in range(2)])
         self.assertEqual([row["trigger"] for row in rows], ["记个问题", "F8"] * 7)
-        identity = self.feedback.console_version()
-        expected_version = identity["version"] if isinstance(identity, dict) else identity
-        self.assertEqual(rows[0]["environment"]["console_version"], expected_version)
+        from console.ui.pages.feedback import _console_build
+        shared = _console_build()
+        self.assertEqual(rows[0]["environment"]["console_version"],
+                         shared["version"] if shared else self.feedback.legacy_version)
         self.assertEqual(rows[0]["context"]["firmware"], UNKNOWN)
         self.assertEqual(self.feedback._status.get(), SCREENSHOT_MISSING)
 
@@ -145,7 +147,6 @@ class FeedbackGui(CenterFixture):
             function=key, arbitrary_password=password, a=123456,
         ))
         self.feedback.session_context = lambda: {"mode": "simulated", "scenario": "error"}
-        self.feedback.console_version = lambda: {"version": "5.0.0-alpha.1", "commit": "1" * 40}
         public = _public_regions(self.root, self.feedback.pages)
         x = self.app.global_host.winfo_rootx() - self.root.winfo_rootx() + 2
         y = self.app.global_host.winfo_rooty() - self.root.winfo_rooty() + 2
@@ -164,7 +165,6 @@ class FeedbackGui(CenterFixture):
             row = self.hotkey(self.app.global_host)
         self.assertEqual(row["context"]["scenario"], "error")
         self.assertEqual(row["context"]["firmware"], "4.4.1")
-        self.assertEqual(row["environment"]["build"], "1" * 40)
         secret_values = [password, key, path, frames, "10.117.234.251", self.app._wand_id]
         # Simulate the normal page or link-change callback before the user
         # adds a note. The revealed value has already left the form.
@@ -235,6 +235,45 @@ class FeedbackGui(CenterFixture):
             self.assertIn(SCREENSHOT_MISSING, archive.read("report.txt").decode())
             self.assertNotIn(second["id"], " ".join(archive.namelist()))
         dialog.close()
+
+    def test_version_provider_matches_packaged_source_and_unavailable(self):
+        commit = "4" * 40
+        packaged = dict(version="5.0.0-alpha.1", build_date="2026-12-29", commit=commit,
+                        short_commit=commit[:12], build_id=f"5.0.0-alpha.1+20261229.g{commit[:12]}",
+                        prerelease=True)
+        source = dict(packaged, commit=None, short_commit=None, build_date=None, build_id=None)
+
+        def provider(**data):
+            return SimpleNamespace(get_build_info=lambda: SimpleNamespace(as_dict=lambda: data))
+
+        with patch("console.ui.pages.feedback.screenshot", return_value=None):
+            with patch.dict(sys.modules, {"console.build_info": provider(**packaged)}):
+                row = self.hotkey(self.app.global_host)
+            self.assertEqual(row["console_build"], packaged)
+            self.assertEqual(row["environment"]["build"], commit)
+            export = self.tmp / "version.zip"
+            self.store.export(export, [row["id"]])
+            with ZipFile(export) as archive:
+                record = json.loads(archive.read("index.json"))["records"][0]
+                self.assertEqual(record["console_build"], packaged)
+                rendered = archive.read("report.txt").decode()
+                self.assertIn(packaged["build_id"], rendered)
+                self.assertIn(commit, rendered)
+
+            with patch.dict(sys.modules, {"console.build_info": provider(**source)}):
+                row = self.hotkey(self.app.global_host)
+            self.assertEqual(row["console_build"], source)
+            self.assertEqual(row["environment"]["build"], UNKNOWN)
+
+            with patch.dict(sys.modules, {"console.build_info": None}):
+                row = self.hotkey(self.app.global_host)
+            self.assertIsNone(row["console_build"])
+            self.assertEqual(row["environment"]["console_version"], self.feedback.legacy_version or UNKNOWN)
+
+            with patch.dict(sys.modules, {"console.build_info": provider(version="invalid")}):
+                row = self.hotkey(self.app.global_host)
+            self.assertIsNone(row["console_build"])
+            self.assertEqual(row["environment"]["build"], UNKNOWN)
 
     def test_real_linux_client_capture(self):
         if not sys.platform.startswith("linux"):
