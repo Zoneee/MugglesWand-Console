@@ -303,6 +303,12 @@ class Training:
         except model_install.DeviceError:
             return None
 
+    def _model_channel_available(self):
+        session = self.checked_session
+        if session is not None:
+            return session.device_id == self._wand_id and session.features.model_install
+        return self.linked
+
     def _direct_model_supported(self):
         session = getattr(self, "checked_session", None)
         return session.model_ready if session is not None else model_install.supports(self.current_caps)
@@ -316,7 +322,7 @@ class Training:
                 and (pending.get("target") or {}).get("id") == self._wand_id)
 
     def _model_operation(self, kind, operation, *, expected_key=None):
-        if not self.linked or self.background or self._runtime_blocked():
+        if not self._model_channel_available() or self.background or self._runtime_blocked():
             return
         identity, host = self._model_recovery_key()
         if expected_key is not None and expected_key != (identity, host):
@@ -353,8 +359,9 @@ class Training:
     def _upload_model(self):
         if self.background or self._runtime_blocked():
             return
-        if not self.linked:
-            self.notice("请先通过局域网连接魔杖。")
+        if not self._model_channel_available():
+            self.notice(model_install.UPGRADE_MESSAGE if self.checked_session and self.checked_session.device_id
+                        else "请先通过局域网连接魔杖。")
             return
         pending = self._model_pending_file()
         if pending is None:
@@ -396,7 +403,7 @@ class Training:
         self._model_operation("模型上传", work, expected_key=key)
 
     def _confirmed_model_recovery(self, actions):
-        if self.background or self._runtime_blocked() or not self.linked or not self.model_recovery:
+        if self.background or self._runtime_blocked() or not self._model_channel_available() or not self.model_recovery:
             return None
         key, result = self.model_recovery
         return result if key == self._model_recovery_key() and result.action in actions else None
@@ -447,8 +454,10 @@ class Training:
             status = result
         if status is not None:
             message = "已回读个人模型激活 · " + status["active_model_bundle_sha256"][:14]
-            self.host.set(host)
-            self.root.after(100, self._check)
+            if self.host.get() != host:
+                self.host.set(host)
+            self.pinned_device_id = key[0]
+            self.root.after(100, lambda: self._check(expected_id=key[0]) if self.host.get() == host else None)
         self.training_note.set(message)
         self.notice(message)
 
@@ -516,7 +525,7 @@ class Training:
         if BUNDLE or retry or self._direct_model_supported():
             self.upload_button.configure(
                 text="核验上次安装" if retry else "上传本轮模型…",
-                state="normal" if self.linked and free and (retry or self.result_path) else "disabled",
+                state="normal" if self._model_channel_available() and free and (retry or self.result_path) else "disabled",
             )
         else:
             self.upload_button.configure(text="前往安装模型", state="normal" if free and self.result_path else "disabled")

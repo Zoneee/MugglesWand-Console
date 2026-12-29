@@ -611,11 +611,11 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
 
         self._device_job("读取设备状态", lambda c: dev.snapshot(c, ident, True), apply)
 
-    def _check(self):
+    def _check(self, *, expected_id=None):
         if self.busy or self._v4_busy or self.wizard_running or self._finder or self._view_thread:
             return
         self.connection_mode = "unknown"
-        host, expected = self.host.get(), self.pinned_device_id or self._wand_id or None
+        host, expected = self.host.get(), expected_id or self.pinned_device_id or self._wand_id or None
         self._device_job("魔杖检查", lambda _: probe.check_wand(host, expected_id=expected),
                          self._apply_check_result)
 

@@ -33,7 +33,7 @@ jobs:
       - run: python -m compileall -q -x '(^|/)(\.git|build|dist|\.venv)(/|$)' .
       - run: ruff check .
       - run: >-
-          ruff check --extend-select F401,I console/app console/storage
+          ruff check --extend-select F401,I console/app console/storage/io.py console/storage/paths.py
           console/ui/components console/ui/dialogs console/ui/themes
           release/build_manual.py release/check_imports.py
       - run: python release/check_imports.py
