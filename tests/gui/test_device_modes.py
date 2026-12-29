@@ -100,7 +100,7 @@ class DeviceModeTests(CenterFixture):
         with self.assertRaisesRegex(ValueError, "模拟文件请选择"):
             app._settings()
         self.assertTrue(app._switch_device_mode())
-        self.assertEqual(app._settings()[0], self.tmp / "round")
+        self.assertEqual(app._settings()[0], (self.tmp / "round").resolve())
 
     def test_delayed_connection_and_old_queued_work_do_not_update_new_session(self):
         app = self.app
