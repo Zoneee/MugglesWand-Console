@@ -4,11 +4,11 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `main.py` | Windows 启动和源码脚本入口，支持既有 Python 导入 |
+| `main.py` | 唯一根级 Python 启动脚本 |
 | `console/app/` | 窗口启动、设备会话代次、后台线程和 Tk 结果队列 |
-| `console/ui/pages/` | 当前七页控制中心及兼容采集界面 |
+| `console/ui/pages/` | 七页控制中心与训练、素材、设备操作页面逻辑 |
 | `console/ui/components/`、`console/ui/dialogs/`、`console/ui/themes/` | 共用控件、确认与选择窗口、样式 |
-| `console/storage/` | 源码和 ZIP 的路径解析、锁、原子文件写入 |
+| `console/storage/` | 路径、旧样本与历史轨迹读取、现行样本事务、整轮备份、锁与原子写入 |
 | `console/device/`、`console/bindings/` | 跨平台发现、分通道能力、身份与启动周期、设备配置和绑定 |
 | `console/diagnostics/`、`console/platform/` | 网络与运行日志、有界会话历史和平台网络接口 |
 | `console/capture/`、`console/training/`、`console/inference/` | 采集准备、样本快照、训练组件与 CPU 子进程、电脑试练 |
@@ -29,7 +29,14 @@ python3 release/check_console.py --collect
 xvfb-run -a python3 release/check_console.py --with-companion
 ```
 
-`check_console.py` 运行独立 Console 测试并列出需要配套源码的范围。基线 `6888554c78edb984dd39a4b87c3353a416acd204` 的完整测试收集 422 个，独立入口收集 358 个。完整测试按上级目录读取配套固件、C++ 主机测试所需的 ArduinoJson 缓存，以及主工程训练脚本。没有桌面时用虚拟显示运行 GUI 测试。收集命令保留原测试 ID，可用 `--collect --with-companion` 与基线逐项比较。测试用临时样本和模拟设备。
+打包前先运行独立套件。收集时任何测试模块无法加载都会使命令失败。`--with-companion` 还需要主工程的训练脚本、配套固件源码和 C++ 主机检查使用的 ArduinoJson 缓存。基线 `9fb67ad1ab7f56f16c8883150df6eb3fc81e2be0` 独立收集 407 项，全量收集 471 项。清理后比较用例覆盖范围可用 `--collect`，并区分现行会话、旧格式存量行为和已删除的入口。测试使用临时样本及回环或内存模拟设备。
+
+## 配套主工程和进程入口
+
+主工程的 `3.Software/2.TensorFlow/train.py` 以实际的兄弟目录 `3.Software/4.GestureTrainer` 为包导入根。旧 V2 输入校验来自 `console.storage.legacy_dataset.validate_dataset`，共享配方来自 `console.training.training_recipe`，模型包摘要来自 `console.models.model_package.compute_bundle_hash`。主工程内训练脚本可从任意当前目录运行。用户数据目录和已发布格式沿用各自现有的版本标识。
+
+从 Console 根运行 `python3 tools/setup_env.py` 准备主工程源码训练环境。维护通用点阵时，从本目录运行 `python3 -m console.bindings.pov_library --generate-builtins`。这条命令生成 Console 素材库，固件编译使用隔离的源码副本。Windows 嵌入式运行时以包内固定模块启动训练 `console.training.train_offline` 和推理 `console.inference.worker`，由父进程传入绝对包根和参数。同一套进程准备逻辑处理 CPU、UTF-8 和嵌入式路径隔离。
+
 
 ## 离线手册与双包
 
@@ -40,6 +47,6 @@ python3 release/build_windows.py --check-inputs
 
 手册单一源文件为 `docs/user-guide.md`。生成器使用 Markdown 标题、段落、列表、粗体、行内代码、链接以及本地 PNG 截图。生成的 HTML 在浏览器中打开，截图保存在 `docs/user-guide-assets/`。构建指纹包含程序、手册生成脚本、Markdown 和手册引用的图片。
 
-Windows x64 工作流按锁定的输入和校验值构建双包。小 Console ZIP 带独立启动器、手册、脚本与资源。训练 ZIP 独立交付并由 Console 按绑定版本下载和复用。Windows 验收在隔离用户目录运行解压后的候选，覆盖 GUI、缺库引导、下载失败和恢复、离线 CPU 训练、实际模型推理、模型安装协议回环及浏览器离线打开手册。正式发布需要已合并到 `main` 的 PR 和同一提交的验收回执。
+Windows x64 工作流按锁定的输入和校验值构建双包。小 Console ZIP 带独立启动器、冻结 GUI、手册和独立子进程所需的 Python 模块。五份公开素材统一放在 `project/3.Software/4.GestureTrainer/assets`，冻结 GUI 从同一位置读取。训练 ZIP 独立交付并由 Console 按绑定版本下载和复用。Windows 验收在隔离用户目录运行解压后的候选，覆盖 GUI、缺库引导、下载失败和恢复、离线 CPU 训练、实际模型推理、模型安装协议回环及浏览器离线打开手册。正式发布需要已合并到 `main` 的 PR 和同一提交的验收回执。
 
 [Windows 依赖记录](../release/windows-dependencies.md)
