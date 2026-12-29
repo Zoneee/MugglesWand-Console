@@ -6,7 +6,7 @@ Windows x64 使用同一提交构建两份 ZIP。Console ZIP 包含根目录原�
 
 - GUI 构建依赖见 `windows-gui-requirements.in` 和逐轮包散列锁。解析 PE 普通与延迟导入需要 `pefile`，配方和锁均固定为 2023.2.7。训练轮包以 `windows-requirements.txt` 为准。打包器保留 Python、字体、默认数据和全部 wheel 的许可材料与来源。 [GUI 锁](windows-gui-requirements.txt) [训练锁](windows-requirements.txt)
 - 两份 ZIP 使用系统 Visual C++ x64 运行库。启动器在启动 GUI 前核对 System32 中实际所需的 DLL 和导出，缺少或不兼容时可打开微软官方安装包。打包器处理已锁定 wheels 中的 CRT 私有导入并记录原生依赖核对结果。 [原生组件检查](windows_native.py) [微软官方安装包](https://aka.ms/vc14/vc_redist.x64.exe)
-- Windows runner 在干净的隔离用户目录和中文、空格解包路径执行软件验收。覆盖启动器与缺库引导、组件下载中断与恢复、重启与离线复用、CPU 训练、独立推理、模型安装 v1 回环和离线手册。发布验证核对同一提交、打包输入指纹、两份 ZIP 的实际大小与 SHA-256，以及软件验收回执。合并到 `main` 的正式触发沿用工作流中的合并 PR 检查。 [解包验收](test_windows_zip.ps1) [发布校验](publish_windows.py) [工作流](../.github/workflows/windows-offline.yml)
+- Windows runner 在干净的隔离用户目录和中文、空格解包路径执行软件验收。覆盖启动器与缺库引导、组件下载中断与恢复、重启与离线复用、CPU 训练、冻结 GUI 从「开始电脑试练」触发独立推理、冻结 GUI 渲染随包光绘与杖身线稿、模型安装 v1 回环和离线手册。发布验证核对同一提交、打包输入指纹、两份 ZIP 的实际大小与 SHA-256，以及软件验收回执。合并到 `main` 的正式触发沿用工作流中的合并 PR 检查。 [解包验收](test_windows_zip.ps1) [发布校验](publish_windows.py) [工作流](../.github/workflows/windows-offline.yml)
 
 Windows 干净构建后比较 Console ZIP、解压目录、训练 ZIP、嵌入式 Python 与训练依赖的字节数和 SHA-256，并核对素材只出现一份。Linux 可检查暂存源码、文档生成、锁输入及成员允许列表。Windows 的真实进程、原生运行库和体积数据由 Windows 验收给出。模型安装 v1 回环证据适用于软件协议。
 

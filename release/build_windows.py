@@ -97,8 +97,7 @@ def package_fingerprint():
              RELEASE / "build_manual.py", MANUAL_SOURCE,
              *(MANUAL_SOURCE.parent / image for image in manual_images),
              RELEASE / "windows-inputs.json", Path(__file__).resolve(),
-             RELEASE / "console_launcher.c", RELEASE / "windows_native.py",
-             *sorted((RELEASE / "pyinstaller-hooks").glob("hook-*.py"))]
+             RELEASE / "console_launcher.c", RELEASE / "windows_native.py"]
     digest = sha256()
     for name in sorted(path.relative_to(ROOT).as_posix() for path in paths):
         blob = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:" + name])
@@ -366,7 +365,6 @@ def stage_console(inputs, work, asset, training_imports, python_license, *, test
     from dataclasses import asdict
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
         "--name", "MugglesWand-Console",
-        "--additional-hooks-dir", RELEASE / "pyinstaller-hooks",
         "--workpath", work / "freeze", "--specpath", work,
         "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT,
         env=dict(os.environ, SOURCE_DATE_EPOCH=git("show", "-s", "--format=%ct", asset.console_commit),

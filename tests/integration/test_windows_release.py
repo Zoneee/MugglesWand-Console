@@ -236,7 +236,8 @@ class ReleaseGateTests(unittest.TestCase):
             for path in (console, training):
                 self.assertIn(path.name, acceptance)
                 self.assertIn(build.sha(path), acceptance)
-            for mismatch in ({"first_click": "failed"}, {"console_commit": "e" * 40},
+            for mismatch in ({"first_click": "failed"}, {"gui_preview": None}, {"offline_inference": None},
+                             {"console_commit": "e" * 40},
                              {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}}):
                 with self.subTest(mismatch=mismatch):
                     build.write(proof, receipt() | mismatch)
