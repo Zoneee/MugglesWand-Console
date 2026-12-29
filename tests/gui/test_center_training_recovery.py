@@ -4,17 +4,17 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from tests.gui import test_control_center as fixtures
+from tests.fixtures import center as fixtures
 from console.models import model_install
 from console.models.install_journal import InstallJournal
 from console.storage.gesture_dataset import save_attempt, validate_dataset
 from console.storage.round_backup import RECEIPT
-from tests.unit.test_dataset_v3 import attempt
+from tests.fixtures.training import attempt
 
 
 class TrainingRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = fixtures.AppTests()
+        self.fixture = fixtures.CenterFixture()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         self.app = self.fixture.app

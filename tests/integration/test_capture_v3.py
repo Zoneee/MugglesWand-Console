@@ -12,7 +12,7 @@ from console.capture.session import CaptureSession
 from console.capture import session as capture_v3
 from console.capture.smooth_preprocessing import Filter, preprocess
 from console.storage import gesture_dataset as data
-from tests.integration.test_capture_v2 import LocalV2Wand,frame
+from tests.fixtures.capture import LocalV2Wand,frame
 
 class CaptureV3Tests(unittest.TestCase):
     def setUp(self):

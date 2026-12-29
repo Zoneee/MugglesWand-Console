@@ -1,4 +1,5 @@
 """Actual hidden Tk, local stores and explicit fake devices. No wand traffic."""
+from tests.fixtures.device import FakeDevice
 from copy import deepcopy
 import gc
 from pathlib import Path
@@ -11,10 +12,9 @@ import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-
 from console.ui.pages import training as gui_v3
 from console.training import training_recipe
-from tests.unit.test_training_recipe_v3 import defaults
+from tests.fixtures.training import defaults
 from console.ui.pages import workspace as gui_v4
 from console.device import wand_discovery as discovery
 from console.ui.pages import capture as main
@@ -22,53 +22,10 @@ from console.firmware import deployment
 from console.bindings import pov_library as pov
 from console.device.device_client import DeviceError, UnsupportedDevice
 from console.bindings.effects import LIGHTS, default_params, editable_params
-from tests.unit.test_effects import bindings
-from tests.unit.test_device_client import state, settings
-from tests.unit.test_network_diagnostics import network, history
+from tests.fixtures.device import bindings
+from tests.fixtures.device import state, settings
+from tests.fixtures.device import network, history
 
-
-class FakeDevice:
-    def __init__(self):
-        self.current_settings = settings()
-        self.current_state = state()
-        self.current_bindings = bindings()
-        self.writes=[]
-        self.block = None
-        self.failure = None
-    def settings(self):
-        if self.block: self.block.wait(3)
-        if self.failure: raise self.failure
-        return deepcopy(self.current_settings)
-    def state(self):
-        return deepcopy(self.current_state)
-    def set_settings(self, recognition, debug, revision):
-        self.writes.append((recognition,debug,revision))
-        if self.failure: raise self.failure
-        self.current_settings = settings(revision+1, recognition)
-        self.current_settings["debug_enabled"] = debug
-        self.current_state = state(revision+1, recognition)
-        self.current_state["debug_enabled"] = debug
-        return {"settings":self.settings(),"state":self.state()}
-    def bindings(self):
-        return deepcopy(self.current_bindings)
-    def network_status(self):
-        return dict(network(), wifi_password="not-for-export")
-    def network_events(self, status, after):
-        return [dict(e, secret="not-for-export") for e in history() if e["seq"]>after]
-    def request(self, method, path):
-        if (method,path) != ("GET","/api/capabilities"):
-            raise AssertionError((method,path))
-        return dict(device_id=network()["device_id"],capture_port=8081,token="not-for-export")
-    def effects(self):
-        return {"schema_version":1,"effects":[{"type":kind,"defaults":default_params(kind),"editable_params":editable_params(kind)} for kind in gui_v4.THEME_IDS]+[{"type":"none","defaults":{}},{"type":"pov","defaults":{"asset_id":"builtin.muggleswand","brightness":255,"reverse":False}}]}
-    def pov_catalog(self):
-        library=pov.builtin_library()
-        return {"schema_version":1,"pov_library_sha256":library["pov_library_sha256"],
-                "assets":[{key:asset[key] for key in ("id","name","brightness","sha256","direction","rows","width")} for asset in library["assets"]]}
-    def save_binding(self, payload):
-        self.writes.append(deepcopy(payload))
-        self.current_bindings = {"schema_version":2,"revision":payload["expected_revision"]+1,"bindings":deepcopy(payload["bindings"])}
-        return self.bindings()
 
 
 class GuiV4Tests(unittest.TestCase):
@@ -136,7 +93,7 @@ class GuiV4Tests(unittest.TestCase):
                     parent = parent.master
 
     def test_runtime_thirteen_real_buttons_and_unsaved_preview(self):
-        from tests.integration.test_runtime43 import Simulated
+        from tests.fixtures.device import Simulated
         sim=Simulated()
         sim.count=3
         self.device.request=sim.request
@@ -777,6 +734,5 @@ class GuiV4Tests(unittest.TestCase):
                     self.assertEqual(set(upload.call_args.kwargs),{"expected_firmware_sha256"})
                 else:
                     upload.assert_not_called()
-
 
 if __name__=="__main__":unittest.main()

@@ -14,8 +14,8 @@ from console.bindings import effects
 from console.bindings import pov_library as pov
 from console.firmware import upgrade_flow
 from console.ui.pages.workspace import GestureApp
-from tests.unit.test_effects import bindings
-from tests.integration.test_deployment import app_image
+from tests.fixtures.device import bindings
+from tests.fixtures.firmware import app_image
 
 
 class LocalReleaseTests(unittest.TestCase):

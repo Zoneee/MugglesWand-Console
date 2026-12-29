@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from tests.integration.test_device_control_firmware import STUBS
+from tests.fixtures.firmware_stubs import DEVICE_CONTROL
 
 SRC = Path(__file__).resolve().parents[4] / "2.Firmware/MugglesWand-src/src"
 LIB = SRC.parent / ".pio/libdeps/esp32-s3-fh4r2/ArduinoJson/src"
@@ -12,7 +12,7 @@ LIB = SRC.parent / ".pio/libdeps/esp32-s3-fh4r2/ArduinoJson/src"
 
 class Management(unittest.TestCase):
     def test_pinned_requests_revision_and_non_toggling_actions(self):
-        headers = {name: STUBS[name] for name in ["Arduino.h", "AsyncJson.h", "ESPAsyncWebServer.h"]}
+        headers = {name: DEVICE_CONTROL[name] for name in ["Arduino.h", "AsyncJson.h", "ESPAsyncWebServer.h"]}
         headers["Arduino.h"] += """
 struct { unsigned long long getEfuseMac(){return 1;} } ESP;
 inline float temperatureRead(){return 37;}

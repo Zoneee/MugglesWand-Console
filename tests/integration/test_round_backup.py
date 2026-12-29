@@ -9,8 +9,8 @@ from console.models.model_package import validate_model_package
 from console.storage import gesture_dataset as dataset_v3
 from console.storage.round_backup import RECEIPT, backup_round, restore_round
 from console.training.workflow import atomic_json, current_model_v3, diagnostic_model
-from tests.unit.test_dataset_v3 import attempt
-from tests.unit import test_model_package as fixtures
+from tests.fixtures.training import attempt
+from tests.fixtures import model as fixtures
 
 
 class RoundBackupTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class RoundBackupTests(unittest.TestCase):
         self.events.append((event, payload))
 
     def test_restore_verified_samples_archives_and_unchanged_model_provenance(self):
-        historical = fixtures.PackageTests()
+        historical = fixtures.PackageFixture()
         historical.setUp()
         self.addCleanup(historical.doCleanups)
         archive = dataset_v3.archive_gesture(self.source, 1)

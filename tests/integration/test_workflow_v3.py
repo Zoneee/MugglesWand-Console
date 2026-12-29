@@ -7,14 +7,14 @@ import unittest
 
 TOOL=Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
-from tests.unit import test_model_package as fixtures
-from tests.unit.test_training_recipe_v3 import personal
+from tests.fixtures import model as fixtures
+from tests.fixtures.training import personal
 from console.training.workflow import atomic_json,current_model_v3,diagnostic_model
 
 
 class WorkflowV3Tests(unittest.TestCase):
     def setUp(self):
-        fixture = fixtures.PackageTests()
+        fixture = fixtures.PackageFixture()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.data, self.run = fixture.data.resolve(), fixture.run.resolve()

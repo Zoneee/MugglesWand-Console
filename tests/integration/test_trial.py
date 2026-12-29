@@ -13,7 +13,7 @@ from console.capture.smooth_preprocessing import PROFILE_ID,PROFILE_HASH,preproc
 from console.capture.raw_preprocessing import PROFILE_ID as V2_ID,PROFILE_HASH as V2_HASH
 from console.storage import gesture_dataset as data
 from console.capture import session as capture_v3
-from tests.integration.test_capture_v2 import frame,LocalV2Wand
+from tests.fixtures.capture import frame,LocalV2Wand
 
 class FakeClient:
     def __init__(self,profile=PROFILE_ID,block=False):

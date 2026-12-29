@@ -18,7 +18,7 @@ from console.storage import legacy_dataset as data
 from console.ui.pages import capture as main
 from console.training import workflow
 from console.capture.raw_preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID
-from tests.integration.test_capture_v2 import LocalV2Wand, frame
+from tests.fixtures.capture import LocalV2Wand, frame
 
 
 def attempt(start=0, strength=.05):

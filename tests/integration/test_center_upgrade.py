@@ -7,8 +7,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from tests.gui.test_control_center import Sim44, ID
-from tests.integration.test_deployment import app_image
+from tests.fixtures.device import Sim44, ID
+from tests.fixtures.firmware import app_image
 from console.firmware import upgrade_flow as flow
 
 

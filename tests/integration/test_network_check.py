@@ -8,8 +8,8 @@ from unittest.mock import patch
 from console.device.device_client import DeviceClient, DeviceError
 from console.firmware import deployment
 from console.device import probe
-from tests.integration.test_discovery import ID, OTHER, capability
-from tests.unit.test_device_client import MotionPeer
+from tests.fixtures.device import ID, OTHER, capability
+from tests.fixtures.device import MotionPeer
 
 
 class CheckTests(unittest.TestCase):

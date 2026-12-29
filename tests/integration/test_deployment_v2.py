@@ -12,12 +12,12 @@ import uuid
 from console.firmware import deployment
 from console.storage.legacy_dataset import save_attempt, validate_dataset
 from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
-from tests.integration import test_deployment as fixtures
+from tests.fixtures import firmware as fixtures
 
 
 class DeploymentV2Tests(unittest.TestCase):
     def setUp(self):
-        self.fixture = fixtures.DeploymentTests()
+        self.fixture = fixtures.DeploymentFixture()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.root = self.fixture.root

@@ -10,7 +10,7 @@ import unittest
 from console.models import model_install as protocol
 from console.models.install_journal import InstallJournal
 from console.device.device_client import DeviceError
-from tests.unit import test_model_package as fixtures
+from tests.fixtures import model as fixtures
 
 
 DEVICE = "123456abcdef"
@@ -72,7 +72,7 @@ class Wand:
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = fixtures.PackageTests()
+        self.fixture = fixtures.PackageFixture()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.original = self.fixture.run / "training-result.json"

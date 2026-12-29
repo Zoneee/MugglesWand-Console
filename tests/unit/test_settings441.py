@@ -1,59 +1,17 @@
 """The command transport is always simulated. No real device or user data."""
 
+from tests.fixtures.device import configure, REPLY, Console
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from tests.gui.test_control_center import ID, Sim44
+from tests.fixtures.device import ID, Sim44
 
 from console.device import center_device as dev
 from console.device.device_client import DeviceError
 
 
-def configure(client):
-    client.host = "example.invalid"
-    client.cfg.update(
-        {
-            "wifi": "测试 Wi-Fi",
-            "ap": "my wand",
-            "mqtt": "",
-            "mqtt-port": 1883,
-            "mqtt-user": "",
-            "wifi_password_set": True,
-            "ap_password_set": True,
-            "mqtt_password_set": False,
-        }
-    )
 
-
-REPLY = (
-    '  WiFi PASS: "before"\n[Net] open\nDevice config:\r\n'
-    '  BLE name : "Studio"\n  AP SSID  : "my wand"\n  AP PASS  : "ap test 123"\n'
-    '[Net] another event\n  WiFi SSID: "测试 Wi-Fi"\n  WiFi PASS: " 演示"test" "\n'
-    '  Cached channel: 11\n  MQTT host: ""\n  MQTT port: 1883\n  MQTT user: ""\n'
-    '  MQTT pass: ""\nNote: changes take effect after reboot.\r\n'
-).encode()
-
-
-class Console:
-    def __init__(self, reply=REPLY):
-        self.chunks = iter(bytes([c]) for c in reply)
-        self.sent = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
-
-    def sendall(self, value):
-        self.sent.append(value)
-
-    def settimeout(self, seconds):
-        pass
-
-    def recv(self, size):
-        return next(self.chunks, b"")
 
 
 class ConfigReadTests(unittest.TestCase):
@@ -151,7 +109,6 @@ class ConfigReadTests(unittest.TestCase):
         self.client.cfg["device_id"] = "abcabcabcabc"
         with self.assertRaises(dev.DeviceChanged):
             dev.snapshot(self.client, ID, True)
-
 
 class ConfigSaveOutcomeTests(unittest.TestCase):
     def setUp(self):

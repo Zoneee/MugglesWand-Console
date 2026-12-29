@@ -1,4 +1,5 @@
 """Exercise the exact firmware policy without a radio, flash or an attached wand."""
+from tests.fixtures.device import ID, Simulated
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,7 +9,6 @@ from console.diagnostics import runtime_log as log
 from console.device.device_client import DeviceError, UnsupportedDevice
 
 SRC = Path(__file__).resolve().parents[4] / '2.Firmware/MugglesWand-src/src'
-
 
 class RuntimeFirmware(unittest.TestCase):
     def test_pov_deadline_and_history(self):
@@ -50,39 +50,6 @@ int main() {
             subprocess.run([str(exe)], check=True)
 
 
-ID = "abcdef123456"
-
-
-class Simulated:
-    def __init__(self):
-        self.count, self.boot, self.actions = 300, 42, []
-        self.lost = False
-        self.result = None
-
-    def request(self, method, path, body=None):
-        data = dict(runtime_version=1, secret="private", boot_id=self.boot, capacity=256, dropped=0,
-                    oldest=max(1,self.count-255), newest=self.count, device_id=ID, mode="recognition",
-                    phase="idle", uptime_ms=1000, next_request_id=len(self.actions)+1,
-                    bindings_revision=8, receipt=self.result)
-        if method=="GET":
-            if path=="/api/runtime/status":
-                return data
-            if path=="/api/capabilities":
-                return dict(runtime_version=1,device_id=ID)
-            assert path.startswith("/api/runtime/events?after=")
-            n=max(data["oldest"],int(path.split("=")[-1])+1)
-            return dict(data,events=[dict(ms=i*10,seq=i,source="tool",category="light",code="render",
-                                  light="Nox",function="none",macro="private",gesture=2,trigger_id=1,level="info")
-                                  for i in range(n,min(n+12,self.count+1))])
-        assert method=="POST"
-        self.actions.append((path,body))
-        self.result=dict(request_id=body["request_id"],client_token=body["client_token"],
-                         outcome="stopped" if path=="/api/effects/stop" else "executed",trigger_id=0 if path=="/api/effects/stop" else 3,function_ok=True,light_ok=True)
-        if self.lost:
-            if self.lost=="restart":
-                self.boot+=1
-            raise DeviceError("timeout")
-        return dict(self.result,device_id=ID,boot_id=self.boot)
 
 
 class RuntimeProtocol(unittest.TestCase):

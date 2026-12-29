@@ -1,4 +1,5 @@
 """Deterministic discovery on simulated links. No LAN traffic."""
+from tests.fixtures.device import OTHER, capability
 import ipaddress
 import json
 import sys
@@ -17,22 +18,14 @@ from console.platform.network import Interface
 from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
 
 ID = "abcdef123456"
-OTHER = "123456abcdef"
 NAME = "wand-caf123.local"
 IP = "192.168.3.25"
 OLD = "192.168.3.11"
 
 
-def capability(identity=ID):
-    return dict(type="capabilities", device_id=identity, device_control_version=4, sample_hz=100,
-                model_kind="personal", capture_protocol=2, capture_port=8081, capture_max_motion_ms=3000,
-                inference_max_motion_ms=3000, supported_preprocess=[PROFILE_ID],
-                capture_preprocess_hash=PROFILE_HASH, network_version=1)
-
 
 def avahi(ip, name=NAME):
     return f"=;wlan0;IPv4;wand;_http._tcp;local;{name};{ip};80;\n"
-
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -199,7 +192,6 @@ class DiscoveryTests(unittest.TestCase):
             self.assertLess(time.monotonic()-start,1)
         finally:
             release.set()
-
 
     def test_windows_finds_a_first_home_network_device_without_linux_tools(self):
         self.browse.return_value = [(IP, NAME), ("192.168.5.15", NAME), ("127.0.0.1", NAME)]

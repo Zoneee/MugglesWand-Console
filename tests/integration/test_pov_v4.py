@@ -13,8 +13,8 @@ from PIL import Image, ImageChops, ImageOps
 from console.bindings import pov_library as pov
 from console.firmware import deployment_v4 as deploy
 from console.firmware import deployment
-from tests.integration.test_deployment import app_image
-from tests.integration import test_deployment as deployment_fixtures
+from tests.fixtures.firmware import app_image
+from tests.fixtures import firmware as deployment_fixtures
 
 
 class PovTests(unittest.TestCase):
@@ -208,7 +208,7 @@ class PovTests(unittest.TestCase):
             deploy.verify_pov_build({'pov_library_sha256':'bad'},self.library)
 
     def test_isolated_build_embeds_selected_assets_and_records_exact_identity(self):
-        fixture=deployment_fixtures.DeploymentTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture=deployment_fixtures.DeploymentFixture();fixture.setUp();self.addCleanup(fixture.doCleanups)
         _,result,model=fixture.manifest()
         source,compiler=fixture.source_and_compiler()
         app=source/'src/APP';app.mkdir()

@@ -12,12 +12,12 @@ from unittest.mock import patch
 from console.ui.pages import capture as main
 from console.ui.pages import training as gui_v3
 from console.training import training_recipe
-from tests.unit.test_training_recipe_v3 import defaults
+from tests.fixtures.training import defaults
 from console.storage import gesture_dataset as data
 from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
 from console.capture.smooth_preprocessing import Filter
 from console.capture.smooth_preprocessing import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
-from tests.integration.test_capture_v2 import LocalV2Wand, frame
+from tests.fixtures.capture import LocalV2Wand, frame
 
 
 class GuiV3Tests(unittest.TestCase):

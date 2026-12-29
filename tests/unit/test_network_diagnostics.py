@@ -1,3 +1,4 @@
+from tests.fixtures.device import network, history
 import asyncio
 import json
 from pathlib import Path
@@ -9,22 +10,6 @@ from console.diagnostics import network_diagnostics as diag
 from console.device.device_client import DeviceError
 
 
-def network(mode="sta"):
-    return dict(mode=mode,device_id="012345abcdef",boot_id=42,uptime_ms=267109,
-                network_version=1,latest_seq=4,queue_overflow=0,configured=True,
-                connected=mode=="sta",ap_started=mode=="ap",auto_retry=mode=="sta",
-                source="button",phase="online",clients=1,channel=1 if mode=="ap" else 10,
-                ip="192.168.4.1" if mode=="ap" else "192.0.2.8",last_rssi=-79,
-                retry_ms=0,losses=1,retries=2,last_loss="sta_disconnected",
-                reason_code=200,reason_name="BEACON_TIMEOUT",recovery_ms=7210,reset_reason=1)
-
-
-def history():
-    return [dict(seq=i,at_ms=at,mode="sta",kind=kind,reason_code=code,
-                 last_rssi=-79,retry_ms=wait,duration_ms=duration,free_heap=45000,largest_block=23000)
-            for i,(at,kind,code,wait,duration) in enumerate([
-              (58612,"sta_disconnected",200,1000,0),(59612,"sta_scan",0,0,0),
-              (63822,"sta_scan",0,0,0),(65822,"recovered",0,0,7210)],1)]
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -83,7 +68,6 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertEqual(len(messages),1)
                 self.assertRegex(messages[0],r"^\x01PING:1:\d+$")
         asyncio.run(local())
-
 
 class DiagnosticHistoryTests(unittest.TestCase):
     def test_windows_gateway_and_icmp_paths_avoid_linux_tools(self):

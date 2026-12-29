@@ -1,5 +1,7 @@
 """4.4 product flows with a memory-only wand, temporary stores and real Tk."""
 
+from tests.fixtures.center import CenterFixture
+from tests.fixtures.device import Sim44
 import gc
 import sys
 from pathlib import Path
@@ -10,8 +12,8 @@ import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from tests.gui.test_gui_v4 import FakeDevice
-from tests.integration.test_runtime43 import Simulated, ID
+from tests.fixtures.device import FakeDevice
+from tests.fixtures.device import Simulated, ID
 from console.ui.pages import capture as main
 from console.ui.pages import training as gui_v3
 from console.bindings import binding_drafts as bd
@@ -19,71 +21,6 @@ from console.ui.pages.control_center import GestureApp, PAGES
 from console.device.device_client import DeviceError
 from console.device import center_device as dev
 from console.diagnostics import runtime_log
-
-
-class Sim44(FakeDevice):
-    def __init__(self):
-        super().__init__()
-        self.sim = Simulated()
-        self.sim.count = 2
-        self.current_state.update(
-            network=dict(boot_id=42, ip="192.168.4.1", mode="ap"), recognition_running=True
-        )
-        self.caps = dict(
-            device_id=ID,
-            runtime_version=1,
-            management_version=1,
-            model_bundle_sha256="a" * 64,
-            model_preprocess="smooth100-v3",
-            model_kind="personal",
-            inference_max_motion_ms=3000,
-            capture_max_motion_ms=3000,
-            pov_library_sha256="f" * 64,
-        )
-        self.cfg = dict(device_id=ID, boot_id=42, management_version=1, revision=3, ble="Studio")
-        self.telemetry = dict(
-            device_id=ID,
-            boot_id=42,
-            management_version=1,
-            ble=True,
-            battery=52,
-            espnow=False,
-            espnow_allowed=False,
-            next_action=1,
-        )
-        self.calls = []
-        self.failure_mode = None
-
-    def request(self, method, path, payload=None):
-        self.calls.append((method, path))
-        if path == "/api/capabilities":
-            return deepcopy(self.caps)
-        if path == "/api/device/telemetry":
-            return deepcopy(self.telemetry)
-        if path == "/api/device/config":
-            if method == "PUT":
-                assert payload["expected_revision"] == self.cfg["revision"]
-                self.cfg[payload["field"]] = payload["value"]
-                self.cfg["revision"] += 1
-            return deepcopy(self.cfg)
-        if path == "/api/device/actions":
-            assert payload["request_id"] == self.telemetry["next_action"]
-            self.telemetry[payload["action"]] = payload.get("enabled")
-            self.telemetry["next_action"] += 1
-            return dict(boot_id=42, device_id=ID, request_id=payload["request_id"], accepted=True)
-        result = self.sim.request(method, path, payload)
-        result["bindings_revision"] = self.current_bindings["revision"]
-        return result
-
-    def save_binding(self, body):
-        if self.failure_mode == "offline":
-            raise DeviceError("timeout")
-        ret = super().save_binding(body)
-        if self.failure_mode == "lost_ack":
-            raise DeviceError("timeout")
-        if self.failure_mode == "wrong_row":
-            ret["bindings"][0]["enabled"] = False
-        return ret
 
 
 class EditorTests(unittest.TestCase):
@@ -208,53 +145,8 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(len(groups), 2)
         self.assertIn("部分成功", dev.describe_group(next(iter(groups.values())))[-1])
 
+class AppTests(CenterFixture):
 
-class AppTests(unittest.TestCase):
-    def setUp(self):
-        gc.collect()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.tmp = Path(temp.name)
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.errors = []
-        self.root.report_callback_exception = lambda *e: self.errors.append(e)
-        self.fake = Sim44()
-        with (
-            patch.object(main, "DEFAULT_DATA_DIR", self.tmp / "round"),
-            patch.object(gui_v3, "DEFAULT_DIRECTORY", self.tmp / "round"),
-        ):
-            self.app = GestureApp(
-                self.root,
-                storage=self.tmp / "cfg",
-                history_path=self.tmp / "history.json",
-                client_factory=lambda _: self.fake,
-            )
-        self.addCleanup(self.close)
-        self.root.geometry("1150x850+10000+10000")
-        self.root.deiconify()
-        self.pump()
-
-    def close(self):
-        self.app._destroy()
-        self.assertEqual(self.errors, [])
-        self.app = None
-        self.root = None
-        gc.collect()
-
-    def pump(self, ok=lambda: True):
-        deadline = time.monotonic() + 10
-        self.root.update()
-        while not ok() and time.monotonic() < deadline and not self.errors:
-            self.root.update()
-            time.sleep(0.02)
-        self.root.update()
-        self.assertEqual(self.errors, [])
-        self.assertTrue(ok(), self.app.effects_status.get())
-
-    def read(self):
-        self.app._read_bindings()
-        self.pump(lambda: not self.app._v4_busy and self.app.draft and self.app.runtime.info)
 
     def test_seven_pages_offline_no_requests(self):
         a = self.app
@@ -387,7 +279,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(a.network_panel.running)
 
     def open_network(self):
-        from tests.unit.test_settings441 import configure
+        from tests.fixtures.device import configure
 
         configure(self.fake)
         a = self.app
@@ -399,7 +291,7 @@ class AppTests(unittest.TestCase):
         return a
 
     def test_auto_read_reveal_hide_and_save_only_changes(self):
-        from tests.unit.test_settings441 import Console
+        from tests.fixtures.device import Console
 
         with patch.object(dev.socket, "create_connection") as connect:
             a = self.open_network()
@@ -480,7 +372,7 @@ class AppTests(unittest.TestCase):
         self.assertTrue(a._config_current())
 
     def test_auto_check_finishes_existing_ota_once(self):
-        from tests.unit.test_settings441 import configure
+        from tests.fixtures.device import configure
 
         from console.firmware import upgrade_flow as flow
 
