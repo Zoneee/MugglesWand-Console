@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 
 def seed_samples(directory, count=5):
-    from dataset_v3 import save_attempt, validate_dataset
-    from preprocessing_v3 import Filter
+    from console.storage.dataset_v3 import save_attempt, validate_dataset
+    from console.capture.preprocessing_v3 import Filter
 
     directory.mkdir(parents=True)
     for label in range(13):
@@ -214,12 +214,12 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     # The test controller imports the extracted client and capture modules.
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
-    from app_paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
+    from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
     from console.storage import paths
-    from model_runtime import InferenceClient
-    from model_package import validate_model_package
-    from training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
-    from workflow import atomic_json
+    from console.inference.model_runtime import InferenceClient
+    from console.models.model_package import validate_model_package
+    from console.training.training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
+    from console.training.workflow import atomic_json
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     from model_install_probe import exercise_protocol
 

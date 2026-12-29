@@ -12,11 +12,11 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from urllib.parse import urlsplit
 
-from app_paths import DEFAULT_ORIGINAL_DIR, round_directory
-from capture import GESTURES, GestureStatus
-from capture_v2 import CaptureSession
-from dataset_v2 import is_v2, load_attempts, scan_dataset_v2
-from deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_capture_firmware,
+from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
+from console.capture.capture import GESTURES, GestureStatus
+from console.capture.capture_v2 import CaptureSession
+from console.storage.dataset_v2 import is_v2, load_attempts, scan_dataset_v2
+from console.firmware.deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_capture_firmware,
                         prepare_firmware, upload_firmware, validate_training_result)
 from gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from sound import FeedbackSound
@@ -24,7 +24,7 @@ from trace_view import TraceView, legacy_attempts
 from console.app.tasks import pending, start_capture_job
 from console.ui.themes.base import install as install_theme
 from console.ui.dialogs.common import choose_directory
-from workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, current_model,
+from console.training.workflow import (DEFAULT_DATA_DIR, FIRMWARE_DIR, current_model,
                       make_run_dir, train_dataset, training_problem)
 
 
@@ -91,8 +91,11 @@ class GestureApp:
     def _style(self):
         install_theme(self.root)
 
-    def _layout(self, parent=None):
-        shell = ttk.Frame(parent if parent is not None else self.root, padding=(18, 12))
+    def _layout(self):
+        self._build_capture_widgets(self.root)
+
+    def _build_capture_widgets(self, parent):
+        shell = ttk.Frame(parent, padding=(18, 12))
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
         shell.rowconfigure(2, weight=1)

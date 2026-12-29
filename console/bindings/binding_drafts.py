@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import re
 
-from capture import GESTURES
+from console.capture.capture import GESTURES
 from console.device.device_client import DeviceError
 from console.device.identity import inspect_device, state_boot, verify_boot
 from effects import FUNCTIONS, LIGHTS, THEME_IDS, validate_bindings, validate_params, brightness_percent
-from workflow import atomic_json
+from console.training.workflow import atomic_json
 
 
 _MODIFIERS = set(

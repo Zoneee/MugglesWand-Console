@@ -19,7 +19,7 @@ import uuid
 from console.capture.capture import _validate_rows
 from console.storage.dataset_v2 import _encode
 from console.capture.preprocessing_v3 import Filter, PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, validate_seconds
-from storage_io import atomic_write as _atomic, file_lock, sync_directory
+from console.storage.io import atomic_write as _atomic, file_lock, sync_directory
 
 BASE_REL = Path('.gesture-trainer/v3')
 META_REL = BASE_REL / 'dataset.json'

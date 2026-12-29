@@ -7,7 +7,7 @@ import http.client
 import ipaddress
 import json
 import os
-from app_paths import app_data
+from console.storage.paths import app_data
 from pathlib import Path
 import re
 import sys

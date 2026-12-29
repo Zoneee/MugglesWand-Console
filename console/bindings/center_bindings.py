@@ -4,7 +4,7 @@ from copy import deepcopy
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from app_paths import BUNDLE
+from console.storage.paths import BUNDLE
 from console.bindings import binding_drafts as bd
 from effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
 from gesture_reference import GUIDE_REGIONS

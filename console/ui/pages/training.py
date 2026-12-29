@@ -10,20 +10,22 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from console.app.tasks import pending
+from console.capture.service import prepare_capture
+from console.inference.service import prepare_trial
 from console.ui.pages.capture import GestureApp as LegacyApp
-from capture import GESTURES
-from capture_v3 import CaptureSession
-import dataset_v3 as data
-from dataset_v2 import is_v2, load_attempts as load_v2_attempts
-from deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_firmware,
+from console.capture.capture import GESTURES
+from console.capture.capture_v3 import CaptureSession
+from console.storage import dataset_v3 as data
+from console.storage.dataset_v2 import is_v2, load_attempts as load_v2_attempts
+from console.firmware.deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_firmware,
                         preservation_model, source_model_identity, upload_firmware, verify_built_identity)
-from model_package import validate_model_package, validate_recipe_current
-from preprocessing_v3 import PROFILE_ID, preprocess, validate_seconds
+from console.models.model_package import validate_model_package, validate_recipe_current
+from console.capture.preprocessing_v3 import PROFILE_ID, preprocess, validate_seconds
 from trace_v3 import StableTraceView
 from trace_view import legacy_attempts
-from trial import TrialSession
-from app_paths import BUNDLE, DATA_ROOT
-from workflow import (FIRMWARE_DIR, make_run_dir, current_model_v3,
+from console.inference.trial import TrialSession
+from console.storage.paths import BUNDLE, DATA_ROOT
+from console.training.workflow import (FIRMWARE_DIR, make_run_dir, current_model_v3,
                       diagnostic_model, train_dataset_v3, training_problem_v3)
 
 DEFAULT_DIRECTORY = DATA_ROOT / "train-v3-smooth"
@@ -50,8 +52,11 @@ class GestureApp(LegacyApp):
         self.seconds.trace_add("write", self._schedule_refresh)
         self.refresh()
 
-    def _layout(self, parent=None):
-        super()._layout(parent)
+    def _layout(self):
+        self._build_training_widgets(self.root)
+
+    def _build_training_widgets(self, parent):
+        self._build_capture_widgets(parent)
         for child in self.train_button.master.master.winfo_children():
             for label in child.winfo_children():
                 if isinstance(label, ttk.Label) and label.cget("text") == "魔杖手势训练 · 第二版":
@@ -256,21 +261,14 @@ class GestureApp(LegacyApp):
         mode = "manual" if self.mode.get() == "手动" else "auto"
         expected_id = self.capabilities.get("device_id")
         def work():
-            caps = get_capabilities(host)
-            if expected_id and caps.get("device_id") != expected_id:
-                raise ValueError("魔杖身份已改变，请重新检查后采集。")
-            if recollect:
-                checked = check_wand(host)
-                if not checked.get("capture") or (expected_id and
-                        (checked.get("capabilities") or {}).get("device_id") != expected_id):
-                    raise ValueError("采集通道尚不可用，原数据未归档或清零。" + checked.get("details", ""))
-                data.archive_gesture(directory, number)
-                self._emit("saved", gesture=number, count=0, recollect=True)
-            self.session = CaptureSession(hostname, directory, number, target, mode, self._emit,
-                                          port=caps["capture_port"], max_seconds=seconds)
-            if caps.get("network_version"):
-                self.session.expected_device_id = caps["device_id"]
-            return self.session.run(self.cancel)
+            cancel = self.cancel
+            self.session = prepare_capture(
+                host, hostname, directory, number, target, mode, seconds, expected_id, cancel, self._emit,
+                read_capabilities=get_capabilities, check_capture=check_wand, recollect=recollect,
+                session_factory=CaptureSession,
+            )
+            return self.session.run(cancel)
+
         self._start("采集", work)
 
     def _recollect(self, number):
@@ -397,38 +395,25 @@ class GestureApp(LegacyApp):
         try:
             directory, _, host, hostname = self._settings()
             seconds = self._duration()
-            default_path, default_reason = diagnostic_model(directory)
-            path = self.diagnostic_path or default_path
-            if path is None:
-                raise ValueError("请先训练模型，或选择完整历史模型进行诊断")
-            manifest = validate_model_package(path)
-            selected, _ = current_model_v3(directory)
-            package_note = "当前训练模型" if selected == path else "历史／手选模型，仅用于诊断"
-            self.trial_info.set(f"电脑模型试练 · {manifest['preprocess_id']} · 正在核对设备")
+            selected = self.diagnostic_path
         except (ValueError, OSError, RuntimeError) as error:
-            self._error(str(error)); return
+            self._error(str(error))
+            return
         number = self.selected
         self.last_trial, self.preview = None, None
         self.view_mode, self.manual_state = "live", "connecting"
         self.trace.reset_view()
-        expected_id = self.capabilities.get("device_id")
+        expected_id = (self.capabilities or {}).get("device_id")
+        self.trial_info.set("电脑模型试练 · 正在核对模型和设备")
+
         def work():
-            caps = get_capabilities(host)
-            if expected_id and caps.get("device_id") != expected_id:
-                raise ValueError("魔杖身份已改变，请重新检查后试练。")
-            model_seconds = 3 if manifest["preprocess_id"] == "resample100-v2" else seconds
-            equivalent = (manifest.get("model_bundle_sha256") == caps.get("model_bundle_sha256")
-                          and manifest["preprocess_id"] == caps.get("model_preprocess")
-                          and caps.get("inference_max_motion_ms") == round(model_seconds*1000)
-                          and caps.get("trigger_threshold") == .6)
-            self._emit("trial_context", message=("与设备模型及策略一致" if equivalent else "电脑模型试练 · 设备模型或策略未同步")
-                       + f" · {package_note} · {model_seconds:g} 秒 · 门槛 0.6")
-            self.session = TrialSession(hostname, directory, number, path, self._emit,
-                                        port=caps["capture_port"], max_seconds=seconds)
-            self.session.expected_model_bundle = manifest["model_bundle_sha256"]
-            if caps.get("network_version"):
-                self.session.expected_device_id = caps["device_id"]
-            return self.session.run(self.cancel)
+            cancel = self.cancel
+            self.session = prepare_trial(
+                host, hostname, directory, number, selected, seconds, expected_id, cancel, self._emit,
+                read_capabilities=get_capabilities, session_factory=TrialSession,
+            )
+            return self.session.run(cancel)
+
         self._start("试练", work)
 
     @staticmethod
@@ -451,6 +436,9 @@ class GestureApp(LegacyApp):
         return text
 
     def _display_trial(self, record):
+        self._show_trial_result(record)
+
+    def _show_trial_result(self, record):
         self.feedback_source = "result"
         self.last_trial = record
         self.displayed_attempt_id, self.view_mode = record.get("id"), "preview"
@@ -499,7 +487,7 @@ class GestureApp(LegacyApp):
         self.feedback.set("\n".join(display_texts) or record.get("reason", "没有已完成的自动片段"))
         self.trace_meta.set(f"目标 {record.get('expected_gesture')} · 用户窗口 {intent.get('duration_ms', 0)/1000:.2f} 秒 · "
                             + record.get("model", {}).get("preprocess_id", "") + " · 电脑模拟，不执行功能绑定")
-        from trial import summarize_trials
+        from console.inference.trial import summarize_trials
         info = record.get("model", {})
         summary = summarize_trials(self._settings()[0], bundle_hash=info.get("bundle_hash"), max_seconds=info.get("max_seconds"))
         matching = next((g for g in summary["groups"] if g["model"].get("preprocess_hash") == info.get("preprocess_hash")), None)

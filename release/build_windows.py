@@ -24,7 +24,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from build_manual import GUIDE, SOURCE as MANUAL_SOURCE, build as build_manual, render as render_manual
-from training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
+from console.training.training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
 from windows_native import build_launcher, is_runtime, stage_system_runtime
 
 RELEASE = ROOT / "release"

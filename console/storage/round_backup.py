@@ -8,7 +8,7 @@ import tempfile
 
 from console.capture.capture import scan_dataset
 from console.storage import dataset_v2, dataset_v3
-from storage_io import atomic_write, sync_directory
+from console.storage.io import atomic_write, sync_directory
 
 
 RECEIPT = ".muggleswand-backup.json"

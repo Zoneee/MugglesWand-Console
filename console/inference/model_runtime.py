@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from app_paths import CONSOLE_SCRIPTS, python_environment, python_script
+from console.storage.paths import CONSOLE_SCRIPTS, python_environment, python_script
 from console.models.model_package import validate_model_package
 
 

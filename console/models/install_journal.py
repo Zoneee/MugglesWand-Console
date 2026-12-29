@@ -8,8 +8,8 @@ import uuid
 
 from console.capture.preprocessing_v3 import validate_seconds
 from console.models import model_install as protocol
-from device_client import DeviceError
-from storage_io import atomic_write, file_lock, sync_directory
+from console.device.device_client import DeviceError
+from console.storage.io import atomic_write, file_lock, sync_directory
 
 
 @dataclass(frozen=True)

@@ -9,9 +9,11 @@
 | `console/ui/pages/` | 当前七页控制中心及兼容采集界面 |
 | `console/ui/components/`、`console/ui/dialogs/`、`console/ui/themes/` | 共用控件、确认与选择窗口、样式 |
 | `console/storage/` | 源码和 ZIP 的路径解析、锁、原子文件写入 |
-| `center_device.py`、`center_bindings.py`、`device_client.py` | 设备状态、身份与能力、配置和绑定 |
-| `center_training.py`、`workflow.py`、`model_runtime.py` | 本轮采集和训练流程、CPU 子进程及试练 |
-| `center_upgrade.py`、`deployment.py`、`model_install.py` | 模型安装、固件准备及回读 |
+| `console/device/`、`console/bindings/` | 跨平台发现、分通道能力、身份与启动周期、设备配置和绑定 |
+| `console/diagnostics/`、`console/platform/` | 网络与运行日志、有界会话历史和平台网络接口 |
+| `console/capture/`、`console/training/`、`console/inference/` | 采集准备、样本快照、训练组件与 CPU 子进程、电脑试练 |
+| `console/firmware/`、`console/models/` | 镜像目标及摘要核对、模型安装记录与独立读回 |
+| `tests/unit/`、`tests/integration/`、`tests/gui/`、`tests/fixtures/` | 单元、集成、Tk 操作和测试夹具 |
 | `release/` | 离线手册生成、Windows 双包构建与验收、合并后的正式发布 |
 
 UI 通过应用层启动工作线程。网络、训练及推理的耗时工作在后台执行，主线程从队列接收结果并操作 Tk。设备地址变动后推进会话代次，旧读回不能覆盖当前状态。用户数据的目录和文件名称沿用已发布格式。
@@ -27,7 +29,7 @@ python3 release/check_console.py --collect
 xvfb-run -a python3 release/check_console.py --with-companion
 ```
 
-`check_console.py` 运行独立 Console 测试并列出需要配套源码的范围。基线 `6888554c78edb984dd39a4b87c3353a416acd204` 的完整测试收集 422 个，独立入口收集 358 个。完整测试按上级目录读取配套固件、C++ 主机测试所需的 ArduinoJson 缓存，以及主工程训练脚本。没有桌面时用虚拟显示运行 GUI 测试。测试用临时样本和模拟设备。
+`check_console.py` 运行独立 Console 测试并列出需要配套源码的范围。基线 `6888554c78edb984dd39a4b87c3353a416acd204` 的完整测试收集 422 个，独立入口收集 358 个。完整测试按上级目录读取配套固件、C++ 主机测试所需的 ArduinoJson 缓存，以及主工程训练脚本。没有桌面时用虚拟显示运行 GUI 测试。收集命令保留原测试 ID，可用 `--collect --with-companion` 与基线逐项比较。测试用临时样本和模拟设备。
 
 ## 离线手册与双包
 

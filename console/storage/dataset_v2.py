@@ -14,7 +14,7 @@ import uuid
 
 from console.capture.capture import GestureStatus, _validate_rows
 from console.capture.preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess
-from storage_io import atomic_write as _atomic, file_lock, sync_directory
+from console.storage.io import atomic_write as _atomic, file_lock, sync_directory
 
 META_REL = Path(".gesture-trainer/v2/dataset.json")
 BASE_REL = META_REL.parent

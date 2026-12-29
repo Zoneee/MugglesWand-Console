@@ -12,11 +12,11 @@ import tempfile
 import threading
 import uuid
 
-from app_paths import (BUNDLE, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT,
+from console.storage.paths import (BUNDLE, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT,
                        python_environment, python_script)
 from console.capture.capture import scan_dataset
 from compiler_paths import compiler_workspace
-from deployment import validate_training_result
+from console.firmware.deployment import validate_training_result
 from process_job import tool_process
 from console.training.training_runtime import CancelledError, installed_python, prepare_training
 
@@ -241,7 +241,7 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
         atomic_json(recipe_path, recipe)
         snapshot=[]
         if frozen:
-            from deployment import _sha256
+            from console.firmware.deployment import _sha256
             snapshot=["--snapshot-sha256",_sha256(recipe_path)]
             emit("frozen",message="快照已固定，可以继续采集。新增样本将在下一轮训练中使用。")
         count_personal = sum(value["source"] == "personal" for value in recipe["class_sources"].values())

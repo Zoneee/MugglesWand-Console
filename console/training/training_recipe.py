@@ -15,7 +15,7 @@ import struct
 
 from console.capture.preprocessing_v3 import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
 
-from app_paths import BUNDLE, DEFAULT_ORIGINAL_DIR
+from console.storage.paths import BUNDLE, DEFAULT_ORIGINAL_DIR
 RECIPE_VERSION = 1
 _RECIPE_CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()

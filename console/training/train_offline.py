@@ -13,7 +13,7 @@ import os
 import tempfile
 
 from console.models.model_package import compute_bundle_hash
-from storage_io import atomic_write
+from console.storage.io import atomic_write
 from console.training.training_recipe import assert_recipe_current, recipe_summary, validate_recipe
 
 

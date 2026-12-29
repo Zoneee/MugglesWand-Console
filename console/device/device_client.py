@@ -16,9 +16,9 @@ import secrets
 from urllib.parse import urlsplit
 
 from console.device.console_text import ConsoleLines
-from capture_v2 import NDJSONDecoder, ProtocolError, _frame
-from preprocessing import PROFILE_ID as V2_ID, PROFILE_HASH as V2_HASH
-from preprocessing_v3 import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
+from console.capture.capture_v2 import NDJSONDecoder, ProtocolError, _frame
+from console.capture.preprocessing import PROFILE_ID as V2_ID, PROFILE_HASH as V2_HASH
+from console.capture.preprocessing_v3 import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
 
 
 class DeviceError(RuntimeError):

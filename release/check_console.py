@@ -24,14 +24,19 @@ def flatten(suite):
             yield entry
 
 
+def stable_id(test: unittest.TestCase) -> str:
+    return test.id().split(".", 2)[2] if test.id().startswith("tests.") else test.id()
+
+
 def collect(directory: Path, *, with_companion: bool = False) -> unittest.TestSuite:
     excluded = set() if with_companion else FIRMWARE_TESTS | {"test_training"}
     suite = unittest.TestSuite()
     for path in sorted(directory.rglob("test_*.py")):
         if "fixtures" in path.relative_to(directory).parts or path.stem in excluded:
             continue
-        for test in flatten(unittest.TestLoader().discover(str(path.parent), pattern=path.name)):
-            identifier = test.id()
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+        for test in flatten(unittest.TestLoader().loadTestsFromName(module)):
+            identifier = stable_id(test)
             if not any(identifier == name or identifier.startswith(name + ".") for name in excluded):
                 suite.addTest(test)
     return suite
@@ -47,7 +52,7 @@ def main() -> int:
     directory = ROOT / "tests"
     suite = collect(directory, with_companion=args.with_companion)
     if args.collect:
-        for item in sorted(test.id() for test in flatten(suite)):
+        for item in sorted(stable_id(test) for test in flatten(suite)):
             print(item)
         return 0 if suite.countTestCases() else 1
     if not args.with_companion:

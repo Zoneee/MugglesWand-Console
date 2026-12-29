@@ -1,28 +1,32 @@
 """MugglesWand control center. Selection is explicit, status reads are pinned."""
 
+from console.app.background import BackgroundTasks
 from console.app.tasks import pending, submit_result
+from console.device import probe
+from console.device.session import Features
 from console.storage.paths import USER_GUIDE, app_data
 from pathlib import Path
 import queue
 import threading
 import time
+from dataclasses import replace
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 from console.ui.pages.workspace import GestureApp as V4, MODE_NAMES
-from capture import GESTURES
+from console.capture.capture import GESTURES
 from effects import LIGHTS, FUNCTIONS
-from device_client import DeviceClient, DeviceError
-from center_bindings import BindingEditor
-from center_panels import Panels
+from console.device.device_client import DeviceClient, DeviceError
+from console.bindings.center_bindings import BindingEditor
+from console.device.center_panels import Panels
 from console.ui.components.controls import btn, block, enable, line
 from console.ui.dialogs import common as dialogs
-from center_training import Training
-from center_library import Library
-from center_upgrade import Upgrade
-import center_device as dev
-import binding_drafts as bd
-import runtime_log
+from console.ui.pages.training_tasks import Training
+from console.ui.pages.library import Library
+from console.ui.pages.upgrade import Upgrade
+from console.device import center_device as dev
+from console.bindings import binding_drafts as bd
+from console.diagnostics import runtime_log as runtime_log
 
 PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "手势训练", "模型与固件", "魔杖设置")
 BG = "#f1f5f9"
@@ -31,7 +35,7 @@ BLUE = "#225bd2"
 VERSION = "4.4.1"
 
 
-class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
+class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTasks, V4):
     def __init__(self, root, *, client_factory=DeviceClient, storage=None, **kwargs):
         self.storage = (
             Path(storage)
@@ -41,6 +45,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         self.drafts = self.storage / "bindings"
         self.library_dir = self.storage / "library"
         self.linked = False
+        self.checked_session = None
+        self.pinned_device_id = ""
         self.current_caps = {}
         self.telemetry = {}
         self.radio_channel = None
@@ -339,6 +345,12 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
             return "请先退出" + MODE_NAMES.get(s.get("actual_mode"), "当前会话")
         return ""
 
+    def _motion_problem(self):
+        if self.checked_session is not None and self.checked_session.features.capture:
+            if not self.checked_session.features.control:
+                return ""
+        return self._mode_problem()
+
     def update_home(self):
         if not self._v4_ready:
             return
@@ -547,6 +559,11 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         self.device_status.set(text)
         new = self.boot()
         if previous is not None and previous != new:
+            if self.checked_session and self.checked_session.boot_id != new:
+                self.checked_session = replace(
+                    self.checked_session, boot_id=new, features=Features(control=True), model_storage=None,
+                )
+                self.capabilities = None
             self.reset_config(reason="正在读取")
             self.telemetry = {}
             self.radio_channel = None
@@ -584,7 +601,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
     def _read_device(self):
         if self._runtime_blocked():
             return
-        ident = self._wand_id
+        ident = self.pinned_device_id or self._wand_id
         self.reset_config(reason="正在读取")
 
         def apply(value):
@@ -598,15 +615,20 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         if self.busy or self._v4_busy or self.wizard_running or self._finder or self._view_thread:
             return
         self.connection_mode = "unknown"
-        import deployment
+        host, expected = self.host.get(), self.pinned_device_id or self._wand_id or None
+        self._device_job("魔杖检查", lambda _: probe.check_wand(host, expected_id=expected),
+                         self._apply_check_result)
 
-        host = self.host.get()
-        self._device_job("魔杖检查", lambda _: deployment.check_wand(host), self._apply_check_result)
-
-    def _apply_check_result(self, value, wand=None, note=""):
+    def _apply_check_result(self, value, wand=None, note="", *, checked_state=None):
         old = self._wand_id
+        session = value.get("session")
+        self.checked_session = session
         super()._apply_check_result(value, wand, note)
-        if old and self._wand_id != old:
+        if session is not None:
+            self._wand_id = session.device_id
+            if session.device_id:
+                self.pinned_device_id = session.device_id
+        if old and self._wand_id != old and self._wand_id:
             self._clear_bindings()
             self.runtime.reset()
             self.reset_config(clear=True)
@@ -615,14 +637,17 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         if self.connection_mode == "ota":
             self.mark_offline("OTA 模式 · 请到模型与固件继续或核验上次任务")
             return
-        if not self._wand_id:
-            self.mark_offline("未核实设备 · " + value.get("details", "请查找魔杖"))
+        if not self._wand_id or (session is not None and not session.features.control):
+            self._device_state = self._device_settings = None
+            self._v4_supported = self._runtime_supported = self._check_state_pending = False
+            self.mark_offline(value.get("details") or "未核实设备 · 请查找魔杖", keep_session=True)
             return
         self.current_caps = value.get("capabilities") or {}
         self.telemetry = dev.info43(value.get("info", ""))
-        self.want_bindings = True
-        self._check_state_pending = True
-        self.want_verify = True
+        self.want_bindings = self._check_state_pending = self.want_verify = True
+        state = checked_state if checked_state is not None else value.get("control_state")
+        if state is not None:
+            self._apply_device(dict(state, caps=self.current_caps))
         self.notice(self.device_identity.get())
 
     def _close_finder(self, manual):
@@ -637,12 +662,12 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
             return
         if self.host.get().strip() != checked.wand.ip:
             self.host.set(checked.wand.ip)
-        self._apply_check_result(checked.report, checked.wand, note)
-        if checked.state is not None:
-            self._apply_device(checked.state)
+        self._apply_check_result(checked.report, checked.wand, note, checked_state=checked.state)
         self.refresh()
 
     def _host_changed(self, *args):
+        self.checked_session = None
+        self.pinned_device_id = ""
         self.connection_epoch.invalidate_status()
         self.radio_channel = None
         self.linked = False
@@ -662,7 +687,10 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, V4):
         self._retain_edit = None
         self.update_home()
 
-    def mark_offline(self, why):
+    def mark_offline(self, why, *, keep_session=False):
+        if not keep_session:
+            self.checked_session = None
+            self.capabilities = None
         self.connection_epoch.invalidate_status()
         self.linked = False
         self.want_verify = False

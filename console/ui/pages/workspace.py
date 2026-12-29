@@ -13,25 +13,25 @@ import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 import uuid
 
-from runtime_panel import RuntimePanel
-import runtime_log
+from console.diagnostics.runtime_panel import RuntimePanel
+from console.diagnostics import runtime_log as runtime_log
 from console.app.tasks import ConnectionEpoch, pending
 from console.ui.pages.training import GestureApp as V3App
-from capture import GESTURES
-from device_client import DeviceClient, DeviceError, UnsupportedDevice, address, observe_logs, observe_motion
+from console.capture.capture import GESTURES
+from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, address, observe_logs, observe_motion
 from effects import (FUNCTIONS, LIGHTS, THEME_IDS, combination, edit_binding, color_bindings,
                      validate_bindings, validate_params, load_presets, save_presets,
                      DIRECTIONS, effect_directions, brightness_percent, brightness_wire, default_params, editable_params)
 from trace_v3 import StableTraceView
-from preprocessing_v3 import Filter
+from console.capture.preprocessing_v3 import Filter
 from pov_preview import PovPreview, GUIDANCE
 from theme_preview import ThemePreview
-from network_panel import NetworkPanel, run_network_check
-from network_diagnostics import select_fields, STATUS_FIELDS, stamp
-import wand_discovery as discovery
-from discovery_dialog import FindWand
-from app_paths import DATA_ROOT
-from workflow import current_model_v3
+from console.diagnostics.network_panel import NetworkPanel, run_network_check
+from console.diagnostics.network_diagnostics import select_fields, STATUS_FIELDS, stamp
+from console.device import wand_discovery as discovery
+from console.device.discovery_dialog import FindWand
+from console.storage.paths import DATA_ROOT
+from console.training.workflow import current_model_v3
 from console.ui.dialogs.common import choose_directory
 
 
@@ -636,8 +636,10 @@ class GestureApp(V3App):
             self._device_state = self._device_settings = None
             self._v4_supported = False
         else:
-            self.connection.set(" · ".join(label+(" ✓" if value.get(k) else " ×")
-                                for k,label in (("web","网页"),("tcp","控制"),("capture","采集"))))
+            session = value.get("session")
+            channels = (("web", "网页"), ("control", "控制"), ("capture", "采集"), ("model_install", "模型 v1"))
+            self.connection.set(" · ".join(label + (" ✓" if (getattr(session.features, key) if session else
+                                value.get(key)) else " ×") for key, label in channels))
             if value.get("capture"):
                 self.feedback.set("可以开始采集。完整的通道检查结果见详细日志。")
             else:
@@ -658,6 +660,8 @@ class GestureApp(V3App):
             labels = ["旧版控制台 · 设备身份未核实"]
         else:
             labels = ["未确认设备身份 · 地址可能已变化，请点击「查找魔杖」"]
+        if session := value.get("session"):
+            labels.append(session.firmware_label)
         if note:
             labels.append(note)
         self.device_identity.set("  ·  ".join(labels))
@@ -701,7 +705,9 @@ class GestureApp(V3App):
         cancel, cursors = self.network_panel.begin(operation)
         def emit(action, data):
             self._put_v4("network", generation=generation, action=action, data=data)
-        self._device_job("网络诊断", lambda c: run_network_check(c, operation, cancel, cursors, caps, emit),
+        session = getattr(self, "checked_session", None)
+        self._device_job("网络诊断", lambda c: run_network_check(c, operation, cancel, cursors, caps, emit,
+                                                               session=session),
                          self.network_panel.done)
         if not self._v4_busy:
             self.network_panel.done(self.device_status.get())
@@ -1537,7 +1543,7 @@ class GestureApp(V3App):
                     raise ValueError(problem)
             callback = self.deploy_callback
             if callback is None:
-                from deployment_v4 import deploy_v4
+                from console.firmware.deployment_v4 import deploy_v4
                 callback = deploy_v4
         except (ValueError, OSError, ImportError) as exc:
             self._error(str(exc)); return
@@ -1561,7 +1567,7 @@ class GestureApp(V3App):
         path = filedialog.askopenfilename(parent=self.root, title="选择应用固件 firmware.bin", filetypes=(("应用固件", "*.bin"),))
         if not path:
             return
-        from deployment import (upload_firmware, _validate_firmware, DeploymentError,
+        from console.firmware.deployment import (upload_firmware, _validate_firmware, DeploymentError,
                                 LegacyFirmwareError, _root_mode, get_capabilities)
         try:
             _validate_firmware(Path(path))
