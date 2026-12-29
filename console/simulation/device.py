@@ -18,7 +18,7 @@ from console.diagnostics import network_diagnostics, runtime_log
 from console.simulation.motion import SimulatedCapture, SimulatedTrial, sample
 from console.simulation.scenarios import FAULTS, PRESET_FAULTS, SCENARIOS
 from console.simulation.state import SimulatedWand, initial_config
-from console.simulation import upgrade
+from console.simulation import templates, upgrade
 
 
 class SimulationClient(DeviceClient):
@@ -180,7 +180,8 @@ class SimulatedOperations:
                     capture_protocol=2, capture_port=8081, model_kind="builtin",
                     model_bundle_sha256=wand.model_bundle, inference_max_motion_ms=round(wand.seconds * 1000),
                     capture_max_motion_ms=round(wand.capture_seconds * 1000), model_preprocess="smooth100-v3", trigger_threshold=0.6,
-                    pov_library_sha256=wand.pov_library["pov_library_sha256"])
+                    pov_library_sha256=wand.pov_library["pov_library_sha256"],
+                    simulation_template={key: value for key, value in wand.template.items() if key != "package"})
 
     def get_capabilities(self, host):
         return self.client(host).request("GET", "/api/capabilities")
@@ -543,22 +544,33 @@ class SimulatedOperations:
     def prepare_capture(self, host, hostname, directory, gesture, target, mode, seconds, expected_id,
                         cancel, emit, *, recollect=False, lifetime):
         lifetime.check()
+        seconds = self.motion_seconds(host, seconds)
         if not self.check(host, expected_id=expected_id)["capture"]:
             raise DeviceError("当前模拟魔杖采集不可用。")
         session = prepare_capture(host, hostname, directory, gesture, target, mode, seconds, expected_id,
                                   cancel, emit, read_capabilities=self.get_capabilities, check_capture=self.check,
                                   recollect=recollect, session_factory=SimulatedCapture)
-        return session.bind_simulation(self, host, lifetime)
+        return session.bind_simulation(self, host, lifetime, expected_id)
 
     def prepare_trial(self, host, hostname, directory, gesture, selected, seconds, expected_id, cancel, emit,
                       *, lifetime):
         lifetime.check()
+        seconds = self.motion_seconds(host, seconds)
         if cancel.is_set() or not self.check(host, expected_id=expected_id)["capture"]:
             raise DeviceError("当前模拟魔杖试练不可用。")
         emit("trial_context", message="模拟试练 · 使用预设分类结果；截取、验证和记录使用正常流程")
         return SimulatedTrial(hostname, directory, gesture, emit, max_seconds=seconds).bind_simulation(
-            self, host, lifetime
+            self, host, lifetime, expected_id
         )
+
+    def motion_seconds(self, host, requested):
+        with self._lock:
+            wand = self._wand(host)
+            if not wand.managed:
+                raise DeviceError("模拟旧固件固定 3 秒，不能配置全局时长或使用独立运动流。")
+            if requested > wand.capture_seconds:
+                raise DeviceError(f"模拟设备最长 {wand.capture_seconds:g} 秒，请先同步时长或升级。")
+            return requested
 
     def observe_motion(self, host, cancel, emit, *, port=None, expected_id=None, lifetime):
         stream = uuid4().hex
@@ -586,42 +598,86 @@ class SimulatedOperations:
             emit("snapshot", value)
         return None
 
-    def prepare_demo_upgrade(self, client, identity, storage):
-        return upgrade.prepare_demo_upgrade(client, identity, storage)
+    def upgrade_target(self, client, identity):
+        with self._lock:
+            wand = self._wand(client.host)
+            if wand.device_id != identity or wand.control_mode:
+                raise DeviceError("模拟升级目标已改变，或设备仍在工作。")
+            if not wand.managed:
+                if not wand.hotspot_visible:
+                    raise DeviceError("模拟旧固件只支持专用热点升级，当前热点不可见。旧识别上限固定 3 秒。")
+                if wand.mode != "ap":
+                    raise DeviceError("模拟旧固件只支持专用热点升级。请从模拟控制面板切到热点。旧识别上限固定 3 秒。")
+                # The sandbox can inspect this baseline in memory. The legacy
+                # HTTP interface itself does not expose bindings or settings.
+                caps = dict(self._caps(wand), model_bundle_sha256=wand.model_bundle,
+                            pov_library_sha256=wand.pov_library["pov_library_sha256"],
+                            inference_max_motion_ms=3000)
+                target = dict(id=wand.device_id, boot=wand.boot, caps=caps,
+                              bindings=deepcopy(self._bindings(wand)), settings=self._settings(wand))
+            else:
+                target = upgrade.flow.capture_device(client, identity)
+            route = "模拟家庭 Wi-Fi" if wand.mode == "sta" else "模拟专用热点"
+            return target, route
+
+    def prepare_demo_upgrade(self, client, identity, storage, seconds=3):
+        return upgrade.prepare_demo_upgrade(self, client, identity, storage, seconds)
+
+    def prepare_file_upgrade(self, client, identity, storage, path, known):
+        return upgrade.prepare_file_upgrade(self, client, identity, storage, path, known)
 
     def install_firmware(self, job, client, host, path, cancel, emit, *, resume=False, lifetime):
         return upgrade.install(self, job, client, host, path, cancel, emit, resume=resume, lifetime=lifetime)
 
-    def apply_upgrade(self, host, target, expected, version):
+    def transfer_upgrade(self, host, target, route):
         with self._lock:
+            if self.upgrade_target(self.client(host), target["id"]) != (target, route):
+                raise DeviceError("模拟升级目标或网络已改变。")
             wand = self._wand(host)
-            if (wand.device_id != target["id"] or wand.boot != target["boot"] or wand.control_mode
-                    or self._settings(wand) != target["settings"] or self._bindings(wand) != target["bindings"]):
-                raise DeviceError("模拟升级目标已改变。")
             self.writes["firmware_uploads"] += 1
             if self.fault_active("upload_interrupted"):
                 wand.event("ota", "interrupted", level="error")
                 raise DeviceError("模拟固件上传中断 · 请核验上次任务。")
-            if expected.get("pov") and expected["pov"] != wand.pov_library["pov_library_sha256"]:
+
+    def apply_upgrade(self, host, target, route, expected, version):
+        with self._lock:
+            if self.upgrade_target(self.client(host), target["id"]) != (target, route):
+                raise DeviceError("模拟升级目标或网络已改变 · 请核验上次任务。")
+            wand = self._wand(host)
+            if expected["pov"] != wand.pov_library["pov_library_sha256"]:
                 raise DeviceError("模拟升级未提供目标光绘素材。")
-            if expected.get("seconds"):
-                wand.seconds = expected["seconds"]
-            if expected.get("capture"):
-                wand.capture_seconds = expected["capture"]
-            if expected.get("bundle"):
-                wand.model_bundle = expected["bundle"]
+            wand.managed = True
+            wand.seconds = expected["seconds"]
+            wand.capture_seconds = expected["capture"]
+            wand.model_bundle = expected["bundle"]
+            if self.fault_active("wrong_version"):
+                version += "-unexpected"
             wand.version = version
-            wand.firmware_digest = expected.get("elf") or ""
+            wand.firmware_digest = expected["elf"]
             updated = self.reboot(host)
             wand.event("ota", "completed")
             return updated
 
-    def install_template(self, host, binding_rows, *, expected_id, expected_boot, expected_revision):
+    def install_template(self, host, binding_rows, *, expected_id, expected_boot, expected_revision, package=None):
         """Apply a verified template through the same binding and fault state."""
         with self._lock:
             wand = self._wand(host)
             if self.fault_active("template_error"):
                 wand.event("binding", "failed", level="error")
                 raise DeviceError("模拟模板安装失败 · 当前绑定已保留。")
+            if package is not None:
+                if not wand.managed or wand.control_mode:
+                    raise DeviceError("当前模拟设备不支持模板同步，或运动会话尚未结束。")
+                self._verify(wand, dict(device_id=expected_id, boot_id=expected_boot,
+                                        expected_revision=expected_revision), revision=wand.bindings_revision)
+                if binding_rows != wand.bindings:
+                    raise DeviceError("模拟设备绑定已改变，请重新准备。")
+                receipt = templates.validate(package, wand.device_id)
+                wand.template = dict(receipt, package=deepcopy(package))
+                wand.seconds = wand.capture_seconds = receipt["seconds"]
+                self.writes["template_installs"] += 1
+                updated = self.reboot(host)
+                wand.event("model", "template_installed", source="simulation")
+                return updated
             return self.client(host).save_binding(dict(device_id=expected_id, boot_id=expected_boot,
                                                        expected_revision=expected_revision, bindings=binding_rows))

@@ -22,6 +22,8 @@ FAULTS = {
     "capture_error": "采集异常",
     "template_error": "模板安装失败",
     "upload_interrupted": "固件上传中断",
+    "receipt_lost": "升级回执丢失",
+    "wrong_version": "升级后读回错误版本",
 }
 
 # Fault presets arm the failure. Network loss and an address change are

@@ -98,6 +98,11 @@ class BackgroundTasks:
                 )
                 self.training_note.set(msg)
                 self.notice(msg)
+            elif self.simulated and payload["value"].get("simulation_address"):
+                installed = payload["value"]
+                self.job_detail.set("模拟固件已接收 · 正在以原设备身份重新连接")
+                self.notice(self.job_detail.get())
+                self._reconnect_simulated_upgrade(installed["simulation_address"], installed["simulation_id"])
             else:
                 self.job_detail.set("已接收固件 · 切回原网络后检查，地址变化请点击查找魔杖。")
                 self.notice(self.job_detail.get())
