@@ -40,6 +40,7 @@ class SimulatedWand:
     started: float = field(default_factory=monotonic)
     firmware_digest: str = ""
     seconds: float = 3.0
+    capture_seconds: float = 5.0
     model_bundle: str = "a" * 64
     pov_library: dict = field(default_factory=pov.builtin_library)
     config: dict = field(default_factory=initial_config)
@@ -57,10 +58,14 @@ class SimulatedWand:
     next_request: int = 1
     receipt: dict | None = None
     last_gesture: dict | None = None
+    prediction: dict | None = None
     events: deque = field(default_factory=lambda: deque(maxlen=256))
     event_seq: int = 0
     network_events: deque = field(default_factory=lambda: deque(maxlen=64))
     network_seq: int = 0
+    network_losses: int = 0
+    network_loss_at: int = 0
+    recovery_ms: int = 0
 
     @property
     def uptime(self):
@@ -79,8 +84,15 @@ class SimulatedWand:
         return row
 
     def network_event(self, kind):
+        now = self.uptime
+        if kind == "lost_ip":
+            self.network_losses += 1
+            self.network_loss_at = now
+        elif kind == "recovered":
+            self.recovery_ms = now - self.network_loss_at
         self.network_seq += 1
-        self.network_events.append(dict(seq=self.network_seq, at_ms=self.uptime, kind=kind, mode=self.mode))
+        self.network_events.append(dict(seq=self.network_seq, at_ms=now, kind=kind, mode=self.mode,
+                                        duration_ms=self.recovery_ms if kind == "recovered" else 0))
         self.event("network", kind)
 
     def public_config(self):
@@ -96,7 +108,7 @@ class SimulatedWand:
         self.next_action = self.next_request = 1
         self.events.clear()
         self.network_events.clear()
-        self.event_seq = self.network_seq = 0
-        self.receipt = self.last_gesture = None
+        self.event_seq = self.network_seq = self.network_losses = self.network_loss_at = self.recovery_ms = 0
+        self.receipt = self.last_gesture = self.prediction = None
         self.event("system", "boot")
         self.network_event("got_ip" if self.mode == "sta" else "ap_ready")

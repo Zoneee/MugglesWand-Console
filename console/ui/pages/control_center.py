@@ -446,7 +446,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 f"最近识别    {runtime_log.gesture_label(result['gesture'])}    {result['confidence']:.2%}    "
                 + runtime_log.CODES.get(result["code"], result["code"])
                 if result
-                else "尚无真实手势识别结果"
+                else ("尚无模拟手势识别结果" if self.simulated else "尚无真实手势识别结果")
             )
             phase = runtime_log.PHASES.get(info.get("phase"), "等待运行状态")
             if active:

@@ -34,6 +34,7 @@ class Upgrade:
         btn(top, "用此模型试练", self.diagnostic)
         btn(top, "使用选中版本", self.pick_history)
         btn(top, "选择固件文件…", self._raw_upload)
+        self.demo_upgrade = ttk.Button(top, text="选择模拟升级", command=self._select_demo_upgrade)
         self.file_tree = table(
             parent,
             [("类型", 59), ("版本 / 目录", 224), ("识别", 65), ("模型包", 113), ("使用状态与数据来源", 340)],
@@ -100,6 +101,12 @@ class Upgrade:
     def refresh_upgrade(self):
         free = not self.background and not self._runtime_blocked()
         waiting = (self.pending or {}).get("stage")
+        if self.simulated and hasattr(self.device_access, "prepare_demo_upgrade"):
+            if not self.demo_upgrade.winfo_manager():
+                self.demo_upgrade.pack(side="left", padx=4)
+            self.demo_upgrade.configure(state="normal" if self.linked and free else "disabled")
+        elif self.demo_upgrade.winfo_manager():
+            self.demo_upgrade.pack_forget()
         self.check_details.configure(
             state="normal"
             if self.last_verification or (self.pending or {}).get("verification")
@@ -107,7 +114,7 @@ class Upgrade:
         )
         if not BUNDLE:
             self.compile_button.configure(
-                state="normal" if free and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
+                state="normal" if free and not self.simulated and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
             )
         self.install_button.configure(
             state="normal"
@@ -240,6 +247,15 @@ class Upgrade:
             known = next((v for v in self.files.values() if Path(v["path"]) == Path(path)), None)
             self._select_image(Path(path), known)
 
+    def _select_demo_upgrade(self):
+        if not self.linked or self._runtime_blocked():
+            return
+        prepare = self.device_access.prepare_demo_upgrade
+        identity, storage = self._wand_id, self.storage
+        self.job_action.set(flow.ACTIONS["file"])
+        self._invalidate_job()
+        self._device_job("核对模拟升级", lambda c: prepare(c, identity, storage), self._prepared, verify_id=identity)
+
     def _select_image(self, path, known):
         try:
             path = self.session_path(path)
@@ -282,6 +298,9 @@ class Upgrade:
     def _compile(self):
         if BUNDLE:
             self.notice("请选择本地基础固件 .bin。")
+            return
+        if self.simulated:
+            self.notice("模拟模式请使用「选择模拟升级」。")
             return
         if self.background or self._runtime_blocked():
             return
@@ -433,7 +452,7 @@ class Upgrade:
                     self.pending_file, dict(job, stage="verified", checks=checks, verification=result), newline=os.linesep
                 )
                 self._pending_label()
-                parts = ["✓ 固件升级核验通过"]
+                parts = ["✓ 模拟固件升级核验通过" if self.simulated else "✓ 固件升级核验通过"]
                 if result["firmware"]:
                     parts.append(result["firmware"].split("+runtime")[-1])
                 if result["model"] in ("personal", "builtin"):

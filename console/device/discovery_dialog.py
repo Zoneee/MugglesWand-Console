@@ -146,6 +146,9 @@ class FindWand(tk.Toplevel):
             self._verify(self.devices[0])
             return
         if not self.devices:
+            if self.access.mode == "simulation":
+                self._empty("当前场景没有找到模拟魔杖", "可在模拟面板恢复网络或切换场景，然后重新搜索。")
+                return
             self._empty("当前网络中没有找到魔杖",
                 "家庭 Wi-Fi：确认电脑和魔杖在同一网络，再点「重新搜索」。\n"
                 "魔杖热点：双击魔杖底部按钮切换，电脑连接热点后点「检查魔杖热点 192.168.4.1」。\n"
