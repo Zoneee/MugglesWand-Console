@@ -7,6 +7,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, filedialog
 
+from console.build_info import get_build_info
 from console.device.device_client import UnsupportedDevice
 from console.device.identity import state_boot
 from console.diagnostics import runtime_log as log
@@ -288,18 +289,27 @@ class RuntimePanel:
               r["trigger_id"]==row["trigger_id"]] if row["trigger_id"] else [row]
         self._details("\n".join("  ".join(log.fields(r)) for r in rows))
 
-    def export(self):
-        path=filedialog.asksaveasfilename(parent=self.page,defaultextension=".json",
-            filetypes=[("结构化日志","*.json"),("可读文本","*.txt")],initialfile="wand-runtime")
+    def export(self, path=None):
+        if path is None:
+            path = filedialog.asksaveasfilename(parent=self.page, defaultextension=".json",
+                filetypes=[("结构化日志","*.json"),("可读文本","*.txt")], initialfile="wand-runtime")
         if not path:
             return
-        rows=list(self.feed.rows)
-        report=dict(exported=datetime.datetime.now().astimezone().isoformat(),status=self.info,
-                    gaps=self.feed.gaps,events=rows)
-        content=("\n".join(f"{r['device_id']} {r['boot_id']}:{r['seq']}  "+"  ".join(log.fields(r)) for r in rows)
-                 if path.lower().endswith(".txt") else json.dumps(report,ensure_ascii=False,indent=2))
+        path = Path(path)
+        rows = list(self.feed.rows)
+        build = get_build_info()
+        report = dict(exported=datetime.datetime.now().astimezone().isoformat(), status=self.info,
+                      gaps=self.feed.gaps, events=rows, console_build=build.as_dict())
+        if path.suffix.lower() == ".txt":
+            lines = [f"Console：{build.display}"]
+            if build.commit:
+                lines.append(f"Console 提交：{build.commit}")
+            lines.extend(f"{r['device_id']} {r['boot_id']}:{r['seq']}  " + "  ".join(log.fields(r)) for r in rows)
+            content = "\n".join(lines)
+        else:
+            content = json.dumps(report, ensure_ascii=False, indent=2)
         try:
-            Path(path).write_text(content,encoding="utf-8")
+            path.write_text(content, encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
         except OSError as exc:
             self.note.set(f"导出失败 · {exc}")

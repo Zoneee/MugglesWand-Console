@@ -4,7 +4,7 @@
 
 ## 01 首次安装与启动
 
-- **准备** · 下载同一版本的 `MugglesWand-Console-windows-x64.zip`，为解压和后续个人数据预留空间。可以等第一次训练时由 Console 获取配套组件。
+- **准备** · 从选定的 Console Release 下载 `MugglesWand-Console-v…-windows-x64.zip`。历史发行包使用 `MugglesWand-Console-windows-x64.zip`。为解压和后续个人数据预留空间，配套组件可由 Console 在第一次训练时获取。
 - **操作** · 完整解压 Console ZIP，双击根目录的 `MugglesWand-Console.exe`。以后也从解压目录启动。
 - **预期** · 打开「魔杖总览」。用户数据位于 `%LOCALAPPDATA%\MugglesWand`。窗口左下角的「使用帮助」可以打开随包提供的本手册。
 - **失败恢复** · 如果启动器提示缺少或不兼容的 Visual C++ x64 运行库，使用提示中的 [微软官方安装包](https://aka.ms/vc14/vc_redist.x64.exe)，按 Windows 提示完成后重开。缺少文件时重新完整解压。可以直接用浏览器打开包内 `project/3.Software/4.GestureTrainer/docs/user-guide.html`。
