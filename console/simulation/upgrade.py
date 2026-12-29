@@ -53,6 +53,7 @@ def verify_image(job):
 
 
 def install(access, job, client, host, journal, cancel, emit, *, resume, lifetime):
+    lifetime.check()
     if resume or job["stage"] != "prepared" or not job["target"]:
         raise flow.Error("请通过模拟设备回读核验当前升级任务。")
     if journal.is_file() and flow.read(journal)["stage"] != "verified":
@@ -71,6 +72,8 @@ def install(access, job, client, host, journal, cancel, emit, *, resume, lifetim
         verify_image(job)
         if access.upgrade_target(client, job["target"]["id"]) != expected_target:
             raise flow.Error("模拟升级目标已变化，请重新核对。")
+        if cancel.is_set():
+            raise flow.Error("模拟安装在写入前已取消。")
         record = dict(job, stage="uncertain", timestamp=time.time())
         atomic_json(journal, record)
         emit("critical", active=True)

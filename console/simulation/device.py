@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import json
 import re
-from threading import RLock
+from threading import Lock, RLock
 from uuid import uuid4
 
 from console.bindings.binding_drafts import validate_row
@@ -50,6 +50,7 @@ class SimulatedOperations:
 
     def __init__(self):
         self._lock = RLock()
+        self._firmware_install = Lock()
         self.devices = {}
         self._saved_devices = {}
         self.writes = Counter()
@@ -548,9 +549,10 @@ class SimulatedOperations:
         seconds = self.motion_seconds(host, seconds)
         if not self.check(host, expected_id=expected_id)["capture"]:
             raise DeviceError("当前模拟魔杖采集不可用。")
-        session = prepare_capture(host, hostname, directory, gesture, target, mode, seconds, expected_id,
-                                  cancel, emit, read_capabilities=self.get_capabilities, check_capture=self.check,
-                                  recollect=recollect, session_factory=SimulatedCapture)
+        with lifetime.write() if recollect else nullcontext():
+            session = prepare_capture(host, hostname, directory, gesture, target, mode, seconds, expected_id,
+                                      cancel, emit, read_capabilities=self.get_capabilities, check_capture=self.check,
+                                      recollect=recollect, session_factory=SimulatedCapture)
         return session.bind_simulation(self, host, lifetime, expected_id)
 
     def prepare_trial(self, host, hostname, directory, gesture, selected, seconds, expected_id, cancel, emit,
@@ -622,13 +624,15 @@ class SimulatedOperations:
             return target, route
 
     def prepare_demo_upgrade(self, client, identity, storage, seconds=3):
-        return upgrade.prepare_demo_upgrade(self, client, identity, storage, seconds)
+        with client.lifetime.write() if client.lifetime else nullcontext():
+            return upgrade.prepare_demo_upgrade(self, client, identity, storage, seconds)
 
     def prepare_file_upgrade(self, client, identity, storage, path, known):
         return upgrade.prepare_file_upgrade(self, client, identity, storage, path, known)
 
     def install_firmware(self, job, client, host, path, cancel, emit, *, resume=False, lifetime):
-        return upgrade.install(self, job, client, host, path, cancel, emit, resume=resume, lifetime=lifetime)
+        with self._firmware_install:
+            return upgrade.install(self, job, client, host, path, cancel, emit, resume=resume, lifetime=lifetime)
 
     def transfer_upgrade(self, host, target, route):
         with self._lock:

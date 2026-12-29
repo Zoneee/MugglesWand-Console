@@ -1,5 +1,6 @@
 """Focused checks for offline ingestion, sync guards and upgrade uncertainty."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -75,6 +76,16 @@ class SimulationWorkflowTests(TestCase):
         self.assertTrue(all(upgrade.verify(pending, self.client())["checks"].values()))
         with self.assertRaisesRegex(upgrade_flow.Error, "尚待核对"):
             self.install(self.prepare_file())
+        self.assertEqual(self.sim.writes["firmware_uploads"], 1)
+
+    def test_concurrent_install_attempts_can_only_upload_once(self):
+        job = self.prepare_file()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(self.install, job) for _ in range(2)]
+        self.assertEqual(sum(attempt.exception() is None for attempt in attempts), 1)
+        failure = next(attempt.exception() for attempt in attempts if attempt.exception() is not None)
+        self.assertIsInstance(failure, upgrade_flow.Error)
+        self.assertIn("尚待核对", str(failure))
         self.assertEqual(self.sim.writes["firmware_uploads"], 1)
 
     def test_wrong_version_and_transfer_interruption_have_distinct_readback(self):

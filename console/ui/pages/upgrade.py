@@ -564,6 +564,9 @@ class Upgrade:
     def archive_job(self):
         if self.background or not self.pending:
             return
+        if self.simulated and self.pending["stage"] in ("received", "uncertain") and not self.last_verification:
+            self.notice("请先回读原模拟魔杖，再归档结果未明的任务。")
+            return
         if not messagebox.askyesno(
             "归档任务", "不会再次上传。请先核对实际设备，确认归档本次记录？", parent=self.root
         ):

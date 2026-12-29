@@ -33,9 +33,11 @@ class LocalMotion:
         return self
 
     def run(self, cancel):
-        self.lifetime.check()
-        self.count = self._initialize_count()
-        if cancel.is_set() or self.count >= self.target:
+        if cancel.is_set():
+            return 0
+        with self.lifetime.write():
+            self.count = self._initialize_count()
+        if self.count >= self.target:
             return self.count
         with self.access.motion_lease(self.simulation_host, self.capture_purpose, self.simulation_id) as read_fault:
             self.stream_id = uuid4().hex
