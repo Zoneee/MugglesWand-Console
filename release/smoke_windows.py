@@ -208,6 +208,16 @@ def simulated_trial_peer():
                 thread.join()
 
 
+def confirmed_trial_finish(state, trial_id):
+    receipt = state.get("trial_finish")
+    if (state.get("trial_id") != trial_id or not isinstance(receipt, dict)
+            or receipt.get("trial_id") != trial_id
+            or not receipt.get("session_id") or type(receipt.get("request_id")) is not int
+            or not 0 < receipt["request_id"] <= 0xffffffff):
+        raise RuntimeError("The GUI did not confirm a matching FINISHED for this trial")
+    return receipt
+
+
 def exercise_gui_trial(click, observe, directory, package, asset_sha):
     click("library")
     wait_for("frozen light library page", observe(page="灯光与光绘"))
@@ -218,7 +228,7 @@ def exercise_gui_trial(click, observe, directory, package, asset_sha):
     click("training")
     wait_for("training page before trial", observe(page="手势训练"))
     click("trial")
-    wait_for("trial panel", observe(section="识别试练"))
+    previous = wait_for("trial panel", observe(section="识别试练")).get("trial_id")
     click("check-trial-peer")
     wait_for("enabled GUI trial from checked motion channel", observe(trial_ready=True))
     click("start-trial")
@@ -235,7 +245,7 @@ def exercise_gui_trial(click, observe, directory, package, asset_sha):
     def displayed_result():
         state = observe(foreground="试练", manual_state="preview")()
         ident = state and state["trial_id"]
-        return ident if isinstance(ident, str) and re.fullmatch("[0-9a-f]{32}", ident) else None
+        return ident if isinstance(ident, str) and ident != previous and re.fullmatch("[0-9a-f]{32}", ident) else None
 
     ident = wait_for("trial inference shown in the GUI", displayed_result, timeout=90)
     path = directory / ".gesture-trainer/trials" / f"{ident}.json"
@@ -248,8 +258,10 @@ def exercise_gui_trial(click, observe, directory, package, asset_sha):
             or len(scores) != 13 or not all(map(isfinite, scores))):
         raise RuntimeError("The GUI trial did not publish valid inference for the trained model")
     click("cancel")
-    wait_for("trial session stopped", observe(foreground=None))
+    stopped = wait_for("trial session stopped", observe(foreground=None))
+    finish = confirmed_trial_finish(stopped, ident)
     print(f"offline_gui_trial_model={bundle}; rendered_preview_sha256={asset_sha}", flush=True)
+    return finish
 
 
 def windows_ui():
@@ -518,11 +530,12 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 package = validate_model_package(result)
                 assets = json.loads((CONSOLE_SCRIPTS / "assets/pov-builtins.json").read_bytes())["assets"]
                 asset_sha = next(asset["sha256"] for asset in assets if asset["id"] == "builtin.nox")
-                exercise_gui_trial(click, observe, directory, package, asset_sha)
+                trial_finish = exercise_gui_trial(click, observe, directory, package, asset_sha)
             starts = [command["purpose"] for command in commands if command["type"] == "start"]
-            ends = [command["type"] for command in commands if command["type"] in ("finish", "abort")]
-            if starts != ["trial"] or ends != ["finish"] or any(method != "GET" for method, _ in trial_requests):
-                raise RuntimeError(f"Expected one trial lease and read-only HTTP: {commands}, {trial_requests}")
+            ends = [command for command in commands if command["type"] in ("finish", "abort")]
+            expected = {"type": "finish", "id": trial_finish["request_id"], "session_id": trial_finish["session_id"]}
+            if starts != ["trial"] or ends != [expected] or any(method != "GET" for method, _ in trial_requests):
+                raise RuntimeError(f"Trial commands differ from the confirmed finish: {commands}, {trial_requests}")
         if len(requests) != count or sample_fingerprint(directory) != samples:
             raise RuntimeError("Offline restart attempted another download or changed saved samples")
 
@@ -542,6 +555,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                          "offline_restart", "offline_training", "offline_inference",
                          "gui_preview", "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
+        "trial_finish": trial_finish,
     })
 
 

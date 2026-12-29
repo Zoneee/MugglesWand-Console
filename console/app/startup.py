@@ -4,6 +4,31 @@ import tkinter as tk
 from console.ui.pages.control_center import GestureApp
 
 
+def _watch_trial_finish(session):
+    """Observe only events from the particular trial session used by acceptance."""
+    emit = session.emit
+    trial_id = None
+    confirmation = None
+
+    def record(event, **payload):
+        nonlocal trial_id, confirmation
+        if event == "trial_result":
+            trial_id = payload["result"]["id"]
+            confirmation = None
+        elif event == "device_session_released" and trial_id:
+            packet = payload["state"]
+            # The transport emits this event only after matching the request
+            # and lease. An acknowledged abort is not a normal finish.
+            if packet.get("type") == "finished" and packet.get("session_id") == session.transport_session_id:
+                confirmation = {
+                    "trial_id": trial_id, "session_id": packet["session_id"], "request_id": packet["id"],
+                }
+        emit(event, **payload)
+
+    session.emit = record
+    return lambda: confirmation
+
+
 def _observe_windows_acceptance(app):
     # The hosted test drives the real widgets with Tk pointer events. Message
     # injection at Win32 level would depend on the runner's physical mouse state.
@@ -23,8 +48,11 @@ def _observe_windows_acceptance(app):
     controls = {"training": app.nav_buttons["手势训练"], "model": app.train_tabs[1],
                 "start": app.train_button, "cancel": app.task_cancel,
                 "library": app.nav_buttons["灯光与光绘"], "trial": app.train_tabs[2]}
+    observed_session = None
+    read_trial_finish = None
 
     def observe():
+        nonlocal observed_session, read_trial_finish
         if action.exists():
             try:
                 name = action.read_text(encoding="ascii")
@@ -58,12 +86,17 @@ def _observe_windows_acceptance(app):
             if trial_host:
                 preview = app.pov_preview
                 session = app.session
+                if (app.host.get() == trial_host and app.busy == "试练"
+                        and session is not None and session is not observed_session):
+                    observed_session = session
+                    read_trial_finish = _watch_trial_finish(session)
                 state.update(
                     trial_ready=app.host.get() == trial_host and app.trial_button.instate(["!disabled"]),
                     foreground=app.busy, manual_state=app.manual_state,
                     connection=app.connection.get(), phase=app.phase.get(), feedback=app.feedback.get(),
                     recording_frames=len(session.recording) if app.busy == "试练" and session else 0,
                     trial_id=(app.last_trial or {}).get("id"),
+                    trial_finish=read_trial_finish() if read_trial_finish else None,
                     preview_asset=(preview.asset or {}).get("id"),
                     preview_sha=(preview.asset or {}).get("sha256"),
                     preview_rendered=bool(preview.motion_canvas.winfo_viewable()

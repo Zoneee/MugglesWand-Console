@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZIP_STORED, ZipFile
 
 from dataclasses import asdict
+from console.app.startup import _observe_windows_acceptance, _watch_trial_finish
 from console.training.training_runtime import TrainingAsset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
@@ -20,6 +22,7 @@ import build_windows as build
 import merged_main
 import publish_windows as release
 from publish_windows import release_request
+from smoke_windows import confirmed_trial_finish
 
 
 class ReleaseGateTests(unittest.TestCase):
@@ -27,6 +30,48 @@ class ReleaseGateTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+
+    def test_trial_finish_observation_uses_only_current_lease_and_result(self):
+        trial_id = "b" * 32
+        previous_id = "a" * 32
+        lease = "e" * 16  # The fake device may reuse its lease string.
+        forwarded = []
+
+        def session():
+            return SimpleNamespace(transport_session_id=lease,
+                                   emit=lambda event, **payload: forwarded.append((event, payload)))
+
+        def result(source, ident):
+            source.emit("trial_result", result={"id": ident})
+
+        def release(source, kind="finished", session_id=lease):
+            source.emit("device_session_released", state={"type": kind, "session_id": session_id, "id": 41})
+
+        previous, current = session(), session()
+        previous_finish, current_finish = _watch_trial_finish(previous), _watch_trial_finish(current)
+        result(previous, previous_id)
+        result(current, trial_id)
+        release(previous)
+        release(current, kind="aborted")
+        release(current, session_id="f" * 16)
+        self.assertIsNone(current_finish())
+        for missing in (None, previous_finish()):
+            with self.assertRaisesRegex(RuntimeError, "matching FINISHED"):
+                confirmed_trial_finish({"foreground": None, "trial_id": trial_id, "trial_finish": missing}, trial_id)
+        release(current)
+        state = {"foreground": None, "trial_id": trial_id, "trial_finish": current_finish()}
+        self.assertEqual(confirmed_trial_finish(state, trial_id),
+                         {"trial_id": trial_id, "session_id": lease, "request_id": 41})
+        self.assertEqual(len(forwarded), 6)
+
+    def test_acceptance_hook_does_not_touch_profile_without_all_gates(self):
+        for frozen, github, enabled in ((False, True, True), (True, False, True), (True, True, False)):
+            with (self.subTest(frozen=frozen, github=github, enabled=enabled),
+                  patch.dict(os.environ, GITHUB_ACTIONS=str(github).lower(),
+                             MUGGLESWAND_WINDOWS_ACCEPTANCE=str(int(enabled))),
+                  patch("console.storage.paths.BUNDLE", self.folder if frozen else None),
+                  patch("console.storage.paths.app_data", side_effect=AssertionError("profile access"))):
+                _observe_windows_acceptance(object())
 
     def test_staged_scripts_keep_the_package_and_offline_guide(self):
         bundle = self.folder / "解包 Console"
@@ -212,6 +257,7 @@ class ReleaseGateTests(unittest.TestCase):
                     for path in (console, training)
                 },
                 "protocol_evidence": {"model_install_version": 1}, "model_bundle_sha256": "d" * 64,
+                "trial_finish": {"trial_id": "f" * 32, "session_id": "a" * 16, "request_id": 41},
             }
 
         create_console()
@@ -237,6 +283,7 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertIn(path.name, acceptance)
                 self.assertIn(build.sha(path), acceptance)
             for mismatch in ({"first_click": "failed"}, {"gui_preview": None}, {"offline_inference": None},
+                             {"trial_finish": None}, {"trial_finish": receipt()["trial_finish"] | {"request_id": True}},
                              {"console_commit": "e" * 40},
                              {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}}):
                 with self.subTest(mismatch=mismatch):
