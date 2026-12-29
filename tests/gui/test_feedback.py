@@ -2,9 +2,11 @@
 import base64
 import json
 import sys
+from importlib.util import find_spec
 from io import BytesIO
 from tkinter import messagebox
 from types import SimpleNamespace
+from unittest import skipUnless
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -122,6 +124,96 @@ class FeedbackGui(CenterFixture):
         self.assertEqual(observed, [SCREENSHOT_MISSING, SCREENSHOT_MISSING])
         self.assertNotIn(secret, json.dumps(rows, ensure_ascii=False))
 
+    def test_f8_ignores_unknown_device_metadata(self):
+        secret = "private-scenario-identifier-0974"
+        self.app.go("魔杖设置")
+        self.pump()
+        with patch("console.ui.pages.feedback.screenshot", return_value=None):
+            self.app.global_host.focus_force()
+            self.pump()
+            for access, expected_mode in (
+                (None, UNKNOWN),
+                (SimpleNamespace(mode=secret, scenario="home"), UNKNOWN),
+                (SimpleNamespace(mode=["simulation"], scenario={"password": secret}), UNKNOWN),
+                (SimpleNamespace(mode="simulation", scenario=secret), "simulation"),
+                (SimpleNamespace(mode="real", scenario="home"), "real"),
+            ):
+                with patch.object(self.app, "device_access", access, create=True):
+                    self.app.global_host.event_generate("<KeyPress-F8>")
+                    row = self.store.records()[-1]
+                self.assertEqual(row["context"]["device_mode"], expected_mode)
+                self.assertEqual(row["context"]["scenario"], UNKNOWN)
+                self.assertNotIn(secret, json.dumps(row))
+        output = self.tmp / "unknown-metadata.zip"
+        self.store.export(output, [row["id"] for row in self.store.records()])
+        with ZipFile(output) as archive:
+            for name in archive.namelist():
+                self.assertNotIn(secret.encode(), archive.read(name))
+
+    @skipUnless(find_spec("console.simulation"), "requires the companion simulator PR")
+    def test_f8_freezes_the_installed_simulator_scenarios(self):
+        from console.simulation.scenarios import FAULTS, SCENARIOS
+
+        self.assertEqual(len(SCENARIOS), 12)
+        app = self.app
+        app.device_mode_button.invoke()
+        self.assertTrue(app.simulated)
+        app.simulation_button.invoke()
+        panel = app.simulation_panel
+        self.pump()
+        panel.withdraw()
+        app.go("魔杖设置")
+        self.pump()
+        snapshots = []
+        for scenario in SCENARIOS:
+            panel.scenario.set(SCENARIOS[scenario])
+            panel.load_button.invoke()
+            self.pump(lambda: app.device_access.scenario == scenario)
+            if scenario in {"home", "hotspot", "network_loss"}:
+                app.find_button.invoke()
+                self.pump(lambda: app.linked and not app._device_job_active and not app._check_state_pending)
+            if scenario == "network_loss":
+                panel.fault.set(FAULTS[scenario])
+                panel.arm_button.invoke()
+            row = self.hotkey(app.global_host)
+            self.assertEqual(row["context"]["device_mode"], "simulation")
+            self.assertEqual(row["context"]["scenario"], scenario)
+            expected = "已核实连接" if scenario in {"home", "hotspot"} else "未连接"
+            self.assertEqual(row["context"]["connection"], expected)
+            snapshots.append(row)
+
+        app.device_mode_button.invoke()
+        self.pump(lambda: not app.simulated and not app.linked)
+        real = self.hotkey(app.global_host)
+        self.assertEqual(real["context"]["device_mode"], "real")
+        self.assertEqual(real["context"]["scenario"], UNKNOWN)
+        self.assertEqual(real["context"]["connection"], "未连接")
+        self.assertEqual(self.store.records()[:-1], snapshots)
+
+        self.feedback.show()
+        dialog = self.feedback._dialog
+        self.pump()
+        dialog.table.selection_set(snapshots[0]["id"])
+        self.pump()
+        dialog.description.insert("1.0", "切换后补充说明")
+        dialog.save()
+        dialog.close()
+        self.feedback.store = FeedbackStore(self.store.directory)
+        self.feedback.show()
+        dialog = self.feedback._dialog
+        self.pump()
+        dialog.table.selection_set(dialog.table.get_children())
+        output = self.tmp / "all-scenes.zip"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(output)):
+            dialog.export()
+        with ZipFile(output) as archive:
+            exported = json.loads(archive.read("index.json"))["records"]
+            self.assertEqual([entry["context"] for entry in exported],
+                             [entry["context"] for entry in snapshots + [real]])
+            self.assertEqual(exported[0]["description"], "切换后补充说明")
+        dialog.close()
+        self.assertFalse(self.fake.calls)
+
     def test_mask_in_pixels_and_all_feedback_outputs(self):
         self.app.go("魔杖设置")
         self.pump()
@@ -146,7 +238,6 @@ class FeedbackGui(CenterFixture):
             seq=2, ms=16, source="system", code="connect_failed", category="network", level="error",
             function=key, arbitrary_password=password, a=123456,
         ))
-        self.feedback.session_context = lambda: {"mode": "simulated", "scenario": "error"}
         public = _public_regions(self.root, self.feedback.pages)
         x = self.app.global_host.winfo_rootx() - self.root.winfo_rootx() + 2
         y = self.app.global_host.winfo_rooty() - self.root.winfo_rooty() + 2
@@ -163,7 +254,6 @@ class FeedbackGui(CenterFixture):
 
         with patch("console.ui.components.feedback_capture._grab_client", seeded_pixels):
             row = self.hotkey(self.app.global_host)
-        self.assertEqual(row["context"]["scenario"], "error")
         self.assertEqual(row["context"]["firmware"], "4.4.1")
         secret_values = [password, key, path, frames, "10.117.234.251", self.app._wand_id]
         # Simulate the normal page or link-change callback before the user
@@ -199,6 +289,11 @@ class FeedbackGui(CenterFixture):
             self.app.go("模型与固件")
             self.pump()
             second = self.hotkey(self.app.global_host)
+        # An earlier build persisted these spellings. Reopening and editing
+        # the description must keep the historical facts intact.
+        path = self.store.directory / f"{first['id']}.json"
+        first["context"].update(device_mode="simulated", scenario="error")
+        path.write_text(json.dumps(first), encoding="utf-8")
         self.feedback.show()
         dialog = self.feedback._dialog
         self.pump()
@@ -231,7 +326,9 @@ class FeedbackGui(CenterFixture):
         with patch("tkinter.filedialog.asksaveasfilename", return_value=str(output)):
             dialog.export()
         with ZipFile(output) as archive:
-            self.assertEqual([row["id"] for row in json.loads(archive.read("index.json"))["records"]], [first["id"]])
+            exported = json.loads(archive.read("index.json"))["records"]
+            self.assertEqual([row["id"] for row in exported], [first["id"]])
+            self.assertEqual(exported[0]["context"], first["context"])
             self.assertIn(SCREENSHOT_MISSING, archive.read("report.txt").decode())
             self.assertNotIn(second["id"], " ".join(archive.namelist()))
         dialog.close()

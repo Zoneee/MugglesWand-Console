@@ -29,6 +29,15 @@ from console.training.training_runtime import selected_asset
 from console.ui.components.feedback_capture import screenshot
 from console.ui.dialogs import feedback_modal
 
+try:
+    from console.simulation.scenarios import SCENARIOS
+except ModuleNotFoundError as error:
+    if error.name not in {"console.simulation", "console.simulation.scenarios"}:
+        raise
+    SCENARIOS = {}
+
+_SCENARIO_KEYS = frozenset(SCENARIOS)
+_DEVICE_MODES = frozenset({"real", "simulation"})
 _BINDTAG = "ConsoleFeedback"
 _CONTROL = (
     tk.Button, tk.Checkbutton, tk.Entry, tk.Listbox, tk.Radiobutton, tk.Scale, tk.Text,
@@ -137,12 +146,9 @@ def _console_build():
 
 
 class Feedback:
-    def __init__(self, app, parent, pages, *, legacy_version=None, session_context=None):
+    def __init__(self, app, parent, pages, *, legacy_version=None):
         self.app, self.root, self.pages = app, app.root, pages
-        # Version and device owners can supply whitelisted metadata without
-        # giving feedback access to a transport, session ID, profile or files.
         self.legacy_version = legacy_version
-        self.session_context = session_context
         self.store = FeedbackStore(app.storage / "feedback")
         self.private_text = PrivateText()
         self.history = deque(maxlen=24)
@@ -270,16 +276,20 @@ class Feedback:
         checked = app.checked_session if app.linked else None
         info = app.runtime.info if app.linked else {}
         telemetry = app.telemetry if app.linked else {}
-        provided = self.session_context() if self.session_context else {}
-        firmware = next((found for candidate in (provided.get("firmware"), telemetry.get("firmware"),
+        # The selected access supplies context even while disconnected.
+        # Copy only these checked scalar values into the snapshot.
+        access = getattr(app, "device_access", None)
+        mode = getattr(access, "mode", None)
+        device_mode = mode if type(mode) is str and mode in _DEVICE_MODES else UNKNOWN
+        scenario = getattr(access, "scenario", None) if device_mode == "simulation" else None
+        firmware = next((found for candidate in (telemetry.get("firmware"),
                                                   info.get("firmware"), app.current_caps.get("firmware") if checked else None)
                          if (found := version(candidate)) != UNKNOWN), UNKNOWN)
         return {
             "page": page, "section": self._section(page), "firmware": firmware,
             "connection": "已核实连接" if app.linked else "未连接",
-            "device_mode": _fixed(provided.get("mode", "real" if checked else None), {"real", "mock", "simulated"}),
-            "scenario": _fixed(provided.get("scenario"), {"offline", "normal", "recording", "busy", "error",
-                                                           "ota", "legacy", "disconnected", "interrupted"}),
+            "device_mode": device_mode,
+            "scenario": scenario if type(scenario) is str and scenario in _SCENARIO_KEYS else UNKNOWN,
             "actual_mode": _fixed(state.get("actual_mode", info.get("mode")), _MODES),
             "network_mode": _fixed(state.get("network", {}).get("mode"), {"ap", "sta", "ota"}),
             "firmware_capability": _fixed(getattr(checked, "firmware", None), FIRMWARE_LABELS),
