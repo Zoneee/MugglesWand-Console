@@ -1,5 +1,6 @@
 """Read-only, bounded network probes. Never send console commands or IMU start."""
 import asyncio
+from collections import deque
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -8,10 +9,12 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
-from console.device.device_client import DeviceClient, DeviceError, address
+from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, address
+from console.platform.network import windows_gateway, windows_ping
 
 STATUS_FIELDS = ("device_id boot_id uptime_ms latest_seq network_version queue_overflow mode source "
                  "phase configured auto_retry connected ap_started clients channel ip last_rssi "
@@ -66,6 +69,68 @@ def read_snapshot(client, cursors, *, events=False):
                 events=[select_fields(row, EVENT_FIELDS) for row in rows])
 
 
+HISTORY_LIMIT = 2000
+
+
+class NetworkHistory:
+    """In-memory report for the current device, bounded across all record kinds."""
+
+    def __init__(self):
+        self.rows = deque(maxlen=HISTORY_LIMIT)
+        self.device_id = ""
+        self.capabilities = {}
+        self.dropped = 0
+        self.next_run = 0
+
+    def select(self, identity, capabilities):
+        if self.device_id != identity:
+            self.rows.clear()
+            self.device_id = identity
+            self.capabilities = {}
+            self.dropped = 0
+        if capabilities and capabilities.get("device_id") == identity:
+            self.capabilities = select_fields(capabilities, CAP_FIELDS)
+
+    def append(self, kind, row):
+        if len(self.rows) == HISTORY_LIMIT:
+            self.dropped += 1
+        self.rows.append((kind, row))
+
+    def cursor(self):
+        return {(self.device_id, row["boot_id"]): row["seq"]
+                for kind, row in self.rows if kind == "event"}
+
+    def start_measurement(self, snapshot):
+        self.next_run += 1
+        status = snapshot["status"]
+        run = dict(run_id=self.next_run, started=snapshot["time"],
+                   boot_id=status["boot_id"], mode=status["mode"])
+        self.append("measurement", run)
+        return run
+
+    def append_sample(self, run, sample):
+        self.append("sample", (run, sample))
+
+    def samples(self, run):
+        return [row[1] for kind, row in self.rows if kind == "sample" and row[0] is run]
+
+    def report(self):
+        runs = {}
+        for kind, row in self.rows:
+            if kind == "measurement":
+                runs.setdefault(row["run_id"], dict(row, samples=[]))
+            elif kind == "sample":
+                run, sample = row
+                runs.setdefault(run["run_id"], dict(run, samples=[]))["samples"].append(sample)
+        return dict(
+            device_id=self.device_id, capabilities=self.capabilities,
+            dropped=self.dropped,
+            snapshots=[row for kind, row in self.rows if kind == "snapshot"],
+            events=[row for kind, row in self.rows if kind == "event"],
+            measurements=list(runs.values()),
+        )
+
+
 def export_report(path, data):
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".network-")
@@ -80,6 +145,10 @@ def export_report(path, data):
 
 def gateway_for(hostname):
     """Choose the gateway on the wand's interface instead of an unrelated VPN."""
+    if sys.platform == "win32":
+        return windows_gateway(hostname)
+    if not sys.platform.startswith("linux"):
+        return None
     try:
         def routes(*args):
             return json.loads(subprocess.check_output(["ip","-j","-4","route",*args],
@@ -93,31 +162,37 @@ def gateway_for(hostname):
 
 
 def ping(hostname, port=80):
-    try:
-        p = subprocess.run(["ping","-n","-c","1","-W","1","--",hostname], env=dict(os.environ,LC_ALL="C"),
-                           capture_output=True, text=True, timeout=1.6)
-        match = re.search(r"time[=<]([0-9.]+)", p.stdout)
-        if p.returncode == 0 and match:
-            return round(float(match[1]),2), "icmp"
-        if p.returncode == 1:
+    if sys.platform == "win32":
+        result = windows_ping(hostname)
+        if result[0] != "unavailable":
+            return result
+    elif sys.platform.startswith("linux"):
+        try:
+            p = subprocess.run(["ping", "-n", "-c", "1", "-W", "1", "--", hostname],
+                               env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True, timeout=1.6)
+            match = re.search(r"time[=<]([0-9.]+)", p.stdout)
+            if p.returncode == 0 and match:
+                return round(float(match[1]), 2), "icmp"
+            if p.returncode == 1:
+                return "timeout", "icmp"
+        except subprocess.TimeoutExpired:
             return "timeout", "icmp"
-    except subprocess.TimeoutExpired:
-        return "timeout", "icmp"
-    except (OSError,ValueError):
-        pass
-    # Some desktops disable ICMP entirely. A SYN-ACK or RST still proves
-    # reachability of the address, never that the console is healthy.
-    start=time.monotonic()
+        except (OSError, ValueError):
+            pass
+    if port is None:
+        return "unavailable", "icmp"
+    # TCP is a separate reachability measurement when ICMP cannot be run.
+    start = time.monotonic()
     try:
         with socket.create_connection((hostname, port), timeout=1.0):
             pass
     except ConnectionRefusedError:
-        return round((time.monotonic()-start)*1000,2), "tcp_refused"
+        return round((time.monotonic() - start) * 1000, 2), "tcp_refused"
     except TimeoutError:
         return "timeout", "tcp"
     except OSError:
         return "unavailable", "tcp"
-    return round((time.monotonic()-start)*1000,2), "tcp"
+    return round((time.monotonic() - start) * 1000, 2), "tcp"
 
 
 class ConsoleHeartbeat:
@@ -177,8 +252,10 @@ async def stability(host, initial, cancel, publish, *, duration=60, interval=2):
         t = time.monotonic()
         try:
             status = client.network_status()
-        except DeviceError:
-            return "timeout",None
+        except UnsupportedDevice:
+            return "unavailable", None
+        except DeviceError as exc:
+            return ("timeout" if isinstance(exc.__cause__, TimeoutError) else "error"), None
         return round((time.monotonic()-t)*1000,2), status
 
     try:
@@ -189,7 +266,7 @@ async def stability(host, initial, cancel, publish, *, duration=60, interval=2):
             probes = [asyncio.to_thread(ping,hostname,port), asyncio.to_thread(light_read),
                       asyncio.wait_for(console.probe(seq),timeout=1.7)]
             if gateway:
-                probes.append(asyncio.to_thread(ping,gateway))
+                probes.append(asyncio.to_thread(ping, gateway, None))
             values = await asyncio.gather(*probes,return_exceptions=True)
             row["wand_ms"],row["wand_method"] = values[0] if not isinstance(values[0],Exception) else ("unavailable","unknown")
             api, status = values[1] if not isinstance(values[1],Exception) else ("unavailable",None)
@@ -202,6 +279,8 @@ async def stability(host, initial, cancel, publish, *, duration=60, interval=2):
                     raise DeviceError("设备、启动周期或模式已改变，已结束本次检测。")
                 row["last_rssi"] = status.get("last_rssi")
                 row["losses"] = status["losses"]
+            if cancel.is_set():
+                break
             publish(row)
             until = min(deadline,t+interval)
             while not cancel.is_set() and time.monotonic()<until:

@@ -7,7 +7,8 @@ from capture import GESTURES
 from console.device.device_client import DeviceError, UnsupportedDevice
 from effects import FUNCTIONS, LIGHTS
 
-UPGRADE = "实机触发和运行日志需要 4.3 固件。请在「魔杖配置」选择「保留模型升级 4.3」。"
+HISTORY_LIMIT = 2000
+UPGRADE = "当前固件未提供实机触发和运行日志。可继续使用魔杖自带网页，升级入口在「模型与固件」。"
 ERRORS = {"wrong_device": "魔杖身份已变化，请重新查找。",
           "revision_conflict": "杖上绑定版本已变化，请重新读取绑定。",
           "busy": "采集、临时暂停或特殊模式占用中，请先结束当前操作。",
@@ -180,7 +181,7 @@ def read_batch(client, device, cursor):
 
 class Feed:
     def __init__(self):
-        self.rows = deque(maxlen=2000)
+        self.rows = deque(maxlen=HISTORY_LIMIT)
         self.cursor = ("", None, 0)
         self.gaps = 0
 

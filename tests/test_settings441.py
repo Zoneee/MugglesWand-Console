@@ -151,3 +151,81 @@ class ConfigReadTests(unittest.TestCase):
         self.client.cfg["device_id"] = "abcabcabcabc"
         with self.assertRaises(dev.DeviceChanged):
             dev.snapshot(self.client, ID, True)
+
+
+class ConfigSaveOutcomeTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Sim44()
+        configure(self.client)
+        self.config = deepcopy(self.client.cfg)
+        self.edits = {"ble": "new", "wifi-pass": "secret-only-input", "mqtt-user": "user"}
+
+    def test_second_preread_failure_marks_remaining_fields_unattempted(self):
+        ack = dict(self.config, revision=4, ble="new")
+        with (
+            patch.object(self.client, "request", side_effect=[
+                self.config, ack, DeviceError("transport error"),
+            ]) as request,
+            self.assertRaises(dev.ConfigSaveError) as failed,
+        ):
+            dev.save_config(self.client, self.config, self.edits)
+        error = failed.exception
+        self.assertEqual(error.outcomes, {"ble": "confirmed", "wifi-pass": "unattempted", "mqtt-user": "unattempted"})
+        self.assertIn("未尝试 家庭 Wi-Fi 密码、MQTT 用户名", str(error))
+        self.assertEqual(error.last_confirmed["revision"], 4)
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "PUT", "GET"])
+
+    def test_final_read_failure_preserves_confirmed_receipt_without_password(self):
+        ack = {**self.config, "revision": 4, "wifi-pass": "secret-hidden-response", "password": "secret-unknown-key"}
+        with (
+            patch.object(self.client, "request", side_effect=[
+                self.config, ack, DeviceError("secret-unsafe-device-error"),
+            ]) as request,
+            self.assertRaises(dev.ConfigSaveError) as failed,
+        ):
+            dev.save_config(self.client, self.config, {"wifi-pass": "secret-only-input"})
+        error = failed.exception
+        self.assertEqual(error.outcomes, {"wifi-pass": "confirmed"})
+        self.assertEqual(error.last_confirmed["revision"], 4)
+        self.assertIn("最终回读未完成", str(error))
+        self.assertIn("已确认 家庭 Wi-Fi 密码", str(error))
+        self.assertNotIn("secret", str(error) + str(error.last_confirmed))
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "PUT", "GET"])
+
+    def test_lost_second_put_marks_only_that_field_unknown_and_never_rewrites(self):
+        ack = dict(self.config, revision=4, ble="new")
+        with (
+            patch.object(self.client, "request", side_effect=[
+                self.config, ack, ack, DeviceError("secret-unsafe-device-error"),
+            ]) as request,
+            self.assertRaises(dev.ConfigSaveError) as failed,
+        ):
+            dev.save_config(self.client, self.config, self.edits)
+        self.assertEqual(failed.exception.outcomes,
+                         {"ble": "confirmed", "wifi-pass": "unknown", "mqtt-user": "unattempted"})
+        self.assertNotIn("secret", str(failed.exception))
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "PUT", "GET", "PUT"])
+
+    def test_unexpected_ack_boot_stops_all_remaining_writes(self):
+        ack = dict(self.config, revision=4, boot_id=43)
+        with (
+            patch.object(self.client, "request", side_effect=[self.config, ack]) as request,
+            self.assertRaises(dev.ConfigSaveError) as failed,
+        ):
+            dev.save_config(self.client, self.config, self.edits)
+        self.assertTrue(failed.exception.identity_changed)
+        self.assertEqual(failed.exception.outcomes,
+                         {"ble": "unknown", "wifi-pass": "unattempted", "mqtt-user": "unattempted"})
+        self.assertEqual(request.call_count, 2)
+
+    def test_console_log_redacts_fragmented_passwords_and_oversized_lines(self):
+        from console.device.console_text import ConsoleLines
+
+        parser = ConsoleLines()
+        first = b'info ready\r\n  WiFi PA'
+        second = b'SS: "secret-output"\r\n[rx] config mqtt-pass secret-echo\n' + b"x" * 4500
+        third = b"secret-long-tail\nnominal line\n"
+        self.assertEqual(list(parser.read(first)), ["info ready"])
+        self.assertEqual(list(parser.read(second)),
+                         ["［终端密码内容已隐藏］", "［终端密码内容已隐藏］", "［终端长行已省略］"])
+        self.assertEqual(list(parser.read(third)), ["nominal line"])

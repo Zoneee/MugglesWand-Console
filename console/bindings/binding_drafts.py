@@ -7,7 +7,7 @@ import re
 
 from capture import GESTURES
 from console.device.device_client import DeviceError
-from console.device.identity import inspect_device
+from console.device.identity import inspect_device, state_boot, verify_boot
 from effects import FUNCTIONS, LIGHTS, THEME_IDS, validate_bindings, validate_params, brightness_percent
 from workflow import atomic_json
 
@@ -248,6 +248,7 @@ def read_table(client, expected):
         state=client.state(),
         settings=client.settings(),
     )
+    verify_boot(client, state_boot(result["state"]))
     if inspect_device(client, caps["device_id"]).get("pov_library_sha256") != caps.get("pov_library_sha256"):
         raise DeviceError("读取期间设备素材变化，请重新读取")
     return result
@@ -274,10 +275,15 @@ def commit(client, identity, payload, library_hash):
         validate_row(row)
         if row["light"]["type"] == "pov" and row["light"]["params"]["asset_id"] not in ids:
             raise DeviceError("光绘未安装")
-    inspect_device(client, identity)
+    verify_boot(client, state_boot(state))
+    if inspect_device(client, identity).get("pov_library_sha256") != caps.get("pov_library_sha256"):
+        raise DeviceError("设备光绘库已变化，请重新读取后核对")
     body = deepcopy(payload)
     if caps.get("management_version"):
-        body.update(device_id=identity, boot_id=state["network"]["boot_id"])
+        boot = state_boot(state)
+        if boot is None:
+            raise DeviceError("未取得设备启动标识，请重新检查")
+        body.update(device_id=identity, boot_id=boot)
     try:
         response = validate_bindings(client.save_binding(body))
     except (DeviceError, OSError, ValueError) as exc:
@@ -288,6 +294,7 @@ def commit(client, identity, payload, library_hash):
     try:
         inspect_device(client, identity)
         current = validate_bindings(client.bindings())
+        verify_boot(client, state_boot(state))
         inspect_device(client, identity)
     except (DeviceError, OSError, ValueError):
         return "unknown", None

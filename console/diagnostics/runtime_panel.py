@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 
 from console.device.device_client import UnsupportedDevice
+from console.device.identity import state_boot
 from console.diagnostics import runtime_log as log
 
 COLORS = dict(ok="#08734a", error="#b52827", warn="#98500a", info="#1558ac", pov="#763ba4", system="#526174")
@@ -27,7 +28,7 @@ class RuntimePanel:
         self.quick = ""
         self.generation = 0
         self.summary = tk.StringVar(page, "请读取设备绑定后触发。实机操作会执行外部功能。")
-        self.note = tk.StringVar(page, "打开本页时读取最近记录。实时观察只读取当前地址。")
+        self.note = tk.StringVar(page, "电脑仅在本次会话保留最近 2000 条运行记录，需要留存时请点「导出日志」。")
         self.meter = tk.StringVar(page)
         self.device = tk.StringVar(page, "等待读取")
         self.filters = {}
@@ -170,10 +171,13 @@ class RuntimePanel:
             self.summary.set(str(value))
             return
         info,rows=value
-        if self.app._wand_id and info["device_id"] != self.app._wand_id:
-            self.note.set("已忽略其他设备的运行记录。")
+        if info["device_id"] != self.app._wand_id:
+            self.note.set("运行记录的设备身份未通过核对，请重新检查魔杖。")
             return
-        self.app._wand_id = info["device_id"]
+        boot = state_boot(self.app._device_state or {})
+        if boot is not None and info["boot_id"] != boot:
+            self.note.set("魔杖启动周期已变化。请先刷新设备状态，再读取运行记录。")
+            return
         previous=self.feed.cursor[:2]
         self.info=info
         self.feed.accept(info,rows)
@@ -217,7 +221,7 @@ class RuntimePanel:
             elif time.monotonic()>self.until:
                 self.follow=None
         n=info["newest"]-info["oldest"]+1
-        self.meter.set(f"设备 {n}/{info['capacity']}  ·  电脑 {len(self.feed.rows)}/2000")
+        self.meter.set(f"设备 {n}/{info['capacity']}  ·  电脑 {len(self.feed.rows)}/{log.HISTORY_LIMIT}")
         warnings=[]
         if info.get("degraded"):
             warnings.append("内存降级")

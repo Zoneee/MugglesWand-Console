@@ -4,6 +4,7 @@ import threading
 from tkinter import filedialog, ttk
 import tkinter as tk
 from console.device.device_client import DeviceError
+from console.device.identity import DeviceChanged
 from console.diagnostics import network_diagnostics as diag
 
 
@@ -12,9 +13,9 @@ class NetworkPanel(ttk.Frame):
         super().__init__(parent, style="Card.TFrame", padding=12)
         self.cancel = threading.Event()
         self.running = False
-        self.reports = {}
-        self.cursors = {}
+        self.history = diag.NetworkHistory()
         self.current = None
+        self.run = None
         self.rowconfigure(4, weight=1)
         self.columnconfigure(0, weight=1)
         bar = ttk.Frame(self, style="Card.TFrame")
@@ -54,7 +55,7 @@ class NetworkPanel(ttk.Frame):
             button.configure(state="disabled" if blocked else "normal")
         self.measure_button.configure(state="normal" if self.running or not blocked else "disabled",
                                       text="停止检测" if self.running else "开始稳定性检测")
-        self.export_button.configure(state="normal" if self.current else "disabled")
+        self.export_button.configure(state="normal" if self.history.device_id else "disabled")
 
     def stop(self):
         if self.running:
@@ -63,29 +64,30 @@ class NetworkPanel(ttk.Frame):
 
     def reset(self):
         self.stop()
+        self.cancel.set()
         self.running = False
+        self.run = None
         self.current = None
         self.mode.configure(text="等待设备报告当前模式",foreground="#475569")
         self.detail.configure(text="AP 仅提供魔杖热点，STA 主动连接家庭 Wi-Fi。双击底部按钮切换。")
-        self.message.set("设备保留本次开机最近 64 条事件。稳定性检测持续 60 秒，可随时停止。")
+        self.message.set("设备保留本次开机最近 64 条事件。电脑在本次会话内存中保留最近 2000 条诊断记录，"
+                         "需要留存时请点击「导出诊断报告」。稳定性检测持续 60 秒，可随时停止。")
         self.tree.delete(*self.tree.get_children())
 
     def accept(self, snapshot, caps=None):
         n = snapshot["status"]
         identifier, boot = n["device_id"], n["boot_id"]
-        self.current = report = self.reports.setdefault(identifier,dict(device_id=identifier,
-            capabilities={},snapshots=[],events=[],measurements=[]))
-        caps = snapshot.get("capabilities") or caps
-        if caps and caps.get("device_id")==identifier:
-            report["capabilities"] = diag.select_fields(caps,diag.CAP_FIELDS)
-        report["snapshots"].append(dict(time=snapshot["time"],**n))
-        key = (identifier,boot)
+        self.current = identifier
+        self.history.select(identifier, snapshot.get("capabilities") or caps)
+        self.history.append("snapshot", dict(time=snapshot["time"], **n))
+        key = (identifier, boot)
+        cursor = self.history.cursor().get(key, 0)
         for item in snapshot["events"]:
-            if item["seq"] > self.cursors.get(key,0):
-                report["events"].append(dict(boot_id=boot,**item))
-                self.cursors[key]=item["seq"]
+            if item["seq"] > cursor:
+                self.history.append("event", dict(boot_id=boot, **item))
+                cursor = item["seq"]
         self.tree.delete(*self.tree.get_children())
-        events = [e for e in report["events"] if e["boot_id"]==boot]
+        events = [row for kind, row in self.history.rows if kind == "event" and row["boot_id"] == boot]
         for e in reversed(events[-64:]):
             kind = e["kind"]
             wait = e.get("retry_ms",0)
@@ -114,59 +116,69 @@ class NetworkPanel(ttk.Frame):
         self.detail.configure(text=f"{live}    IP {n.get('ip') or '—'}    信道 {n['channel'] or '—'}\n"
             f"运行 {diag.clock_ms(n['uptime_ms'])}    意外断线 {n['losses']} 次    最近原因 {diag.reason(n)}"
             f"    上次恢复 {recovery}    设备 {identifier}")
-        missing = max(0, n["latest_seq"]-self.cursors.get(key,0))
+        missing = max(0, n["latest_seq"]-cursor)
         self.message.set(f"本次启动已读 {len(events)} 条，待更新 {missing} 条。"
                          + ("事件队列有缺口。" if n.get("queue_overflow") else "")
-                         + "记录按开机时间显示，重启前请导出。")
+                         + "电脑会话内至多 2000 条，需留存请主动导出。")
 
     def begin(self, operation):
+        self.cancel.set()
         self.cancel = threading.Event()
-        self.running = operation=="measure"
+        self.run = None
+        self.running = operation == "measure"
         self.message.set("正在核对网络模式和设备身份…")
-        return self.cancel,dict(self.cursors)
+        return self.cancel, self.history.cursor()
 
     def progress(self, row):
-        if self.current and self.current["measurements"]:
-            samples=self.current["measurements"][-1]["samples"]
-            samples.append(row)
-            self.message.set(f"检测中 {int(row['elapsed_s'])} / 60 秒    成功 / 探测次数    {diag.summary(samples)}")
+        if self.running and self.run and not self.cancel.is_set():
+            self.history.append_sample(self.run, row)
+            message = diag.summary(self.history.samples(self.run))
+            self.message.set(f"检测中 {int(row['elapsed_s'])} / 60 秒    成功 / 探测次数    {message}")
 
     def measured(self, snapshot, caps):
-        self.accept(snapshot,caps)
-        self.current["measurements"].append(dict(started=snapshot["time"],
-            boot_id=snapshot["status"]["boot_id"],mode=snapshot["status"]["mode"],samples=[]))
+        if self.running and not self.cancel.is_set():
+            self.accept(snapshot, caps)
+            self.run = self.history.start_measurement(snapshot)
 
     def done(self, error=None):
-        if self.running and self.current and self.current["measurements"]:
-            run=self.current["measurements"][-1]
-            if "finished" not in run:
-                run.update(finished=diag.stamp(),cancelled=self.cancel.is_set(),interrupted=bool(error))
-                self.message.set(("已停止" if self.cancel.is_set() else "检测完成")+
-                                 "    成功 / 探测次数    "+diag.summary(run["samples"]))
-        self.running=False
+        if self.running and self.run and "finished" not in self.run:
+            self.run.update(finished=diag.stamp(), cancelled=self.cancel.is_set(), interrupted=bool(error))
+            self.message.set(("已停止" if self.cancel.is_set() else "检测完成") +
+                             "    成功 / 探测次数    " + diag.summary(self.history.samples(self.run)))
+        elif self.running and self.cancel.is_set():
+            self.message.set("已停止检测。")
+        self.running = False
         if error:
-            self.mode.configure(text="当前状态未知 · 下方如有数据为上次读数",foreground="#b45309")
+            self.mode.configure(text="当前状态未知 · 下方如有数据为上次读数", foreground="#b45309")
             self.message.set(str(error))
 
     def export(self):
-        if not self.current:
+        if not self.history.device_id:
             return
         path=filedialog.asksaveasfilename(parent=self.winfo_toplevel(),title="导出网络诊断报告",
             defaultextension=".json", initialfile="wand-network.json", filetypes=[("诊断报告","*.json")])
         if not path:
             return
         try:
-            diag.export_report(path,self.current)
+            diag.export_report(path, self.history.report())
             self.message.set("诊断报告已导出。")
         except OSError as exc:
             self.message.set(f"报告保存失败（{exc}）")
 
 
-def run_network_check(client, operation, cancel, cursors, caps, emit):
+def run_network_check(client, operation, cancel, cursors, caps, emit, *, session=None):
     """Worker only. Each message carries the same GUI address generation."""
+    def publish(kind, value):
+        if not cancel.is_set():
+            emit(kind, value)
+
     try:
-        snap=diag.read_snapshot(client,cursors,events=operation=="events")
-        status=snap["status"]
+        if cancel.is_set():
+            return None
+        snap = diag.read_snapshot(client, cursors, events=operation == "events")
+        if cancel.is_set():
+            return None
+        status = snap["status"]
         if not caps:
             try:
                 caps=client.request("GET","/api/capabilities")
@@ -174,13 +186,16 @@ def run_network_check(client, operation, cancel, cursors, caps, emit):
                 caps={}
         if caps and caps.get("device_id") and caps["device_id"]!=status["device_id"]:
             raise DeviceError("设备身份已变化，请重新检查魔杖。")
+        if session and (session.device_id != status["device_id"]
+                        or (session.boot_id is not None and session.boot_id != status["boot_id"])):
+            raise DeviceChanged("设备或启动周期已变化，请重新检查魔杖。")
         snap["capabilities"]=diag.select_fields(caps,diag.CAP_FIELDS)
         if operation=="measure":
-            emit("measured",snap)
+            publish("measured", snap)
             host=f"[{client.host}]" if ":" in client.host else client.host
-            asyncio.run(diag.stability(f"{host}:{client.port}",status,cancel,lambda row:emit("progress",row)))
+            asyncio.run(diag.stability(f"{host}:{client.port}",status,cancel,lambda row: publish("progress", row)))
         else:
-            emit("snapshot",snap)
+            publish("snapshot", snap)
         return None
     except Exception as exc:
-        return str(exc)
+        return None if cancel.is_set() else str(exc)

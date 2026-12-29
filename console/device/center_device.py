@@ -1,13 +1,13 @@
 """Bound operations, management telemetry and the console transport."""
 
 from collections import OrderedDict
-import codecs
 import queue
 import re
 import socket
 import time
 
-from console.device.identity import DeviceChanged, inspect_device
+from console.device.console_text import ConsoleLines
+from console.device.identity import DeviceChanged, inspect_device, state_boot, verify_boot
 from console.device.probe import _read_info
 from console.device.device_client import DeviceError, address
 from console.diagnostics.runtime_log import SOURCES, fields, gesture_label, label
@@ -31,6 +31,14 @@ CONFIG = {
     "mqtt-pass": "MQTT 密码",
 }
 PASSWORD_FLAGS = {key + "-pass": key + "_password_set" for key in ("ap", "wifi", "mqtt")}
+CONFIG_ACTIONS = {
+    "reset": "重置全部网络与蓝牙配置",
+    "clear-wifi": "清除家庭网络",
+    "clear-mqtt": "清除 MQTT",
+}
+CONFIG_FIELDS = {PASSWORD_FLAGS.get(key, key) for key in CONFIG}
+_SAVE_STATES = {"confirmed": "已确认", "unknown": "结果未知", "unattempted": "未尝试"}
+_CONFIG_META = {"device_id", "boot_id", "management_version", "revision"}
 _CONSOLE_FIELDS = {
     "BLE name": "ble",
     "AP SSID": "ap",
@@ -86,11 +94,23 @@ def managed_read(client, identity, path, boot=None):
 def read_config(client, ident, boot):
     if type(boot) is not int:
         raise DeviceError("未取得设备启动标识，请重新检查")
-    result = managed_read(client, ident, "config", boot)
+    try:
+        result = managed_read(client, ident, "config", boot)
+    except DeviceChanged:
+        raise
+    except (DeviceError, OSError) as exc:
+        status = f"（HTTP {exc.status}）" if isinstance(exc, DeviceError) and exc.status else ""
+        raise DeviceError(f"未能读取设备设置{status}，请检查连接后重试。") from None
     if type(result.get("revision")) is not int or result["revision"] < 0:
         raise DeviceError("缺少设备配置版本，请刷新设备设置")
-    # Never let a returned password become an editable value or a save baseline.
-    return {k: v for k, v in result.items() if k not in PASSWORD_FLAGS}
+    return _public_config(result)
+
+
+def _public_config(data):
+    """Keep only known settings and flags. Secret values never enter the UI baseline."""
+    flags = PASSWORD_FLAGS.values()
+    return {key: value for key, value in data.items()
+            if (key in CONFIG_FIELDS or key in _CONFIG_META) and (key not in flags or type(value) is bool)}
 
 
 def _console_password(conn, config, key):
@@ -165,7 +185,7 @@ def read_password(client, config, key):
 def snapshot(client, identity, manual=False, *, config_session=None):
     caps = inspect_device(client, identity)
     state = client.state()
-    boot = state.get("network", {}).get("boot_id")
+    boot = state_boot(state)
     extra = {}
     if caps.get("management_version") == 1:
         try:
@@ -200,7 +220,9 @@ def snapshot(client, identity, manual=False, *, config_session=None):
                 telemetry = info43(_read_info(client.host))
             except OSError:
                 pass
-        inspect_device(client, caps["device_id"])
+    inspect_device(client, caps["device_id"])
+    if caps.get("management_version") != 1 or not telemetry:
+        verify_boot(client, boot)
     return dict(
         caps=caps,
         state=state,
@@ -240,47 +262,73 @@ def action(client, ident, boot, key, enabled=None):
     raise DeviceError("已受理，服务状态暂未确认，请刷新设备状态")
 
 
+class ConfigSaveError(DeviceError):
+    def __init__(self, message, outcomes, *, last_confirmed=None, identity_changed=False):
+        self.outcomes = dict(outcomes)
+        self.last_confirmed = last_confirmed
+        self.identity_changed = identity_changed
+        super().__init__(message + "。" + format_config_outcomes(outcomes) + "请刷新设备设置再操作。")
+
+
+def config_label(key):
+    return CONFIG.get(key) or CONFIG_ACTIONS[key]
+
+
+def format_config_outcomes(outcomes):
+    groups = []
+    for status, label in _SAVE_STATES.items():
+        names = [config_label(key) for key, outcome in outcomes.items() if outcome == status]
+        if names:
+            groups.append(label + " " + "、".join(names))
+    return " · ".join(groups) + "。" if groups else ""
+
+
 def save_config(client, config, edits):
-    ident = config["device_id"]
-    boot = config["boot_id"]
-    revision = config["revision"]
-    completed = []
-    for key, value in edits.items():
-        if key not in CONFIG and key not in ("reset", "clear-wifi", "clear-mqtt"):
-            raise ValueError("未知设置")
-        if key in PASSWORD_FLAGS and not value:
-            continue
-        current = read_config(client, ident, boot)
+    ident, boot, revision = (config[key] for key in ("device_id", "boot_id", "revision"))
+    if any(key not in CONFIG and key not in CONFIG_ACTIONS for key in edits):
+        raise ValueError("未知设置")
+    pending = {key: value for key, value in edits.items() if key not in PASSWORD_FLAGS or value}
+    outcomes = dict.fromkeys(pending, "unattempted")
+    last_confirmed = None
+    for key, value in pending.items():
+        try:
+            current = read_config(client, ident, boot)
+        except (DeviceError, OSError) as exc:
+            raise ConfigSaveError("写入前未能核对设备设置", outcomes, last_confirmed=last_confirmed,
+                                  identity_changed=isinstance(exc, DeviceChanged)) from None
         if current["revision"] != revision:
-            raise DeviceError("设备设置已改变，请重新读取")
+            raise ConfigSaveError("设备设置版本已改变", outcomes, last_confirmed=last_confirmed)
+        outcomes[key] = "unknown"
         try:
             result = client.request(
                 "PUT",
                 "/api/device/config",
                 dict(field=key, value=value, device_id=ident, boot_id=boot, expected_revision=revision),
             )
-            if (
-                result.get("device_id") != ident
-                or result.get("boot_id") != boot
-                or result.get("revision") != revision + 1
-            ):
-                raise DeviceError("保存回执不一致")
-        except DeviceError as exc:
-            raise DeviceError(
-                f"已保存 {len(completed)} 项，{CONFIG.get(key, key)} 未确认。请重新读取。{exc}"
-            ) from exc
-        completed.append(key)
+        except (DeviceError, OSError):
+            # A dropped response or firmware error cannot prove the field was untouched.
+            raise ConfigSaveError("未取得有效的设备保存回执", outcomes, last_confirmed=last_confirmed) from None
+        if result.get("device_id") != ident or type(result.get("boot_id")) is not int or result["boot_id"] != boot:
+            raise ConfigSaveError("设备或启动周期已变化", outcomes, last_confirmed=last_confirmed,
+                                  identity_changed=True)
+        if type(result.get("revision")) is not int or result["revision"] != revision + 1:
+            raise ConfigSaveError("设备保存回执版本异常", outcomes, last_confirmed=last_confirmed)
+        outcomes[key] = "confirmed"
+        last_confirmed = _public_config(result)
         revision += 1
-    result = read_config(client, ident, boot)
+    try:
+        result = read_config(client, ident, boot)
+    except (DeviceError, OSError) as exc:
+        raise ConfigSaveError("最终回读未完成", outcomes, last_confirmed=last_confirmed,
+                              identity_changed=isinstance(exc, DeviceChanged)) from None
     if result["revision"] != revision:
-        raise DeviceError("回读期间设置版本变化，请重新读取")
+        raise ConfigSaveError("最终回读时设置版本已变化", outcomes, last_confirmed=last_confirmed)
     return result
 
 
 def terminal(host, cancel, commands, emit):
     ip, _ = address(host)
-    pending = ""
-    decoder = codecs.getincrementaldecoder("utf8")("replace")
+    lines = ConsoleLines()
     with socket.create_connection((ip, 8080), timeout=4) as conn:
         conn.settimeout(0.2)
         emit("终端已连接 · 命令会实际操作当前魔杖")
@@ -297,13 +345,8 @@ def terminal(host, cancel, commands, emit):
                 continue
             if not chunk:
                 raise DeviceError("终端已断开")
-            pending += decoder.decode(chunk)
-            while "\n" in pending:
-                line, pending = pending.split("\n", 1)
-                emit(line.rstrip("\r")[:4096])
-            if len(pending) > 4096:
-                emit(pending[:4096] + "…")
-                pending = ""
+            for line in lines.read(chunk):
+                emit(line)
 
 
 def group_events(rows):
