@@ -1,8 +1,6 @@
 """Exercise the real collector against a loopback V4 lease protocol peer."""
 import json
-from pathlib import Path
 import socket
-import sys
 import tempfile
 import threading
 import time

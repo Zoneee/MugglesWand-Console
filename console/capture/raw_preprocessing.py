@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
-import json
+from console.storage.io import sorted_json_bytes
 import math
 import struct
 
@@ -21,7 +21,7 @@ PROFILE = {
     "context_us": 50000, "min_interval_us": 5000, "max_interval_us": 15000,
     "interpolation": "linear-time-endpoints", "manual_gate": "none-trim-still",
 }
-PROFILE_HASH = hashlib.sha256(json.dumps(PROFILE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+PROFILE_HASH = hashlib.sha256(sorted_json_bytes(PROFILE, ascii_only=True)).hexdigest()
 
 
 def _one(frame):

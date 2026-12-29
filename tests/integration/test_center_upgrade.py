@@ -1,6 +1,5 @@
 """Explicit OTA boundaries. No network adapter or live device involved."""
 
-import sys
 from pathlib import Path
 import tempfile
 import threading

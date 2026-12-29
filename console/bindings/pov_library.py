@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import uuid
 
-from console.storage.io import atomic_write
+from console.storage.io import atomic_write, sorted_json_bytes
 
 FIRMWARE = FIRMWARE_DIR
 FONT = ASSETS / 'fonts/DejaVuSans-Bold.ttf'
@@ -31,21 +31,17 @@ BUILTIN_IDS = ('builtin.muggleswand', 'builtin.star', 'builtin.rainbow', 'builti
 DIRECTIONS = ('v_left_right', 'h_top_down')
 
 
-def _encode(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
-
-
 def _asset_identity(asset):
     return {key: asset[key] for key in ('id', 'name', 'builtin', 'direction', 'rows', 'width', 'brightness', 'pixels')}
 
 
 def _seal(asset):
-    asset['sha256'] = hashlib.sha256(_encode(_asset_identity(asset))).hexdigest()
+    asset['sha256'] = hashlib.sha256(sorted_json_bytes(_asset_identity(asset))).hexdigest()
     return asset
 
 
 def _library_hash(assets):
-    return hashlib.sha256(_encode([{'id': a['id'], 'sha256': a['sha256']} for a in assets])).hexdigest()
+    return hashlib.sha256(sorted_json_bytes([{'id': a['id'], 'sha256': a['sha256']} for a in assets])).hexdigest()
 
 
 def _checked_assets(library):
@@ -84,7 +80,7 @@ def _checked_assets(library):
             for rgb in row:
                 if not isinstance(rgb, list) or len(rgb) != 3 or any(type(c) is not int or not 0 <= c <= 255 for c in rgb):
                     raise ValueError('光绘 RGB 数据无效')
-        if a.get('sha256') != hashlib.sha256(_encode(_asset_identity(a))).hexdigest():
+        if a.get('sha256') != hashlib.sha256(sorted_json_bytes(_asset_identity(a))).hexdigest():
             raise ValueError(f"光绘内容校验失败：{name}")
     if library.get('pov_library_sha256') != _library_hash(assets):
         raise ValueError('光绘库摘要不匹配')
@@ -200,7 +196,7 @@ def load_library(path):
 
 def save_library(path, library):
     value = validate_library(library)
-    atomic_write(Path(path), _encode(value))
+    atomic_write(Path(path), sorted_json_bytes(value))
     return value
 
 
@@ -387,8 +383,8 @@ def generate_builtin_assets():
     if _library_hash(assets) != MONO_HASH:
         raise ValueError('原始字形或图案与已发布灰度版不同，拒绝覆盖')
     value = _library([colorize_builtin(a) if a['id'] in PALETTES else a for a in assets])
-    MONO_FILE.write_bytes(_encode(_library(assets)))
-    BUILTIN_FILE.write_bytes(_encode(value))
+    MONO_FILE.write_bytes(sorted_json_bytes(_library(assets)))
+    BUILTIN_FILE.write_bytes(sorted_json_bytes(value))
     return value
 
 

@@ -3,9 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
-from collections.abc import Iterator
 import json
-import math
 from pathlib import Path
 import queue
 import socket
@@ -13,68 +11,18 @@ import threading
 import time
 import uuid
 
-from console.storage.gesture_dataset import ensure_dataset, save_attempt, validate_dataset
-from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID, Filter, Segmenter, preprocess, validate_frames, validate_seconds
+from console.storage.gesture_dataset import ensure_dataset, save_attempt
+from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID, Filter, Segmenter, preprocess, validate_seconds
 from console.capture.raw_preprocessing import PROFILE_ID as V2_PROFILE_ID, PROFILE_HASH as V2_PROFILE_HASH
-from console.capture.raw_preprocessing import _pair
+from console.capture.raw_preprocessing import _pair, validate_frames
+from console.capture.wire import NDJSONDecoder, ProtocolError, motion_frame
 
-MAX_LINE_BYTES = 512
 PING_SECONDS = 2.0
 TIMEOUT_SECONDS = 10.0
 POLL_SECONDS = 0.1
 VIEW_SECONDS = 0.05
 MANUAL_SECONDS = 3.0
 PACKET_QUEUE_SIZE = 1024
-
-
-class ProtocolError(ValueError):
-    pass
-
-
-class NDJSONDecoder:
-    """Bounded transport framing independent of recv packet boundaries."""
-    def __init__(self):
-        self.pending = bytearray()
-
-    def feed(self, content: bytes) -> Iterator[dict]:
-        self.pending.extend(content)
-        while b"\n" in self.pending:
-            index = self.pending.index(b"\n")
-            if index + 1 > MAX_LINE_BYTES:
-                raise ProtocolError("V2 数据行超过 512 字节，已停止采集。")
-            line = bytes(self.pending[:index]).rstrip(b"\r")
-            del self.pending[:index + 1]
-            if not line:
-                continue
-            try:
-                packet = json.loads(line.decode("utf-8"), parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
-                if not isinstance(packet, dict) or not isinstance(packet.get("type"), str):
-                    raise ValueError("missing packet type")
-            except (ValueError, UnicodeError) as error:
-                raise ProtocolError(f"V2 数据包损坏，已停止采集：{error}") from error
-            yield packet
-        if len(self.pending) >= MAX_LINE_BYTES:
-            raise ProtocolError("V2 数据行超过 512 字节，已停止采集。")
-
-
-def _frame(packet: dict) -> dict:
-    names = ("stream_id", "seq", "t_us", "gx", "gz", "dropped", "flags")
-    try:
-        frame = {name: packet[name] for name in names}
-        if not isinstance(frame["stream_id"], str) or not frame["stream_id"]:
-            raise ValueError("stream_id")
-        for key in ("seq", "t_us", "dropped", "flags"):
-            if type(frame[key]) is not int or frame[key] < 0:
-                raise ValueError(key)
-            if key != "t_us" and frame[key] > 0xffffffff:
-                raise ValueError(key)
-        for key in ("gx", "gz"):
-            if isinstance(frame[key], bool) or not isinstance(frame[key], (float, int)) or not math.isfinite(frame[key]):
-                raise ValueError(key)
-            frame[key] = float(frame[key])
-        return frame
-    except (KeyError, TypeError, ValueError) as error:
-        raise ProtocolError(f"V2 运动帧字段无效：{error}") from error
 
 
 class CaptureSession:
@@ -413,7 +361,7 @@ class CaptureSession:
             self._set_state("ready")
             self._phase("实时数据已连接，点击开始本次录制" if self.mode == "manual" else "自动采集已连接，请先握稳")
         elif kind == "sample":
-            self._on_frame(_frame(packet), received_index)
+            self._on_frame(motion_frame(packet), received_index)
         elif kind == "error":
             raise ProtocolError(f"魔杖拒绝采集：{packet.get('message', packet.get('code', '未知错误'))}")
         elif kind == "stopped":
@@ -530,7 +478,7 @@ class CaptureSession:
                             for packet in decoder.feed(content):
                                 received_index = None
                                 if packet["type"] == "sample":
-                                    value = _frame(packet)
+                                    value = motion_frame(packet)
                                     before = display_filter.state
                                     try:
                                         derived = display_filter.feed(value)

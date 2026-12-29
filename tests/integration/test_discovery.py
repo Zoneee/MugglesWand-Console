@@ -2,7 +2,6 @@
 from tests.fixtures.device import OTHER, capability
 import ipaddress
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -11,11 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from console.device import wand_discovery as wd
-from console.firmware import deployment
-from console.firmware import deployment_v4
+from console.firmware import upgrade_flow
 from console.device import probe as connection
 from console.platform.network import Interface
-from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
 
 ID = "abcdef123456"
 NAME = "wand-caf123.local"
@@ -162,17 +159,18 @@ class DiscoveryTests(unittest.TestCase):
         check.assert_not_called()
 
     def test_ota_build_stops_before_compiling_for_different_wand(self):
-        with patch.object(deployment_v4, "get_capabilities", return_value=capability(OTHER)), \
-             patch.object(deployment_v4, "prepare_firmware") as build, \
-             self.assertRaisesRegex(deployment.DeploymentError, "不再对应所选魔杖"):
-            deployment_v4.deploy_v4(IP, self.path.parent, 3, self.cancel, None,
-                                     action="support", selected_id=ID)
+        from tests.fixtures.device import Sim44
+        client = Sim44()
+        client.caps["device_id"] = OTHER
+        with patch.object(upgrade_flow.dep, "prepare_firmware") as build, \
+             self.assertRaisesRegex(connection.IdentityMismatch, "身份"):
+            upgrade_flow.capture_device(client, ID)
         build.assert_not_called()
 
     def test_cross_device_motion_handshake_aborts_selection(self):
         found,=self.find().devices
         with patch.object(connection, "get_capabilities", return_value=capability()), \
-             patch.object(connection, "_read_hello", side_effect=deployment.IdentityMismatch("changed")), \
+             patch.object(connection, "_read_hello", side_effect=connection.IdentityMismatch("changed")), \
              patch.object(connection, "_read_info") as read, self.assertRaises(wd.DiscoveryError):
             wd.verify(found,self.cancel,self.progress.append)
         read.assert_not_called()

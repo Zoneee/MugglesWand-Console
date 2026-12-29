@@ -1,8 +1,7 @@
-from tests.fixtures.device import network, history
+from tests.fixtures.device import network
 import asyncio
 import json
 from pathlib import Path
-import sys
 import threading
 import unittest
 from unittest.mock import patch

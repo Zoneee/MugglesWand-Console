@@ -1,98 +1,189 @@
-"""Third-generation desktop workflow; the legacy UI remains a regression seam."""
+"""Capture, review and computer trial controls for the training page."""
 from __future__ import annotations
 
-import datetime as dt
-import hashlib
 import json
 from pathlib import Path
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from console.app.tasks import pending
 from console.capture.service import prepare_capture
 from console.inference.service import prepare_trial
-from console.ui.pages.capture import GestureApp as LegacyApp
-from console.capture.capture import GESTURES
+from console.capture.gestures import GESTURES
 from console.capture.session import CaptureSession
 from console.storage import gesture_dataset as data
 from console.storage.legacy_dataset import is_v2, load_attempts as load_v2_attempts
-from console.firmware.deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_firmware,
-                        preservation_model, source_model_identity, upload_firmware, verify_built_identity)
-from console.models.model_package import validate_model_package, validate_recipe_current
-from console.capture.smooth_preprocessing import PROFILE_ID, preprocess, validate_seconds
-from console.ui.components.trace_v3 import StableTraceView
-from console.ui.components.trace_view import legacy_attempts
+from console.device.probe import check_wand, get_capabilities
+from console.models.model_package import validate_model_package
+from console.capture.smooth_preprocessing import validate_seconds
+from console.ui.components.trace_view import StableTraceView
+from console.storage.legacy_traces import legacy_attempts
 from console.inference.trial import TrialSession
 from console.storage.paths import BUNDLE, DATA_ROOT
-from console.training.workflow import (FIRMWARE_DIR, make_run_dir, current_model_v3,
-                      diagnostic_model, train_dataset_v3, training_problem_v3)
+
+from datetime import datetime
+import queue
+from urllib.parse import urlsplit
+
+from console.app.tasks import start_capture_job
+from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
+from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
+from console.ui.components.sound import FeedbackSound
+from console.ui.dialogs.common import choose_directory
 
 DEFAULT_DIRECTORY = DATA_ROOT / "train-v3-smooth"
 
 
-class GestureApp(LegacyApp):
-    def __init__(self, root):
+class TrainingCapture:
+    def _initialize_training(self, root, directory):
+        self.events = queue.Queue()
+        self.cancel = threading.Event()
+        self.worker = None
+        self.busy = None
+        self.critical = False
+        self.closing = False
+        self.session = None
+        self.session_log = None
+        self.selected = 0
+        self.statuses = {}
+        self.result_path = None
+        self.capabilities = None
+        self.connection_mode = "unknown"
+        self.refresh_timer = None
+        self.live_frames = []
+        self.view_mode = "live"
+        self.attempts = []
+        self.attempt_index = -1
+        self.manual_state = "connecting"
+        self.preview = None
+        self.displayed_attempt_id = None
+        self.host = tk.StringVar(value="192.168.4.1")
+        self.directory = tk.StringVar(value=str(directory))
+        self.target = tk.StringVar(value="5")
+        self.mode = tk.StringVar(value="手动")
+        self.sound_enabled = tk.BooleanVar(value=True)
+        self.connection = tk.StringVar(value="尚未检查")
+        self.title = tk.StringVar()
+        self.instruction = tk.StringVar()
+        self.phase = tk.StringVar(value="先检查魔杖；旧固件需要更新采集支持")
+        self.feedback = tk.StringVar(value="录制不要求旧模型认对。手动结束后，先看轨迹，再决定是否保存。")
+        self.counter = tk.StringVar(value="已保存 0 / 5")
+        self.total = tk.StringVar()
+        self.model = tk.StringVar(value="尚未训练")
+        self.readiness = tk.StringVar()
+        self.trace_meta = tk.StringVar(value="实时信号与轨迹将在连接后显示")
+        self.progress = tk.DoubleVar(value=0)
+        self.sound = FeedbackSound()
         self.seconds = tk.StringVar(root, value="3.0")
         self.duration_status = tk.StringVar(root, value="本轮最长 3 秒 · 设备当前识别上限待检查")
         self.show_raw = tk.BooleanVar(root, value=False)
         self.last_trial = None
         self.diagnostic_path = None
         self.pending_action = None
-        self.expected_install = None
         self.feedback_source = None
         self.live_filtered = []
         self.live_initial = None
-        super().__init__(root)
-        root.title("魔杖手势训练 · 第三版")
-        root.geometry("1420x940")
-        root.minsize(1150, 850)
-        self.connection.set("尚未检查")
-        self.directory.set(str(DEFAULT_DIRECTORY))
-        self.seconds.trace_add("write", self._schedule_refresh)
-        self.refresh()
 
-    def _layout(self):
-        self._build_training_widgets(self.root)
+    def _bind_training(self):
+        self._load_guide()
+        self._select(0)
+        self.target.trace_add("write", self._schedule_refresh)
+        self.directory.trace_add("write", self._directory_changed)
+        self.mode.trace_add("write", self._schedule_refresh)
+        self.seconds.trace_add("write", self._schedule_refresh)
+        self.root.bind("<FocusIn>", self._focus_refresh, add=True)
+        self.root.after(50, self._poll)
 
     def _build_training_widgets(self, parent):
-        self._build_capture_widgets(parent)
-        for child in self.train_button.master.master.winfo_children():
-            for label in child.winfo_children():
-                if isinstance(label, ttk.Label) and label.cget("text") == "魔杖手势训练 · 第二版":
-                    label.configure(text="魔杖手势训练 · 第三版")
-        settings = self.host_entry.master
-        self.connection_label.grid_configure(column=3, columnspan=2)
-        self.connection_label.configure(width=22, wraplength=210)
+        shell = ttk.Frame(parent, padding=(10, 3))
+        shell.pack(fill="both", expand=True)
+        self.training_shell = shell
+        shell.columnconfigure(0, weight=1)
+        shell.rowconfigure(2, weight=1)
+        settings = ttk.Frame(shell)
+        settings.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        settings.columnconfigure(1, weight=1)
+
+        self.migrate_button = ttk.Button(settings, text="旧数据转换…", command=self._migrate)
+        self.migrate_button.grid(row=0, column=2)
         ttk.Label(settings, text="手势秒数").grid(row=0, column=5, padx=6)
         self.seconds_entry = ttk.Spinbox(settings, from_=1, to=5, increment=.5,
-                                        textvariable=self.seconds, width=5)
+                                         textvariable=self.seconds, width=5)
         self.seconds_entry.grid(row=0, column=6, padx=6)
-        self.bootstrap_button.grid_configure(column=7, columnspan=1)
-        self.migrate_button = ttk.Button(settings, text="旧数据转换…", command=self._migrate)
-        self.migrate_button.grid(row=2, column=0, pady=(7, 0))
-        ttk.Label(settings, textvariable=self.duration_status, style="Muted.TLabel").grid(
-            row=2, column=1, columnspan=7, sticky="w", padx=8, pady=(7, 0))
-        self.settings_controls.extend([self.seconds_entry, self.migrate_button])
-        self.rows_canvas.configure(width=470)
+        ttk.Label(settings, text="手势目录").grid(row=1, column=0, pady=(8, 0))
+        self.dir_entry = ttk.Entry(settings, textvariable=self.directory)
+        self.dir_entry.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(8, 0))
+        self.browse_button = ttk.Button(settings, text="浏览…", command=self._browse)
+        self.browse_button.grid(row=1, column=2, pady=(8, 0), padx=(0, 8))
+        self.refresh_button = ttk.Button(settings, text="刷新", command=self._check_round_now)
+        self.refresh_button.grid(row=1, column=3, pady=(8, 0))
+        ttk.Label(settings, text="每类次数").grid(row=1, column=4, padx=(12, 5), pady=(8, 0))
+        self.spin = ttk.Spinbox(settings, from_=1, to=1000000, width=5, textvariable=self.target)
+        self.spin.grid(row=1, column=5, pady=(8, 0))
+        ttk.Label(settings, text="采集方式").grid(row=1, column=6, padx=(14, 5), pady=(8, 0))
+        self.mode_combo = ttk.Combobox(settings, textvariable=self.mode, values=("手动", "自动"), state="readonly", width=7)
+        self.mode_combo.grid(row=1, column=7, pady=(8, 0))
+        self.settings_controls = [self.dir_entry, self.browse_button, self.refresh_button, self.spin, self.mode_combo,
+                                  self.seconds_entry, self.migrate_button]
+
+        body = ttk.Frame(shell)
+        self.training_body = body
+        body.grid(row=2, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+        left = ttk.Frame(body, padding=(10, 10), style="Card.TFrame")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left.rowconfigure(1, weight=1)
+        left.columnconfigure(0, weight=1)
+        ttk.Label(left, text="13 个手势 · 未采类使用原版数据", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 7))
+        self.rows_canvas = tk.Canvas(left, width=424, height=410, background="white", highlightthickness=0)
+        self.rows_canvas.grid(row=1, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(left, command=self.rows_canvas.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.rows_canvas.configure(yscrollcommand=scrollbar.set)
+        rows = ttk.Frame(self.rows_canvas, style="Card.TFrame")
+        inner = self.rows_canvas.create_window(0, 0, window=rows, anchor="nw")
+        def fit_rows(_event=None):
+            self.rows_canvas.configure(scrollregion=self.rows_canvas.bbox("all"))
+            self.rows_canvas.itemconfigure(inner, width=self.rows_canvas.winfo_width())
+            if rows.winfo_reqheight() > self.rows_canvas.winfo_height():
+                scrollbar.grid()
+            else:
+                scrollbar.grid_remove()
+                self.rows_canvas.yview_moveto(0)
+        rows.bind("<Configure>", fit_rows)
+        self.rows_canvas.bind("<Configure>", fit_rows)
+        rows.columnconfigure(0, weight=1)
         style = ttk.Style(self.root)
         style.configure("Capture.TButton", padding=(5, 0), font=("Noto Sans CJK SC", 9))
         style.configure("Trace.TButton", padding=(5, 0), font=("Noto Sans CJK SC", 9))
         style.configure("Retake.TButton", padding=(5, 0), font=("Noto Sans CJK SC", 9), background="#ffedd5", foreground="#9a3412")
         self.recollect_buttons = []
-        for i, label in enumerate(self.row_labels):
-            self.row_counts[i].configure(width=13)
-            self.trace_buttons[i].grid_configure(column=4)
-            button = ttk.Button(label.master, text="重新采集", width=8,
-                                style="Retake.TButton", command=lambda n=i: self._recollect(n))
-            button.grid(row=i, column=3, padx=(0, 5), pady=0)
-            for widget in (label, self.row_counts[i], self.capture_buttons[i], self.trace_buttons[i]):
-                widget.grid_configure(pady=0)
-            self.recollect_buttons.append(button)
-        left = self.rows_canvas.master
-        for widget in left.winfo_children():
-            if isinstance(widget, ttk.Label) and widget.cget("text") == "13 个手势 · 只补足目标":
-                widget.configure(text="13 个手势 · 未采类使用原版数据")
+        self.row_labels, self.row_counts, self.capture_buttons, self.trace_buttons = [], [], [], []
+        for i, name in enumerate(GESTURES):
+            label = ttk.Label(rows, text=f"{i:>2} {name}", style="Card.TLabel", width=14, padding=(3, 2))
+            label.grid(row=i, column=0, sticky="ew")
+            label.bind("<Button-1>", lambda _event, n=i: self._select(n))
+            count = ttk.Label(rows, text="× 0/5", width=11, anchor="e", style="CardMuted.TLabel")
+            count.grid(row=i, column=1, padx=(0, 6))
+            capture = ttk.Button(rows, text="采集", width=5, style="Capture.TButton", command=lambda n=i: self._capture(n))
+            capture.grid(row=i, column=2, padx=(0, 5))
+            trace = ttk.Button(rows, text="当前轨迹", width=8, style="Trace.TButton", command=lambda n=i: self._history(n))
+            trace.grid(row=i, column=4)
+            recollect = ttk.Button(rows, text="重新采集", width=8, style="Retake.TButton",
+                                   command=lambda n=i: self._recollect(n))
+            recollect.grid(row=i, column=3, padx=(0, 5))
+            self.recollect_buttons.append(recollect)
+            for widget in (label, count, capture, trace):
+                widget.bind("<Button-4>", lambda _event: self.rows_canvas.yview_scroll(-1, "units"))
+                widget.bind("<Button-5>", lambda _event: self.rows_canvas.yview_scroll(1, "units"))
+            self.row_labels.append(label)
+            self.row_counts.append(count)
+            self.capture_buttons.append(capture)
+            self.trace_buttons.append(trace)
+        ttk.Label(left, text="蓝：采集中  绿：已保存\n橙：待确认  红：数据错误", style="CardMuted.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
         archive = ttk.Frame(left, style="Card.TFrame")
         archive.grid(row=3, column=0, columnspan=2, sticky="w", pady=8)
         self.restore_button = ttk.Button(archive, text="撤销本类重采", command=self._restore)
@@ -101,61 +192,97 @@ class GestureApp(LegacyApp):
         self.archive_button.pack(side="left")
         self.recover_button = ttk.Button(archive, text="恢复中断操作", command=self._recover)
         self.recover_button.pack(side="left", padx=(5, 0))
-        parent = self.trace.master
-        self.trace.destroy()
-        self.trace = StableTraceView(parent)
-        self.trace.wave.configure(height=340)
-        self.trace.path.configure(height=340)
-        self.trace.grid(row=3, column=0, sticky="nsew")
-        ttk.Checkbutton(self.reference_button.master, text="原始信号对照", variable=self.show_raw,
+
+        right = ttk.Frame(body, style="Card.TFrame", padding=(14, 12))
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(3, weight=1)
+        right_heading = ttk.Frame(right, style="Card.TFrame")
+        right_heading.grid(row=0, column=0, sticky="ew")
+        ttk.Label(right_heading, textvariable=self.title, style="Section.TLabel").pack(side="left")
+        self.reference_button = ttk.Button(right_heading, text="▸ 动作参考", command=self._toggle_reference)
+        self.reference_button.pack(side="right")
+        self.reference_frame = ttk.Frame(right, style="Card.TFrame")
+        self.guide = tk.Canvas(self.reference_frame, height=125, background="#f2f2f2", highlightthickness=0)
+        self.guide.pack(side="left", fill="x", expand=True)
+        ttk.Label(self.reference_frame, textvariable=self.instruction, style="CardMuted.TLabel", wraplength=190).pack(side="right", padx=10)
+        self.guide.bind("<Configure>", lambda _event: self._draw_guide())
+        self.reference_visible = False
+        review = ttk.Frame(right, style="Card.TFrame")
+        review.grid(row=2, column=0, sticky="ew", pady=(7, 9))
+        review.columnconfigure(1, weight=1)
+        self.previous_button = ttk.Button(review, text="上一条", command=lambda: self._move_attempt(-1))
+        self.previous_button.grid(row=0, column=0)
+        self.trace_choice = ttk.Combobox(review, values=(), state="readonly", width=24)
+        self.trace_choice.grid(row=0, column=1, sticky="ew", padx=5)
+        self.trace_choice.bind("<<ComboboxSelected>>", lambda _event: self._show_attempt(self.trace_choice.current()))
+        self.next_button = ttk.Button(review, text="下一条", command=lambda: self._move_attempt(1))
+        self.next_button.grid(row=0, column=2)
+        self.live_button = ttk.Button(review, text="回到实时", command=self._live)
+        self.live_button.grid(row=0, column=3, padx=(6, 0))
+        ttk.Checkbutton(right_heading, text="原始信号对照", variable=self.show_raw,
                         command=self._raw_toggle).pack(side="right", padx=8)
-        bottom = self.train_button.master
-        self.trial_button = ttk.Button(bottom, text="识别试练", style="Primary.TButton", command=self._trial)
-        self.trial_button.grid(row=2, column=2, sticky="w", padx=(0, 8))
-        for label in bottom.winfo_children():
-            if isinstance(label, ttk.Label) and str(label.cget("textvariable")) == str(self.model):
-                label.grid_configure(row=3, column=0, columnspan=3)
-            elif isinstance(label, ttk.Label) and str(label.cget("textvariable")) == str(self.readiness):
-                label.grid_configure(row=4)
-        self.log_button.grid_configure(row=5)
-        self.model_choice = ttk.Button(bottom, text="诊断模型…", command=self._choose_model)
-        self.model_choice.grid(row=2, column=2, sticky="e", padx=(0, 5))
-        self.promote_button = ttk.Button(self.stop_button.master, text="加入补采样本", style="Save.TButton", command=self._promote)
+        self.trace = StableTraceView(right)
+        self.trace.wave.configure(height=245)
+        self.trace.path.configure(height=245)
+        self.trace.grid(row=3, column=0, sticky="nsew")
+        ttk.Label(right, textvariable=self.trace_meta, style="CardMuted.TLabel", wraplength=730).grid(row=4, column=0, sticky="w", pady=(6, 4))
+        count_row = ttk.Frame(right, style="Card.TFrame")
+        count_row.grid(row=5, column=0, sticky="ew")
+        ttk.Label(count_row, textvariable=self.counter, style="Count.TLabel").pack(side="left")
+        ttk.Checkbutton(count_row, text="提示音", variable=self.sound_enabled).pack(side="right")
+        self.phase_label = ttk.Label(right, textvariable=self.phase, style="Phase.TLabel", wraplength=480)
+        self.phase_label.grid(row=6, column=0, sticky="w", pady=(2, 4))
+        self.feedback_label = ttk.Label(right, textvariable=self.feedback, style="CardMuted.TLabel", wraplength=475)
+        self.feedback_label.grid(row=7, column=0, sticky="ew", pady=(0, 7))
+        controls = ttk.Frame(right, style="Card.TFrame")
+        controls.grid(row=8, column=0, sticky="ew")
+        self.begin_button = ttk.Button(controls, text="开始本次", style="Primary.TButton", command=lambda: self._manual("begin"))
+        self.end_button = ttk.Button(controls, text="结束本次", command=lambda: self._manual("end"))
+        self.save_button = ttk.Button(controls, text="保存本次样本", style="Save.TButton", command=lambda: self._manual("save"))
+        self.retry_button = ttk.Button(controls, text="重录", style="Retry.TButton", command=lambda: self._manual("retry"))
+        for i, button in enumerate((self.begin_button, self.end_button, self.save_button, self.retry_button)):
+            button.grid(row=0, column=i, padx=(0, 6))
+        self.stop_button = ttk.Button(controls, text="停止任务", command=self._stop)
+        self.stop_button.grid(row=0, column=4)
+        self.promote_button = ttk.Button(controls, text="加入补采样本", style="Save.TButton", command=self._promote)
         self.promote_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(7, 0))
         self.trial_info = tk.StringVar(value="试练在电脑上运行，不执行手势绑定。")
-        ttk.Label(self.stop_button.master, textvariable=self.trial_info, style="CardMuted.TLabel",
+        ttk.Label(controls, textvariable=self.trial_info, style="CardMuted.TLabel",
                   wraplength=430).grid(row=1, column=2, columnspan=3, sticky="w", pady=(7, 0))
 
-    def _raw_toggle(self):
-        self.trace.show_raw = self.show_raw.get()
-        self.trace.draw()
+        bottom = ttk.Frame(shell)
+        bottom.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        bottom.columnconfigure(2, weight=1)
+        ttk.Label(bottom, textvariable=self.total).grid(row=0, column=0, columnspan=3, sticky="w")
+        self.progressbar = ttk.Progressbar(bottom, variable=self.progress, maximum=100)
+        self.progressbar.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 7))
+        self.train_button = ttk.Button(bottom, text="开始训练", style="Primary.TButton", command=self._train)
+        self.train_button.grid(row=2, column=0, padx=(0, 8))
+        self.upload_button = ttk.Button(bottom, text="上传本轮模型…" if BUNDLE else "前往安装模型", command=self._upload_model)
+        self.upload_button.grid(row=2, column=1, padx=(0, 10))
+        self.trial_button = ttk.Button(bottom, text="开始电脑试练", style="Primary.TButton", command=self._trial)
+        self.trial_button.grid(row=2, column=2, sticky="w", padx=(0, 8))
+        self.model_choice = ttk.Button(bottom, text="选择诊断模型…", command=self._choose_model)
+        self.model_choice.grid(row=2, column=2, sticky="e", padx=(0, 5))
+        ttk.Label(bottom, textvariable=self.model, style="Muted.TLabel", wraplength=760).grid(row=3, column=0, columnspan=3, sticky="w")
+        ttk.Label(bottom, textvariable=self.readiness, style="Muted.TLabel", wraplength=1150).grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.log_button = ttk.Button(bottom, text="▸ 详细日志", command=self._toggle_log)
+        self.log_button.grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.log_frame = ttk.Frame(shell)
+        self.log_text = tk.Text(self.log_frame, height=6, wrap="word", state="disabled", relief="flat",
+                                background="#eaf0f6", foreground="#26364b", font=("Noto Sans CJK SC", 9))
+        log_scroll = ttk.Scrollbar(self.log_frame, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_scroll.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        log_scroll.pack(side="right", fill="y")
+        self.log_visible = False
 
-    def _duration(self):
-        return validate_seconds(self.seconds.get())
-
-    def _directory_changed(self, *_):
-        if not self.busy:
-            self.feedback_source = None
-            self.last_trial = None
-            self.live_frames, self.live_filtered, self.live_initial = [], [], None
-            self.displayed_attempt_id = None
-        super()._directory_changed()
-
-    @staticmethod
-    def _inspect_round(directory, target, seconds):
-        return (data.scan_dataset_v3(directory), training_problem_v3(directory, target, seconds),
-                current_model_v3(directory), diagnostic_model(directory))
-
-    def _round_snapshot(self, directory, target, seconds):
-        return self._inspect_round(directory, target, seconds)
-
-    def refresh(self):
+    def _refresh_training(self):
         self.refresh_timer = None
-        valid_settings = False
         try:
             directory, target, _, _ = self._settings()
             seconds = self._duration()
-            valid_settings = True
             live = self.busy in ("采集", "试练")
             if not live:
                 self.statuses, problem, current, diagnostic_info = self._round_snapshot(directory, target, seconds)
@@ -205,10 +332,7 @@ class GestureApp(LegacyApp):
                 button.configure(state="disabled")
         for control in self.settings_controls:
             control.configure(state="disabled" if self.busy else "readonly" if control is self.mode_combo else "normal")
-        self.check_button.configure(state="disabled" if self.busy else "normal")
         self.model_choice.configure(state="disabled" if self.busy else "normal")
-        self.bootstrap_button.configure(state="normal" if valid_settings and not self.busy and self.connection_mode == "normal"
-                                        and (self.capabilities or self.capability_status == "legacy") else "disabled")
         self._update_counter()
         self._manual_buttons()
 
@@ -227,140 +351,8 @@ class GestureApp(LegacyApp):
             self.promote_button.configure(state="normal" if self.last_trial and (not self.busy or self.busy == "试练" and preview)
                                           and self.displayed_attempt_id == self.last_trial.get("id") else "disabled")
 
-    def _manual(self, command):
-        if self.session is None or self.busy not in ("采集", "试练"):
-            return
-        if command in ("begin", "retry"):
-            self.view_mode = "live"
-            self.displayed_attempt_id = None
-            self.trace.reset_view()
-        self.session.command(command)
-
-    def _space(self, event):
-        if event.widget.winfo_class() in ("Entry", "TEntry", "TSpinbox", "TCombobox", "Text", "TCheckbutton", "Checkbutton", "TButton", "Button"):
-            return
-        if self.busy in ("采集", "试练") and self.manual_state in ("ready", "recording"):
-            self._manual("end" if self.manual_state == "recording" else "begin")
-            return "break"
-
-    def _capture(self, number, recollect=False):
-        try:
-            directory, target, host, hostname = self._settings()
-            seconds = self._duration()
-            if not self.capabilities:
-                raise ValueError("请先检查独立采集通道")
-            if is_v2(directory):
-                raise ValueError("这是第二版目录，请先使用“旧数据转换”，保留原目录")
-        except (ValueError, OSError) as error:
-            self._error(str(error)); return
-        self._select(number)
-        self.feedback_source = None
-        self.live_frames, self.live_filtered, self.preview = [], [], None
-        self.view_mode, self.manual_state = "live", "connecting"
-        self.trace.reset_view()
-        mode = "manual" if self.mode.get() == "手动" else "auto"
-        expected_id = self.capabilities.get("device_id")
-        def work():
-            cancel = self.cancel
-            self.session = prepare_capture(
-                host, hostname, directory, number, target, mode, seconds, expected_id, cancel, self._emit,
-                read_capabilities=get_capabilities, check_capture=check_wand, recollect=recollect,
-                session_factory=CaptureSession,
-            )
-            return self.session.run(cancel)
-
-        self._start("采集", work)
-
-    def _recollect(self, number):
-        self._capture(number, recollect=True)
-
-    def _restore(self):
-        try:
-            directory, _, _, _ = self._settings()
-        except ValueError as error:
-            self._error(str(error)); return
-        number = self.selected
-        self._start("恢复归档", lambda: data.restore_gesture(directory, number))
-
-    def _recover(self):
-        try:
-            directory = self._settings()[0]
-        except ValueError as error:
-            self._error(str(error)); return
-        self._start("恢复中断操作", lambda: data.recover_dataset(directory))
-
-    def _archive_history(self):
-        try:
-            self.attempts = data.load_archived_attempts(self._settings()[0], self.selected)
-            self._list_history()
-        except (ValueError, OSError, RuntimeError) as error:
-            self._error(str(error))
-
-    def _migrate(self):
-        try:
-            source = self._settings()[0]
-            seconds = self._duration()
-        except ValueError as error:
-            self._error(str(error)); return
-        if not is_v2(source):
-            chosen = filedialog.askdirectory(title="选择要转换的第二版数据目录")
-            if not chosen:
-                return
-            source = Path(chosen)
-        parent = DATA_ROOT if BUNDLE else source.parent
-        destination = parent / (source.name + "-smooth-v3-" + dt.datetime.now().strftime("%m%d-%H%M%S"))
-        def work():
-            data.migrate_v2(source, destination, max_seconds=seconds, cancel=self.cancel, emit=self._emit)
-            return str(destination)
-        self._start("旧数据转换", work)
-
-    def _history(self, number):
-        self._select(number)
-        try:
-            directory = self._settings()[0]
-            if data.is_v3(directory):
-                records = data.load_attempts(directory, number)
-            elif is_v2(directory):
-                records = load_v2_attempts(directory, number)
-                for record in records:
-                    record["display_v2"] = True
-            else:
-                records = legacy_attempts(directory, number)
-            for path in sorted((directory/".gesture-trainer/trials").glob("*.json")):
-                trial = json.loads(path.read_text())
-                if trial.get("expected_gesture") == number:
-                    records.append({**trial, "display_trial": True})
-            self.attempts = sorted(records, key=lambda a: a.get("created_at", a.get("id", "")))
-            self._list_history()
-        except (ValueError, OSError, RuntimeError) as error:
-            self._error(str(error))
-
-    def _list_history(self):
-        self.trace_choice.configure(values=[("试练 · " if a.get("display_trial") else "归档 · " if a.get("archive_id") else "")
-                                           + self._attempt_label(a, i) for i, a in enumerate(self.attempts)])
-        if self.attempts:
-            self._show_attempt(len(self.attempts)-1)
-        else:
-            self.view_mode = "history"
-            self.trace.set_data([])
-            self.trace_meta.set("当前手势没有相应记录")
-
-    def _display_attempt(self, attempt):
-        self.feedback_source = "result"
-        if attempt.get("display_trial") or "intent" in attempt:
-            self._display_trial(attempt); return
-        self.displayed_attempt_id = attempt.get("id")
-        frames = attempt.get("frames", [])
-        filtered = frames if attempt.get("display_v2") or attempt.get("time_estimated") else attempt.get("filtered_frames")
-        self.trace.set_data(frames, used_range=(attempt.get("used_start"), attempt.get("used_end")),
-                            estimated=attempt.get("time_estimated", False), filtered_frames=filtered,
-                            initial_state=attempt.get("initial_state"))
-        duration = (frames[-1]["t_us"]-frames[0]["t_us"])/1e6 if len(frames)>1 else 0
-        mode = {"manual": "手动录制", "auto": "自动录制", "legacy": "历史诊断"}.get(attempt.get("mode"), "录制记录")
-        status = {"saved": "已保存", "preview": "待确认", "rejected": "未收录", "interrupted": "已中断", "cancelled": "已取消", "legacy": "仅供诊断"}.get(attempt.get("status"), "记录")
-        self.trace_meta.set(f"{mode} · {status} · {duration:.2f} 秒 / {len(frames)} 帧\n"
-                            + ("第二版原始信号；可转换后使用新版防抖。" if attempt.get("display_v2") else attempt.get("reason", "")))
-        self._manual_buttons()
+    def _duration(self):
+        return validate_seconds(self.seconds.get())
 
     def _live(self):
         if self.manual_state == "preview" and self.busy == "试练" and self.last_trial:
@@ -371,72 +363,6 @@ class GestureApp(LegacyApp):
         self.displayed_attempt_id = None
         self.trace.set_data(self.live_frames, filtered_frames=self.live_filtered or None,
                             initial_state=self.live_initial, live=True)
-
-    def _train(self):
-        try:
-            directory, target, _, _ = self._settings()
-            seconds = self._duration()
-        except ValueError as error:
-            self._error(str(error)); return
-        self._start("训练", lambda: train_dataset_v3(directory, target, self.cancel, self._emit, max_seconds=seconds))
-
-    def _choose_model(self):
-        chosen = filedialog.askopenfilename(title="选择诊断模型的 training-result.json", filetypes=[("训练结果", "*.json")])
-        if chosen:
-            try:
-                manifest = validate_model_package(Path(chosen))
-                self.diagnostic_path = Path(chosen)
-                self.trial_info.set(f"诊断模型：{self.diagnostic_path.parent.name} · {manifest['preprocess_id']} · 不改变上传选择")
-                self.refresh()
-            except (ValueError, RuntimeError, OSError) as error:
-                self._error(str(error))
-
-    def _trial(self):
-        try:
-            directory, _, host, hostname = self._settings()
-            seconds = self._duration()
-            selected = self.diagnostic_path
-        except (ValueError, OSError, RuntimeError) as error:
-            self._error(str(error))
-            return
-        number = self.selected
-        self.last_trial, self.preview = None, None
-        self.view_mode, self.manual_state = "live", "connecting"
-        self.trace.reset_view()
-        expected_id = (self.capabilities or {}).get("device_id")
-        self.trial_info.set("电脑模型试练 · 正在核对模型和设备")
-
-        def work():
-            cancel = self.cancel
-            self.session = prepare_trial(
-                host, hostname, directory, number, selected, seconds, expected_id, cancel, self._emit,
-                read_capabilities=get_capabilities, session_factory=TrialSession,
-            )
-            return self.session.run(cancel)
-
-        self._start("试练", work)
-
-    @staticmethod
-    def _classification_text(classification):
-        if not classification:
-            return "无分类结果"
-        prediction = classification.get("prediction", classification.get("predicted_class"))
-        score = classification.get("score", classification.get("max_probability"))
-        if prediction is None:
-            return str(classification)
-        label = GESTURES[prediction] if type(prediction) is int and 0 <= prediction < 13 else str(prediction)
-        text = f"{prediction} · {label}" + (f"，分数 {score:.3f}" if isinstance(score, (float, int)) else "")
-        text += "，达到触发条件" if classification.get("accepted") else "，未达到触发条件"
-        top2 = classification.get("top2", [])
-        if len(top2) >= 2:
-            second = top2[1]
-            index = second.get("class")
-            name = GESTURES[index] if type(index) is int and 0 <= index < 13 else str(index)
-            text += f"；第二候选 {name} {second.get('score', 0):.3f}"
-        return text
-
-    def _display_trial(self, record):
-        self._show_trial_result(record)
 
     def _show_trial_result(self, record):
         self.feedback_source = "result"
@@ -496,6 +422,194 @@ class GestureApp(LegacyApp):
             self.trace_meta.set(self.trace_meta.get() + f"\n同模型策略有效试练 {matching['valid_trials']} 次：正确 {counts['correct']}、错认 {counts['wrong']}、拒识 {counts['rejected']}、未截取 {counts['no_segment']}、多段 {counts['multiple']}；数据异常 {counts['invalid']}，取消 {counts['cancelled']}")
         self._manual_buttons()
 
+    @staticmethod
+    def _classification_text(classification):
+        if not classification:
+            return "无分类结果"
+        prediction = classification.get("prediction", classification.get("predicted_class"))
+        score = classification.get("score", classification.get("max_probability"))
+        if prediction is None:
+            return str(classification)
+        label = GESTURES[prediction] if type(prediction) is int and 0 <= prediction < 13 else str(prediction)
+        text = f"{prediction} · {label}" + (f"，分数 {score:.3f}" if isinstance(score, (float, int)) else "")
+        text += "，达到触发条件" if classification.get("accepted") else "，未达到触发条件"
+        top2 = classification.get("top2", [])
+        if len(top2) >= 2:
+            second = top2[1]
+            index = second.get("class")
+            name = GESTURES[index] if type(index) is int and 0 <= index < 13 else str(index)
+            text += f"；第二候选 {name} {second.get('score', 0):.3f}"
+        return text
+
+    def _display_attempt(self, attempt):
+        self.feedback_source = "result"
+        if attempt.get("display_trial") or "intent" in attempt:
+            self._display_trial(attempt); return
+        self.displayed_attempt_id = attempt.get("id")
+        frames = attempt.get("frames", [])
+        filtered = frames if attempt.get("display_v2") or attempt.get("time_estimated") else attempt.get("filtered_frames")
+        self.trace.set_data(frames, used_range=(attempt.get("used_start"), attempt.get("used_end")),
+                            estimated=attempt.get("time_estimated", False), filtered_frames=filtered,
+                            initial_state=attempt.get("initial_state"))
+        duration = (frames[-1]["t_us"]-frames[0]["t_us"])/1e6 if len(frames)>1 else 0
+        mode = {"manual": "手动录制", "auto": "自动录制", "legacy": "历史诊断"}.get(attempt.get("mode"), "录制记录")
+        status = {"saved": "已保存", "preview": "待确认", "rejected": "未收录", "interrupted": "已中断", "cancelled": "已取消", "legacy": "仅供诊断"}.get(attempt.get("status"), "记录")
+        self.trace_meta.set(f"{mode} · {status} · {duration:.2f} 秒 / {len(frames)} 帧\n"
+                            + ("第二版原始信号；可转换后使用新版防抖。" if attempt.get("display_v2") else attempt.get("reason", "")))
+        self._manual_buttons()
+
+    def _error(self, message):
+        self.feedback_source = "result"
+        self.phase.set("操作未完成")
+        self.feedback.set(message)
+        self.feedback_label.configure(style="Error.TLabel")
+        self._log(message)
+        self.log_button.configure(text="▸ 出现错误，查看日志")
+
+    def _manual(self, command):
+        if self.session is None or self.busy not in ("采集", "试练"):
+            return
+        if command in ("begin", "retry"):
+            self.view_mode = "live"
+            self.displayed_attempt_id = None
+            self.trace.reset_view()
+        self.session.command(command)
+
+    def _capture(self, number, recollect=False):
+        try:
+            directory, target, host, hostname = self._settings()
+            seconds = self._duration()
+            if not self.capabilities:
+                raise ValueError("请先检查独立采集通道")
+            if is_v2(directory):
+                raise ValueError("这是第二版目录，请先使用“旧数据转换”，保留原目录")
+        except (ValueError, OSError) as error:
+            self._error(str(error)); return
+        self._select(number)
+        self.feedback_source = None
+        self.live_frames, self.live_filtered, self.preview = [], [], None
+        self.view_mode, self.manual_state = "live", "connecting"
+        self.trace.reset_view()
+        mode = "manual" if self.mode.get() == "手动" else "auto"
+        expected_id = self.capabilities.get("device_id")
+        def work():
+            cancel = self.cancel
+            self.session = prepare_capture(
+                host, hostname, directory, number, target, mode, seconds, expected_id, cancel, self._emit,
+                read_capabilities=get_capabilities, check_capture=check_wand, recollect=recollect,
+                session_factory=CaptureSession,
+            )
+            return self.session.run(cancel)
+
+        self._start("采集", work)
+
+    def _history(self, number):
+        self._select(number)
+        try:
+            directory = self._settings()[0]
+            if data.is_v3(directory):
+                records = data.load_attempts(directory, number)
+            elif is_v2(directory):
+                records = load_v2_attempts(directory, number)
+                for record in records:
+                    record["display_v2"] = True
+            else:
+                records = legacy_attempts(directory, number)
+            for path in sorted((directory/".gesture-trainer/trials").glob("*.json")):
+                trial = json.loads(path.read_text())
+                if trial.get("expected_gesture") == number:
+                    records.append({**trial, "display_trial": True})
+            self.attempts = sorted(records, key=lambda a: a.get("created_at", a.get("id", "")))
+            self._list_history()
+        except (ValueError, OSError, RuntimeError) as error:
+            self._error(str(error))
+
+    def _list_history(self):
+        self.trace_choice.configure(values=[("试练 · " if a.get("display_trial") else "归档 · " if a.get("archive_id") else "")
+                                           + self._attempt_label(a, i) for i, a in enumerate(self.attempts)])
+        if self.attempts:
+            self._show_attempt(len(self.attempts)-1)
+        else:
+            self.view_mode = "history"
+            self.trace.set_data([])
+            self.trace_meta.set("当前手势没有相应记录")
+
+    def _migrate(self):
+        try:
+            source = self._settings()[0]
+            seconds = self._duration()
+        except ValueError as error:
+            self._error(str(error)); return
+        if not is_v2(source):
+            chosen = filedialog.askdirectory(title="选择要转换的第二版数据目录")
+            if not chosen:
+                return
+            source = Path(chosen)
+        parent = DATA_ROOT if BUNDLE else source.parent
+        destination = parent / (source.name + "-smooth-v3-" + datetime.now().strftime("%m%d-%H%M%S"))
+        def work():
+            data.migrate_v2(source, destination, max_seconds=seconds, cancel=self.cancel, emit=self._emit)
+            return str(destination)
+        self._start("旧数据转换", work)
+
+    def _restore(self):
+        try:
+            directory, _, _, _ = self._settings()
+        except ValueError as error:
+            self._error(str(error)); return
+        number = self.selected
+        self._start("恢复归档", lambda: data.restore_gesture(directory, number))
+
+    def _archive_history(self):
+        try:
+            self.attempts = data.load_archived_attempts(self._settings()[0], self.selected)
+            self._list_history()
+        except (ValueError, OSError, RuntimeError) as error:
+            self._error(str(error))
+
+    def _recover(self):
+        try:
+            directory = self._settings()[0]
+        except ValueError as error:
+            self._error(str(error)); return
+        self._start("恢复中断操作", lambda: data.recover_dataset(directory))
+
+    def _trial(self):
+        try:
+            directory, _, host, hostname = self._settings()
+            seconds = self._duration()
+            selected = self.diagnostic_path
+        except (ValueError, OSError, RuntimeError) as error:
+            self._error(str(error))
+            return
+        number = self.selected
+        self.last_trial, self.preview = None, None
+        self.view_mode, self.manual_state = "live", "connecting"
+        self.trace.reset_view()
+        expected_id = (self.capabilities or {}).get("device_id")
+        self.trial_info.set("电脑模型试练 · 正在核对模型和设备")
+
+        def work():
+            cancel = self.cancel
+            self.session = prepare_trial(
+                host, hostname, directory, number, selected, seconds, expected_id, cancel, self._emit,
+                read_capabilities=get_capabilities, session_factory=TrialSession,
+            )
+            return self.session.run(cancel)
+
+        self._start("试练", work)
+
+    def _choose_model(self):
+        chosen = filedialog.askopenfilename(title="选择诊断模型的 training-result.json", filetypes=[("训练结果", "*.json")])
+        if chosen:
+            try:
+                manifest = validate_model_package(Path(chosen))
+                self.diagnostic_path = Path(chosen)
+                self.trial_info.set(f"诊断模型：{self.diagnostic_path.parent.name} · {manifest['preprocess_id']} · 不改变上传选择")
+                self.refresh()
+            except (ValueError, RuntimeError, OSError) as error:
+                self._error(str(error))
+
     def _promote(self):
         trial = self.last_trial
         if not trial:
@@ -532,121 +646,31 @@ class GestureApp(LegacyApp):
                 action()
         ttk.Button(dialog, text="确认并加入训练", command=accept, style="Save.TButton").pack(padx=18, pady=(5, 15))
 
-    def _upload(self):
-        try:
-            directory = self._settings()[0]
-            host = self._settings()[2]
-            seconds = self._duration()
-            result_path, reason = current_model_v3(directory)
-            if not result_path:
-                raise ValueError(reason)
-        except (ValueError, OSError, RuntimeError) as error:
-            self._error(str(error)); return
-        def work():
-            manifest = validate_model_package(result_path)
-            validate_recipe_current(result_path, directory)
-            digest = hashlib.sha256(result_path.read_bytes()).hexdigest()
-            run = make_run_dir(directory, "deployments")
-            firmware = prepare_firmware(FIRMWARE_DIR, result_path, run/"firmware", self.cancel, self._emit, max_seconds=seconds)
-            built = json.loads((firmware.parent/"firmware.json").read_text())
-            verify_built_identity(built, manifest, seconds)
-            def preflight():
-                selected, _ = current_model_v3(directory)
-                if selected != result_path or hashlib.sha256(result_path.read_bytes()).hexdigest() != digest:
-                    raise ValueError("当前训练轮次发生变化，已停止上传")
-                validate_recipe_current(result_path, directory)
-                if validate_model_package(result_path)["model_bundle_sha256"] != manifest["model_bundle_sha256"]:
-                    raise ValueError("模型包已变化，已停止上传")
-                verify_built_identity(json.loads((firmware.parent/"firmware.json").read_text()), manifest, seconds)
-            result = upload_firmware(host, firmware, self.cancel, self._emit, preflight=preflight,
-                                     expected_firmware_sha256=built["firmware_sha256"])
-            result.update(expected_bundle=manifest["model_bundle_sha256"], expected_seconds=seconds,
-                          expected_inference_seconds=seconds)
-            return result
-        self._start("上传", work)
+    def _raw_toggle(self):
+        self.trace.show_raw = self.show_raw.get()
+        self.trace.draw()
 
-    def _bootstrap(self):
-        try:
-            directory, _, host, _ = self._settings()
-            seconds = self._duration()
-        except (ValueError, OSError) as error:
-            self._error(str(error)); return
-        def work():
-            try:
-                caps = get_capabilities(host)
-            except LegacyFirmwareError:
-                caps = None
-            path = None if caps is None else preservation_model(caps, [directory, DATA_ROOT], FIRMWARE_DIR)
-            expected = caps.get("model_bundle_sha256") if caps else None
-            package = validate_model_package(path) if path else source_model_identity(FIRMWARE_DIR)
-            def check_identity():
-                try:
-                    current = get_capabilities(host)
-                except LegacyFirmwareError:
-                    if caps is None:
-                        return
-                    raise ValueError("设备身份已改变")
-                if caps is None or current.get("model_bundle_sha256") != expected:
-                    raise ValueError("设备模型身份已改变，停止更新")
-            check_identity()
-            run = make_run_dir(directory, "capture-support")
-            firmware = prepare_firmware(FIRMWARE_DIR, path, run/"firmware", self.cancel, self._emit,
-                                        max_seconds=seconds, preserve_model=path is not None)
-            built = json.loads((firmware.parent/"firmware.json").read_text())
-            verify_built_identity(built, package, seconds)
-            check_identity()
-            if caps is None:
-                # Old firmware cannot prove which weights it has. Make the
-                # built-in installation explicit only after the image exists.
-                decision, reply = threading.Event(), {}
-                self._emit("confirm_builtin", decision=decision, reply=reply,
-                           message="旧固件无法报告现有模型身份。本次将安装工程内置模型和第三版采集通道，不能保证保留旧自训练模型。\n\n"
-                                   + f"已生成固件：{firmware}\n采集上限：{seconds:g} 秒；内置识别保留原时长。\n\n确认安装这份内置模型固件？")
-                while not decision.wait(.1):
-                    if self.cancel.is_set():
-                        raise ValueError("安装已取消，固件保留但未上传")
-                if not reply.get("accepted"):
-                    raise ValueError("已取消安装内置模型；固件保留但未上传")
-                check_identity()
-            # Once OTA takes over, normal capabilities disappear. The package
-            # and firmware hashes are rechecked by the uploader before writing.
-            def package_check():
-                if path and validate_model_package(path)["model_bundle_sha256"] != expected:
-                    raise ValueError("本地模型备份已变化，停止写入")
-                if path is None and source_model_identity(FIRMWARE_DIR)["model_bundle_sha256"] != built["model_bundle_sha256"]:
-                    raise ValueError("内置模型源码已变化，停止写入")
-                verify_built_identity(json.loads((firmware.parent/"firmware.json").read_text()), package, seconds)
-            result = upload_firmware(host, firmware, self.cancel, self._emit, preflight=package_check,
-                                     expected_firmware_sha256=built["firmware_sha256"])
-            result["expected_bundle"] = built["model_bundle_sha256"]
-            result["expected_seconds"] = seconds
-            result["expected_inference_seconds"] = seconds if path else 1
-            return result
-        self._start("更新采集支持", work)
+    def _recollect(self, number):
+        self._capture(number, recollect=True)
 
-    def _apply_check_result(self, value):
-        self.connection_mode, self.capability_status = value["mode"], value.get("capability_status", "unknown")
-        self.capabilities = value.get("capabilities") if value.get("capture") else None
-        self.connection.set(f"网页 {'✓' if value['web'] else '×'} · 采集 {'✓' if value.get('capture') else '待检查'}")
-        self.phase.set("采集通道就绪" if value.get("capture") else "请查看连接说明")
-        self.feedback.set(value["details"]); self._log(value["details"])
-        if self.expected_install and self.capabilities:
-            expected, actual = self.expected_install, self.capabilities
-            matched = (actual.get("model_bundle_sha256") == expected["expected_bundle"]
-                       and (not expected.get("expected_device_id") or actual.get("device_id")==expected["expected_device_id"])
-                       and (not expected.get("expected_network_version") or actual.get("network_version")==expected["expected_network_version"])
-                       and (not expected.get("expected_runtime_version") or actual.get("runtime_version")==expected["expected_runtime_version"])
-                       and actual.get("capture_max_motion_ms") == round(expected["expected_seconds"]*1000)
-                       and actual.get("inference_max_motion_ms") == round(expected["expected_inference_seconds"]*1000)
-                       and (not expected.get("expected_pov_library")
-                            or actual.get("pov_library_sha256") == expected["expected_pov_library"]))
-            components = "模型、光绘库和时长" if expected.get("expected_pov_library") else "模型身份和时长"
-            if expected.get("expected_runtime_version"):
-                components += "、4.3 运行接口"
-            self.phase.set(components + "核对通过 · 实物效果待验收" if matched else components + "与本次上传目标不符，请查看详情")
-            self._log("上传后" + components + "核对：" + str(matched))
-            if matched:
-                self.expected_install = None
+    def _directory_changed(self, *_):
+        if not self.busy:
+            self.feedback_source = None
+            self.last_trial = None
+            self.live_frames, self.live_filtered, self.live_initial = [], [], None
+            self.displayed_attempt_id = None
+            self.attempts, self.attempt_index, self.preview = [], -1, None
+            self.trace_choice.configure(values=())
+            self.trace_choice.set("")
+            self.trace.set_data([])
+        self._schedule_refresh()
+
+    def _space(self, event):
+        if event.widget.winfo_class() in ("Entry", "TEntry", "TSpinbox", "TCombobox", "Text", "TCheckbutton", "Checkbutton", "TButton", "Button"):
+            return
+        if self.busy in ("采集", "试练") and self.manual_state in ("ready", "recording"):
+            self._manual("end" if self.manual_state == "recording" else "begin")
+            return "break"
 
     def _poll(self):
         latest = None
@@ -660,10 +684,6 @@ class GestureApp(LegacyApp):
                 self._display_trial(payload["result"])
             elif event == "trial_context":
                 self.trial_info.set(payload["message"])
-            elif event == "confirm_builtin":
-                payload["reply"]["accepted"] = bool(not self.cancel.is_set() and messagebox.askyesno(
-                    "确认安装内置模型", payload["message"], parent=self.root))
-                payload["decision"].set()
             elif event == "preview":
                 self.preview = payload["attempt"]
                 if self.busy != "试练":
@@ -716,22 +736,11 @@ class GestureApp(LegacyApp):
                     else:
                         self.pending_action = None
                         self._error(payload["message"])
-                elif name == "检查":
-                    self._apply_check_result(payload["result"])
                 elif name == "旧数据转换":
                     self.directory.set(payload["result"])
                     self.phase.set("已生成独立第三版数据，原目录保留")
                 elif name == "训练":
                     self.phase.set("训练完成，可先进行识别试练")
-                elif name in ("上传", "更新采集支持", "升级网络", "光绘上传"):
-                    result = payload["result"]
-                    self.expected_install = result if result.get("expected_bundle") else None
-                    self.capabilities = None
-                    self.connection_mode = self.capability_status = "unknown"
-                    self.connection.set("上传后请重新检查")
-                    self.phase.set("上传成功 · 正常控制台已恢复" if result.get("reconnected") else "上传成功 · 正常启动待确认")
-                    self.feedback.set("重新检查设备模型身份与时长。若地址已变化，请点击「查找魔杖」。")
-                    self._log(str(result))
                 elif name == "试练":
                     if self.last_trial:
                         self._display_trial(self.last_trial)
@@ -740,16 +749,173 @@ class GestureApp(LegacyApp):
                     self._history(self.selected)
                 self.refresh()
                 if self.closing:
-                    self._destroy(); return
+                    return
                 if self.pending_action:
                     action, self.pending_action = self.pending_action, None
                     self.root.after(0, action)
+
         if latest and self.view_mode == "live":
             self.trace.set_data(self.live_frames, filtered_frames=self.live_filtered or None,
                                 initial_state=self.live_initial, live=True)
             self.trace_meta.set(f"实时 · {len(self.live_frames)} 帧 · 处理后信号；缺口不会补线")
         self.root.after(50, self._poll)
 
-    def _error(self, message):
-        self.feedback_source = "result"
-        super()._error(message)
+    def _load_guide(self):
+        self.source_image = self.crop_image = self.display_image = None
+        self.guide_key = None
+        try:
+            self.source_image = tk.PhotoImage(file=str(DEFAULT_ORIGINAL_DIR / "手势图解.png"))
+        except tk.TclError:
+            pass
+
+    def _draw_guide(self):
+        width, height = self.guide.winfo_width(), self.guide.winfo_height()
+        if width < 10 or height < 10 or self.source_image is None:
+            return
+        key = self.selected, width, height
+        if key == self.guide_key:
+            return
+        self.guide_key = key
+        x0, y0, x1, y1 = GUIDE_REGIONS[self.selected]
+        self.crop_image = tk.PhotoImage(width=x1-x0, height=y1-y0)
+        self.crop_image.tk.call(self.crop_image, "copy", self.source_image, "-from", x0, y0, x1, y1, "-to", 0, 0)
+        ratio = min((width-20)/(x1-x0), (height-10)/(y1-y0), 1.6)
+        self.display_image = self.crop_image.zoom(max(1, int(ratio*10))).subsample(10)
+        self.guide.delete("all")
+        self.guide.create_image(width/2, height/2, image=self.display_image)
+
+    def _toggle_reference(self):
+        self.reference_visible = not self.reference_visible
+        if self.reference_visible:
+            self.reference_frame.grid(row=1, column=0, sticky="ew", pady=5)
+            self.reference_button.configure(text="▾ 收起参考")
+        else:
+            self.reference_frame.grid_remove()
+            self.reference_button.configure(text="▸ 动作参考")
+
+    def _select(self, number):
+        if self.busy and number != self.selected:
+            return
+        changed = number != self.selected
+        self.selected = number
+        self.title.set(f"当前手势：{number} · {GESTURES[number]}")
+        self.instruction.set(GUIDE_TEXT[number])
+        for i, label in enumerate(self.row_labels):
+            label.configure(style="Selected.TLabel" if i == number else "Card.TLabel")
+        if changed and not self.busy:
+            self.attempts, self.attempt_index = [], -1
+            self.trace_choice.configure(values=())
+            self.trace_choice.set("")
+            self.trace.set_data([])
+            self.trace_meta.set("点击当前轨迹，可回看本手势已保存和未保存的记录")
+        self._update_counter()
+        self._draw_guide()
+
+    @staticmethod
+    def _attempt_label(attempt, index):
+        status = attempt.get("status")
+        if status == "saved":
+            return f"✓ 已保存第 {attempt.get('row', '?')} 条"
+        if status == "legacy":
+            return f"历史诊断 {index+1} · {attempt.get('created_at', '')}"
+        return f"尝试 {index+1} · " + {"preview": "待保存", "rejected": "未收录", "interrupted": "已中断"}.get(status, str(status))
+
+    def _show_attempt(self, index):
+        if not 0 <= index < len(self.attempts):
+            return
+        self.attempt_index, self.view_mode = index, "history"
+        attempt = self.attempts[index]
+        self.trace_choice.current(index)
+        self._display_attempt(attempt)
+
+    def _move_attempt(self, delta):
+        self._show_attempt(self.attempt_index+delta)
+
+    def _settings(self):
+        value = self.directory.get().strip()
+        if not value:
+            raise ValueError("请选择本轮手势目录")
+        directory = round_directory(value)
+        target = int(self.target.get())
+        if target < 1:
+            raise ValueError("采集次数必须是正整数")
+        host = self.host.get().strip()
+        parts = urlsplit(host if "://" in host else "http://"+host)
+        if parts.scheme != "http" or not parts.hostname or parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError("魔杖地址请填写 IP、主机名或 http:// 地址，不要带网页路径")
+        return directory, target, host, parts.hostname
+
+    def _schedule_refresh(self, *_):
+        if self.busy:
+            return
+        if self.refresh_timer:
+            self.root.after_cancel(self.refresh_timer)
+        self.refresh_timer = self.root.after(250, self.refresh)
+
+    def _focus_refresh(self, event):
+        if event.widget is self.root and not self.busy:
+            self._schedule_refresh()
+
+    def _update_counter(self):
+        status = self.statuses.get(self.selected)
+        self.counter.set(f"已保存 {status.count if status else 0} / {self.target.get()}")
+
+    def _stop(self):
+        if self.busy and not self.critical:
+            self.cancel.set()
+            self.phase.set("正在停止；已成功保存的样本会保留")
+            self.stop_button.configure(state="disabled")
+
+    def _log(self, message):
+        text = f"[{datetime.now():%H:%M:%S}] {message}\n"
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text)
+        if int(self.log_text.index("end-1c").split(".")[0]) > 1500:
+            self.log_text.delete("1.0", "300.0")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+        if self.session_log:
+            try:
+                with self.session_log.open("a", encoding="utf-8") as stream:
+                    stream.write(text)
+            except OSError:
+                self.log_button.configure(text="▸ 日志写入失败，查看详情")
+
+    def _toggle_log(self):
+        self.log_visible = not self.log_visible
+        if self.log_visible:
+            self.log_frame.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+            self.log_button.configure(text="▾ 收起日志")
+            self.root.geometry(f"{self.root.winfo_width()}x{min(self.root.winfo_screenheight()-70, 1000)}")
+        else:
+            self.log_frame.grid_remove()
+            self.log_button.configure(text="▸ 详细日志")
+            self.root.geometry(f"{self.root.winfo_width()}x900")
+
+    def _browse(self):
+        choose_directory(self.root, self.directory, "选择本轮手势目录")
+
+    def _start(self, name, operation):
+        if self._finder or self._v4_busy or self._view_thread is not None:
+            self._error("请先完成设备操作或关闭“查看运动数据”。")
+            return
+        if self.busy:
+            return
+        try:
+            directory, _, _, _ = self._settings()
+            logs = directory / ".gesture-trainer/logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            self.session_log = logs / f"gui-{datetime.now():%Y%m%d-%H%M%S-%f}.log"
+        except (ValueError, OSError) as error:
+            self._error(str(error))
+            return
+        self.cancel = threading.Event()
+        self.busy, self.critical = name, False
+        self.phase.set(f"正在{name}…")
+        self._log(f"开始{name}")
+        self.refresh()
+        if name != "采集":
+            self.progress.set(0)
+            self.progressbar.configure(mode="indeterminate")
+            self.progressbar.start(20)
+        self.worker = start_capture_job(name, operation, self.cancel, self._emit)

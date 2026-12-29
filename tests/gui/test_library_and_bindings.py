@@ -1,30 +1,26 @@
 """Actual hidden Tk, local stores and explicit fake devices. No wand traffic."""
-from tests.fixtures.device import FakeDevice
 from copy import deepcopy
 import gc
 from pathlib import Path
-import sys
 import tempfile
-import hashlib
 import threading
 import time
 import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from console.ui.pages import training as gui_v3
 from console.training import training_recipe
 from tests.fixtures.training import defaults
-from console.ui.pages import workspace as gui_v4
+from console.ui.pages.control_center import GestureApp
+from console.ui.components.pov_preview import PovPreview
+from tkinter import messagebox, simpledialog
+from console.bindings.effects import THEME_IDS
+from tests.fixtures.device import Sim44
 from console.device import wand_discovery as discovery
-from console.ui.pages import capture as main
-from console.firmware import deployment
 from console.bindings import pov_library as pov
-from console.device.device_client import DeviceError, UnsupportedDevice
-from console.bindings.effects import LIGHTS, default_params, editable_params
+from console.bindings.effects import LIGHTS
 from tests.fixtures.device import bindings
 from tests.fixtures.device import state, settings
-from tests.fixtures.device import network, history
 
 
 
@@ -43,14 +39,11 @@ class GuiV4Tests(unittest.TestCase):
         self.root=tk.Tk();self.root.withdraw()
         self.errors=[]
         self.root.report_callback_exception=lambda *e:self.errors.append(e)
-        self.device=FakeDevice()
-        self.deployments=[]
-        def deploy(*args,**kwargs):
-            self.deployments.append((args,kwargs))
-            return {"uploaded":True,"reconnected":False}
-        with patch.object(main,"DEFAULT_DATA_DIR",self.directory),patch.object(gui_v3,"DEFAULT_DIRECTORY",self.directory):
-            self.app=gui_v4.GestureApp(self.root,client_factory=lambda _host:self.device,deploy_callback=deploy,
-                                       history_path=self.directory.parent/"last-wand.json")
+        self.device = Sim44()
+        self.deployments = []
+        self.app = GestureApp(self.root, client_factory=lambda _host: self.device, directory=self.directory,
+                              storage=self.directory.parent / "profile",
+                              history_path=self.directory.parent / "last-wand.json")
         self.app.sound_enabled.set(False)
         self.addCleanup(self.destroy)
     def destroy(self):
@@ -67,9 +60,11 @@ class GuiV4Tests(unittest.TestCase):
         self.assertTrue(predicate(),self.app.device_status.get())
         self.assertEqual(self.errors,[])
     def read(self):
-        self.app._read_device();self.pump(lambda:not self.app._v4_busy)
+        self.app._apply_device(dict(state=self.device.state(), settings=self.device.settings(), caps=self.device.caps))
     def read_bindings(self):
-        self.app._read_bindings();self.pump(lambda:not self.app._v4_busy)
+        self.read()
+        self.app._read_bindings()
+        self.pump(lambda: not self.app._v4_busy and self.app.draft is not None)
 
     def show_page(self, name, subpage=None):
         self.root.geometry("1150x850+10000+10000")
@@ -96,31 +91,35 @@ class GuiV4Tests(unittest.TestCase):
         from tests.fixtures.device import Simulated
         sim=Simulated()
         sim.count=3
-        self.device.request=sim.request
-        self.show_page("手势效果")
+        self.device.sim = sim
+        self.show_page("手势与效果")
         self.read_bindings()
         a=self.app
         self.pump(lambda:len(a.runtime.feed.rows)==3)
         for size in ("1150x850","1440x980"):
             self.root.geometry(size+"+10000+10000")
             self.root.update()
-            self.assert_visible(a.stop_effect,a.preview_device,*a.trigger_buttons)
+            self.assert_visible(a.global_stop,a.preview_device,*a.trigger_buttons)
         self.assertFalse(sim.actions)
         for i,button in enumerate(a.trigger_buttons):
-            button.invoke()
-            button.invoke()
+            with patch.object(messagebox, "askyesno", return_value=True):
+                button.invoke()
+                button.invoke()
             self.pump(lambda:not a._v4_busy)
             self.assertEqual(len(sim.actions),i+1)
             self.assertEqual(sim.actions[-1][1]["gesture"],i)
             self.assertNotIn("binding",sim.actions[-1][1])
         a.binding_parameter.set("new_event")
-        a.preview_device.invoke()
+        with patch.object(messagebox, "askyesno", return_value=True):
+            a.preview_device.invoke()
         self.pump(lambda:not a._v4_busy)
         self.assertEqual(sim.actions[-1][0],"/api/gestures/preview")
         self.assertEqual(sim.actions[-1][1]["binding"]["function"]["parameter"],"new_event")
-        self.assertEqual(a._bindings["bindings"][0]["function"]["parameter"],"wand_0")
+        self.assertEqual(a._saved_rows[0]["function"]["parameter"], "wand_0")
         self.assertFalse(self.device.writes)
         self.show_page("运行日志")
+        a.log_tabs.select(1)
+        self.root.update()
         self.assert_visible(a.runtime.tree,a.runtime.details,a.runtime.stop)
         a.runtime.pause()
         sim.count=8
@@ -150,20 +149,21 @@ class GuiV4Tests(unittest.TestCase):
         self.assertEqual(sim.count,8)
 
     def test_runtime_legacy_device_has_no_external_fallback(self):
+        self.device.caps["runtime_version"] = 0
         self.read_bindings()
         self.assertTrue(self.app.preview_device.instate(["disabled"]))
-        self.assertIn("4.3",self.app.runtime.summary.get())
+        self.assertFalse(self.app._runtime_supported)
         self.app._perform("trigger",0)
         self.assertFalse(self.device.writes)
 
     def test_all_themes_autoplay_on_both_pages_with_visible_pixels_and_no_writes(self):
         a = self.app
-        self.show_page("灯光光绘", 0)
+        self.show_page("灯光与光绘", 0)
         for binding, preview in ((False, a.theme_preview), (True, a.binding_theme)):
             if binding:
-                self.show_page("手势效果")
+                self.show_page("手势与效果")
                 self.read_bindings()
-            for index, kind in enumerate(gui_v4.THEME_IDS):
+            for index, kind in enumerate(THEME_IDS):
                 with self.subTest(binding=binding, kind=kind):
                     if binding:
                         combo = a.binding_controls[1]
@@ -175,7 +175,7 @@ class GuiV4Tests(unittest.TestCase):
                         a.theme_list.event_generate("<<ListboxSelect>>")
                     self.root.update()
                     self.assert_visible(preview.canvas, preview.pause_button, preview.replay_button,
-                                        a.binding_apply_button if binding else a.theme_save_button)
+                                        a.preview_device if binding else a.theme_save_button)
                     self.assertEqual(preview.kind, kind)
                     self.assertIsNotNone(preview.timer)
                     leds = preview.canvas.find_withtag("led")
@@ -199,14 +199,14 @@ class GuiV4Tests(unittest.TestCase):
             self.pump(lambda: not preview.canvas.find_withtag("led"))
             values["brightness"].set("25")
             self.pump(lambda: preview.timer is not None)
-            self.show_page("采集训练")
+            self.show_page("手势训练")
             self.assertIsNone(preview.timer)
         self.assertFalse(self.directory.exists())
         self.assertFalse(self.device.writes or self.deployments)
 
     def test_names_preview_both_sizes_pause_on_leave_and_calibration_is_local(self):
         a = self.app
-        self.show_page("灯光光绘", 1)
+        self.show_page("灯光与光绘", 1)
         preview = a.pov_preview
         self.assertEqual(preview.asset["name"], "Nox")
         self.assertEqual(preview.duration_ms, 1280)
@@ -237,7 +237,7 @@ class GuiV4Tests(unittest.TestCase):
         a._calibrate()
         self.root.update()
         dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
-        calibration = next(w for w in dialog.winfo_children() if isinstance(w, gui_v4.PovPreview))
+        calibration = next(w for w in dialog.winfo_children() if isinstance(w, PovPreview))
         self.assertTrue(calibration.final_canvas.find_withtag("final_image"))
         self.assertEqual(calibration.asset["source"]["text"], "F12")
         dialog.destroy()
@@ -246,7 +246,7 @@ class GuiV4Tests(unittest.TestCase):
 
     def test_draft_validation_and_explicit_save_use_latest_text_and_options(self):
         a = self.app
-        self.show_page("灯光光绘", 1)
+        self.show_page("灯光与光绘", 1)
         a.pov_text.set("F")
         a.pov_text.set("F12")
         a.pov_color.set("#00ff00")
@@ -270,13 +270,13 @@ class GuiV4Tests(unittest.TestCase):
         self.assertFalse(self.directory.exists())
         draft = deepcopy(a.draft_asset)
         a.pov_add_button.invoke()
-        self.assertEqual(pov.load_library(self.directory/".gesture-trainer/pov-library.json")["assets"][-1], draft)
+        self.assertEqual(pov.load_library(a._pov_path())["assets"][-1], draft)
         self.assertIsNone(a.draft_asset)
         self.assertFalse(self.device.writes or self.deployments)
 
     def test_binding_preview_matches_hash_brightness_and_direction_or_reports_missing(self):
         a = self.app
-        self.show_page("手势效果")
+        self.show_page("手势与效果")
         self.read_bindings()
         a.binding_light.set("光绘")
         a._effect_changed()
@@ -293,7 +293,7 @@ class GuiV4Tests(unittest.TestCase):
             self.root.geometry(size+"+10000+10000")
             self.root.update()
             self.assert_visible(preview.final_canvas, preview.motion_canvas, preview.play_button,
-                                a.binding_apply_button, a.reverse_button, a.binding_guide,*a.trigger_buttons)
+                                a.preview_device, a.reverse_button, a.binding_guide,*a.trigger_buttons)
         a._device_pov_assets[-1]["sha256"] = "0"*64
         a._pov_binding_changed()
         self.pump(lambda:"没有匹配" in a.binding_preview_status.get())
@@ -304,9 +304,10 @@ class GuiV4Tests(unittest.TestCase):
     def test_color_template_uses_all_thirteen_once_and_keeps_device_preview_exact(self):
         old=pov.mono_library()
         self.device.pov_catalog=lambda:dict(assets=[{k:v for k,v in a.items() if k!='pixels'} for a in old['assets']])
-        self.show_page("手势效果")
+        self.show_page("手势与效果")
         self.read_bindings()
-        self.app.color_bindings_button.invoke()
+        with patch.object(messagebox, "askyesno", return_value=True):
+            self.app.color_bindings_button.invoke()
         self.root.update()
         rows=self.app._bindings['bindings']
         self.assertTrue(all(row["enabled"] and row['function']==dict(type='none',parameter='') for row in rows))
@@ -337,7 +338,7 @@ class GuiV4Tests(unittest.TestCase):
 
     def test_slow_draft_cannot_replace_later_library_selection(self):
         a = self.app
-        self.show_page("灯光光绘", 1)
+        self.show_page("灯光与光绘", 1)
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
         make, send = pov.make_text_asset, a._put_v4
         def delayed(*args, **kwargs):
@@ -361,50 +362,16 @@ class GuiV4Tests(unittest.TestCase):
         self.assertTrue(a.pov_add_button.instate(("disabled",)))
         self.assertFalse(self.directory.exists())
 
-    def test_five_pages_preserve_capture_and_start_without_writing_device(self):
-        self.assertEqual(self.root.title(), "魔杖工具 · 4.3")
-        self.assertEqual(self.app.heading_label.cget("text"), self.root.title())
-        self.assertIn("手势效果", self.app.heading_hint.cget("text"))
-        self.assertEqual(self.app.binding_tree["columns"], ("enabled", "function", "light", "trigger"))
-        self.assertEqual([self.app.notebook.tab(tab,"text") for tab in self.app.notebook.tabs()], ["采集训练","手势效果","灯光光绘","魔杖配置","运行日志"])
-        self.assertEqual(len(self.app.capture_buttons),13)
-        self.assertEqual(self.device.writes,[])
-        self.assertEqual(self.app.pov_list.size(),5)
-        self.assertFalse(self.directory.exists())
-        self.assertTrue(self.app.recognition_switch.instate(("disabled",)))
 
     def discovered(self, wand, revision=None):
         summary = dict(mode="normal", web=True, tcp=True, control=True, capture=True, details="checked",
                        capabilities=dict(device_id=wand.device_id), capability_status="supported")
         return discovery.Checked(wand, summary, dict(state=state(),settings=settings()), revision)
 
-    def test_find_click_only_and_one_device_updates_both_pages(self):
-        a = self.app
-        wand = discovery.Wand("192.168.3.25","wand-caf123.local","abcdef123456","sta","personal",-64,2,3,4)
-        with patch.object(discovery,"discover",return_value=discovery.SearchResult((wand,))) as search, \
-             patch.object(discovery,"verify",return_value=self.discovered(wand)) as verify:
-            self.show_page("采集训练")
-            self.assert_visible(a.find_button,a.host_entry,a.check_button)
-            self.show_page("魔杖配置")
-            a.host.set("192.168.4.1")
-            self.root.update()
-            search.assert_not_called()
-            self.assert_visible(a.config_find_button,a.config_host_entry,a.state_read_button)
-            a.config_find_button.invoke()
-            self.pump(lambda:a._finder is None)
-            search.assert_called_once()
-            verify.assert_called_once()
-            self.assertEqual(a.config_host_entry.get(),wand.ip)
-            self.assertEqual(a.host_entry.get(),wand.ip)
-            self.assertEqual(a.capabilities["device_id"],wand.device_id)
-            self.assertIn("个人模型",a.device_identity.get())
-            self.assertIn("控制 ✓",a.connection.get())
-            self.assertEqual(discovery.load_last(a._history_path).ip,wand.ip)
-            self.assertEqual(self.device.writes,[])
 
     def test_find_multiple_never_preselects_even_remembered_and_rechecks_choice(self):
         a = self.app
-        self.show_page("采集训练")
+        self.show_page("手势训练")
         first = discovery.Wand("192.0.2.3","a-010203.local","123456abcdef")
         second = discovery.Wand("192.0.2.5","b-112233.local","abcdef123456")
         discovery.remember(first,a._history_path)
@@ -429,7 +396,7 @@ class GuiV4Tests(unittest.TestCase):
             self.assertIsNone(a._finder)
 
     def test_find_cancel_ignores_late_result_and_does_not_stop_logging(self):
-        self.show_page("采集训练")
+        self.show_page("手势训练")
         a=self.app
         pending,worker_done=threading.Event(),threading.Event()
         def slow(stop,*args,**kwargs):
@@ -441,7 +408,7 @@ class GuiV4Tests(unittest.TestCase):
         with patch.object(discovery,"discover",side_effect=slow) as search, patch.object(discovery,"verify") as verify:
             a.find_button.invoke()
             self.pump(pending.is_set)
-            a.config_find_button.invoke()
+            a.find_button.invoke()
             self.assertFalse(a._log_cancel.is_set())
             a._finder.cancel_button.invoke()
             self.pump(worker_done.is_set)
@@ -451,174 +418,29 @@ class GuiV4Tests(unittest.TestCase):
             search.assert_called_once()
             verify.assert_not_called()
 
-    def test_find_preserves_applied_and_unapplied_edits_on_ip_change_and_blocks_conflict(self):
-        self.show_page("采集训练")
-        self.read_bindings()
-        a=self.app
-        a.binding_parameter.set("edited")
-        a._apply_binding()
-        self.root.update()
-        a.binding_parameter.set("still_typing")
-        draft=deepcopy(a._bindings)
-        for revision,blocked in [(8,False),(9,True),(None,True)]:
-            wand=discovery.Wand("192.0.2."+str(4+(revision or 0)),device_id=a._binding_id)
-            with patch.object(discovery,"discover",return_value=discovery.SearchResult((wand,))), \
-                 patch.object(discovery,"verify",return_value=self.discovered(wand,revision)) as verify:
-                a.find_button.invoke()
-                self.pump(lambda:a._finder is None)
-                self.assertTrue(verify.call_args.kwargs["check_revision"])
-                self.assertEqual(a.host.get(),wand.ip)
-                self.assertEqual(a._bindings,draft)
-                self.assertEqual(a.binding_parameter.get(),"still_typing")
-                self.assertTrue(a._binding_dirty)
-                self.assertEqual(a.bindings_save_button.instate(("disabled",)),blocked)
-        a._save_bindings()
-        self.assertFalse(self.device.writes)
 
-    def test_find_switch_requires_confirmation_for_unapplied_edit(self):
-        self.show_page("采集训练")
-        self.read_bindings()
-        a=self.app
-        a.binding_parameter.set("in_progress")
-        previous=a.host.get()
-        new=discovery.Wand("192.0.2.7",device_id="123456789abc")
-        with patch.object(discovery,"discover",return_value=discovery.SearchResult((new,))), \
-             patch.object(discovery,"verify",return_value=self.discovered(new)), \
-             patch.object(gui_v4.messagebox,"askyesno",side_effect=[False,True]) as confirm:
-            a.find_button.invoke()
-            self.pump(lambda:a._finder is None)
-            self.assertEqual(confirm.call_count,1)
-            self.assertEqual(a.host.get(),previous)
-            self.assertEqual(a.binding_parameter.get(),"in_progress")
-            self.assertFalse(a._log_cancel.is_set())
-            a.find_button.invoke()
-            self.pump(lambda:a._finder is None)
-            self.assertEqual(confirm.call_count,2)
-            self.assertEqual(a.host.get(),new.ip)
-            self.assertTrue(a._log_cancel.is_set())
-            self.assertIsNone(a._bindings)
-            self.assertEqual(a.binding_parameter.get(),"")
-            self.assertFalse(self.device.writes)
 
-    def test_find_no_results_manual_entry_and_ota_do_not_issue_normal_commands(self):
-        self.show_page("魔杖配置")
-        a=self.app
-        before=a.host.get()
-        with patch.object(discovery,"discover",return_value=discovery.SearchResult((),"Avahi 暂不可用")):
-            a.config_find_button.invoke()
-            f=a._finder
-            self.pump(lambda: "Avahi" in f.detail.cget("text"))
-            self.assertTrue(f.manual_button.winfo_ismapped())
-            f.manual_button.invoke()
-            self.assertEqual(a.host.get(),before)
-            self.assertTrue(a.config_host_entry.selection_present())
-        ota=discovery.Wand(discovery.AP_IP,device_id="123456789abc",mode="ota")
-        with patch.object(discovery,"discover",return_value=discovery.SearchResult((ota,))), \
-             patch.object(discovery,"probe",return_value=ota),patch.object(a,"_read_device") as read:
-            a.config_find_button.invoke()
-            self.pump(lambda:a._finder is None)
-            self.assertEqual(a.connection_mode,"ota")
-            self.assertIn("OTA",a.device_status.get())
-            self.assertTrue(a.legacy_upgrade_button.instate(("disabled",)))
-            self.assertIsNone(a.capabilities)
-            read.assert_not_called()
 
-    def test_find_buttons_are_locked_during_conflicting_operations(self):
-        a=self.app
-        with patch.object(discovery,"discover") as search:
-            for field,value in (("busy","采集"),("busy","试练"),("busy","升级网络"),
-                                ("critical",True),("_v4_busy",True),("_view_thread",object())):
-                with patch.object(a,field,value):
-                    a._refresh_v4()
-                    for b in (a.find_button,a.config_find_button):
-                        self.assertTrue(b.instate(("disabled",)))
-                        b.invoke()
-            search.assert_not_called()
 
-    def test_find_reused_ip_stops_binding_and_settings_writes(self):
-        self.read_bindings()
-        a=self.app
-        a.binding_parameter.set("edited")
-        a._apply_binding()
-        self.device.request=lambda *args: dict(device_id="ffffffffffff")
-        a._save_bindings()
-        self.pump(lambda:not a._v4_busy)
-        self.assertEqual(self.device.writes,[])
-        self.assertTrue(a._binding_dirty)
-        self.assertIn("重新查找",a.device_status.get())
-        self.read()
-        a.recognition_switch.invoke()
-        self.pump(lambda:not a._v4_busy)
-        self.assertEqual(self.device.writes,[])
-        self.assertIn("重新查找",a.device_status.get())
 
-    def test_network_events_export_retains_boot_and_excludes_private_fields(self):
-        self.show_page("魔杖配置")
-        a=self.app
-        panel=a.network_panel
-        self.read()
-        for size in ("1150x850","1440x980"):
-            self.root.geometry(size+"+10000+10000")
-            panel.history_button.invoke()
-            self.pump(lambda:not a._v4_busy)
-            self.assert_visible(panel.measure_button,panel.export_button,panel.tree)
-            self.assertEqual(len(panel.tree.get_children()),4)
-        self.assertIn("信标超时",panel.detail.cget("text"))
-        self.device.network_status=lambda:dict(network("ap"),boot_id=43)
-        panel.refresh_button.invoke()
-        self.pump(lambda:not a._v4_busy)
-        self.assertIn("家庭 Wi-Fi 已停用",panel.detail.cget("text"))
-        self.assertFalse(panel.tree.get_children())
-        path=self.directory.parent/"network.json"
-        with patch.object(gui_v4.filedialog,"asksaveasfilename",return_value=str(path)):
-            panel.export_button.invoke()
-        content=path.read_text()
-        self.assertNotIn("not-for-export",content)
-        report=gui_v4.json.loads(content)
-        self.assertEqual(report["capabilities"]["capture_port"],8081)
-        self.assertEqual([e["boot_id"] for e in report["events"]],[42]*4)
-        self.assertFalse(self.device.writes or self.deployments)
 
-    def test_http_work_does_not_block_tk_and_setting_uses_readback(self):
-        self.device.block=threading.Event()
-        self.app._read_device()
-        heartbeats=[];self.root.after(20,lambda:heartbeats.append(1))
-        self.pump(lambda:bool(heartbeats))
-        self.assertTrue(self.app._v4_busy)
-        self.device.block.set();self.pump(lambda:not self.app._v4_busy)
-        self.assertTrue(self.app.recognition_enabled.get())
-        self.app.recognition_switch.invoke()
-        self.pump(lambda:not self.app._v4_busy)
-        self.assertEqual(self.device.writes,[(False,True,2)])
-        self.assertFalse(self.app.recognition_enabled.get())
-        self.assertIn("已停止",self.app.device_status.get())
 
-    def test_legacy_failure_disables_v4_only_and_uncertain_write_is_not_retried(self):
-        self.device.failure=UnsupportedDevice("需要第四版")
-        self.read()
-        self.assertFalse(self.app._v4_supported)
-        self.assertTrue(self.app.train_button.instate(("!disabled",)))
-        self.device.failure=None;self.read()
-        self.device.failure=DeviceError("结果未知",status=409)
-        self.app.recognition_switch.invoke();self.pump(lambda:not self.app._v4_busy)
-        self.assertEqual(len(self.device.writes),1)
-        self.assertTrue(self.app.recognition_switch.instate(("disabled",)))
-        self.assertIn("结果未知",self.app.device_status.get())
 
     def test_none_none_and_disabled_are_separate_and_full_save_keeps_ids(self):
         self.read_bindings()
         self.app.binding_function.set("无功能")
         self.app.binding_light.set("无灯效")
         self.app.binding_enabled.set(True)
-        self.app._apply_binding()
         row=self.app._bindings["bindings"][0]
         self.assertTrue(row["enabled"])
         self.assertEqual(row["function"]["type"],"none")
-        self.app._save_bindings();self.pump(lambda:not self.app._v4_busy)
+        with patch.object(self.app, "report", return_value=True):
+            self.app._save_bindings()
+        self.pump(lambda:not self.app._v4_busy)
         payload=self.device.writes[-1]
         self.assertEqual([r["id"] for r in payload["bindings"]],list(range(13)))
         self.assertEqual(payload["expected_revision"],8)
-        self.assertFalse(self.app._binding_dirty)
+        self.assertFalse(self.app.draft.edits)
         self.assertEqual(self.app._bindings["revision"],9)
 
     def test_pov_choice_uses_installed_assets_and_name_brightness(self):
@@ -628,51 +450,32 @@ class GuiV4Tests(unittest.TestCase):
         self.app._pov_binding_changed()
         self.assertEqual(self.app._editor_params("pov")["brightness"],64)
         self.app.effect_values["asset_id"].set("custom.not-installed")
-        with self.assertRaisesRegex(ValueError,"已经安装"):
+        with self.assertRaisesRegex(ValueError,"重新选择"):
             self.app._editor_params("pov")
 
     def test_local_theme_copy_does_not_link_rows_and_pov_upload_is_explicit(self):
         self.read_bindings()
         self.app.theme_list.selection_clear(0,"end");self.app.theme_list.selection_set(0);self.app._theme_selected()
-        with patch.object(gui_v4.simpledialog,"askstring",return_value="我的亮光"):
+        with patch.object(simpledialog,"askstring",return_value="我的亮光"):
             self.app._save_theme()
         self.assertTrue(self.app._presets_path().is_file())
         self.assertEqual(self.device.writes,[])
         self.app.binding_preset.set("9. 我的亮光");self.app._binding_preset_changed()
-        self.app._apply_binding()
         saved=deepcopy(self.app._bindings["bindings"][0]["light"]["params"])
         self.app._personal_presets[0]["params"]["colors"][0]="#001122"
         self.assertEqual(self.app._bindings["bindings"][0]["light"]["params"],saved)
         self.app._copy_pov()
         self.assertEqual(len(self.app._pov_library["assets"]),5)
-        self.assertFalse((self.directory/".gesture-trainer/pov-library.json").exists())
+        self.assertFalse(self.app._pov_path().exists())
         self.app.pov_add_button.invoke()
         self.assertEqual(len(self.app._pov_library["assets"]),6)
         self.assertEqual(self.deployments,[])
         self.app._upload_pov()
-        self.assertEqual(self.app.busy,"光绘上传")
-        self.pump(lambda:not self.app.busy)
-        self.assertEqual(self.deployments[0][1]["action"],"pov")
-        self.assertEqual(len(self.deployments[0][1]["pov_library"]["assets"]),6)
+        self.pump(lambda: self.app.page_name.get() == "模型与固件")
+        self.assertEqual(self.app.page_name.get(), "模型与固件")
+        self.assertIsNone(self.app.busy)
 
-    def test_corrupt_bindings_require_explicit_recovery_not_normal_save(self):
-        self.device.current_bindings["config_error"]="invalid_v2_record"
-        self.read_bindings()
-        self.assertTrue(self.app.bindings_save_button.instate(("disabled",)))
-        self.assertTrue(self.app.bindings_reset_button.instate(("!disabled",)))
-        with patch.object(gui_v4.messagebox,"askyesno",return_value=False):
-            self.app._restore_bindings()
-        self.assertEqual(self.device.writes,[])
-        with patch.object(gui_v4.messagebox,"askyesno",return_value=True):
-            self.app._restore_bindings();self.pump(lambda:not self.app._v4_busy)
-        self.assertTrue(self.device.writes[-1]["reset"])
 
-    def test_upload_rechecks_current_training_round_instead_of_cached_path(self):
-        self.app.result_path = self.directory/"old-training-result.json"
-        with patch.object(gui_v4,"current_model_v3",return_value=(None,"最新训练轮次失败，不能回退")):
-            self.app._upload()
-        self.assertEqual(self.deployments,[])
-        self.assertIn("最新训练轮次失败",self.app.feedback.get())
 
     def test_ota_invalidates_cached_device_state_until_readback(self):
         self.read()
@@ -682,57 +485,3 @@ class GuiV4Tests(unittest.TestCase):
         self.assertIsNone(self.app._device_state)
         self.assertTrue(self.app.recognition_switch.instate(("disabled",)))
         self.app._emit("critical",active=False)
-
-    def _manual_image(self):
-        path = self.directory.parent/"manual-firmware.bin"
-        image = bytearray(320)
-        image[0:2] = bytes((0xe9,1))
-        image[12:14] = (9).to_bytes(2,"little")
-        image[28:32] = (256).to_bytes(4,"little")
-        image[32:36] = (0xabcd5432).to_bytes(4,"little")
-        path.write_bytes(image)
-        return path
-
-    def test_manual_ota_pins_normal_v4_device_and_current_content_identity(self):
-        path = self._manual_image()
-        caps = dict(device_control_version=4,device_id="aabbccddeeff",
-                    model_bundle_sha256="b"*64,pov_library_sha256="c"*64)
-        with patch.object(gui_v4.filedialog,"askopenfilename",return_value=str(path)), \
-             patch.object(gui_v4.messagebox,"askyesno",return_value=True), \
-             patch.object(deployment,"_root_mode",return_value="normal"), \
-             patch.object(deployment,"get_capabilities",return_value=caps) as read, \
-             patch.object(deployment,"upload_firmware",return_value={"uploaded":True,"reconnected":False}) as upload:
-            self.app._raw_upload();self.pump(lambda:not self.app.busy)
-        read.assert_called_once_with(self.app.host.get())
-        self.assertEqual(upload.call_args.kwargs,dict(expected_device_id="aabbccddeeff",
-            expected_model_bundle="b"*64,expected_pov_library="c"*64,
-            expected_firmware_sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
-
-    def test_manual_ota_direct_address_skips_normal_capability_probe(self):
-        path = self._manual_image()
-        with patch.object(gui_v4.filedialog,"askopenfilename",return_value=str(path)), \
-             patch.object(gui_v4.messagebox,"askyesno",return_value=True), \
-             patch.object(deployment,"_root_mode",return_value="ota"), \
-             patch.object(deployment,"get_capabilities") as read, \
-             patch.object(deployment,"upload_firmware",return_value={"uploaded":True,"reconnected":False}) as upload:
-            self.app._raw_upload();self.pump(lambda:not self.app.busy)
-        read.assert_not_called()
-        self.assertEqual(set(upload.call_args.kwargs),{"expected_firmware_sha256"})
-
-    def test_manual_ota_legacy_identity_stays_manual_but_network_error_stops(self):
-        path = self._manual_image()
-        for response, should_upload in ((deployment.LegacyFirmwareError("old"),True),(OSError("offline"),False)):
-            with self.subTest(response=type(response).__name__), \
-                 patch.object(gui_v4.filedialog,"askopenfilename",return_value=str(path)), \
-                 patch.object(gui_v4.messagebox,"askyesno",return_value=True), \
-                 patch.object(deployment,"_root_mode",return_value="normal"), \
-                 patch.object(deployment,"get_capabilities",side_effect=response), \
-                 patch.object(deployment,"upload_firmware",return_value={"uploaded":True,"reconnected":False}) as upload:
-                self.app._raw_upload();self.pump(lambda:not self.app.busy)
-                if should_upload:
-                    upload.assert_called_once()
-                    self.assertEqual(set(upload.call_args.kwargs),{"expected_firmware_sha256"})
-                else:
-                    upload.assert_not_called()
-
-if __name__=="__main__":unittest.main()

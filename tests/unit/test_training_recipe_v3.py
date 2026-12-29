@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from tests.fixtures.training import defaults, personal
 from collections import Counter
-import csv
 import importlib.util
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -14,10 +12,7 @@ from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path: sys.path.insert(0, str(TOOL))
-from console.storage import gesture_dataset as dataset_v3
-from console.capture.smooth_preprocessing import Filter
 from console.training import training_recipe as recipe
-from console.training.workflow import training_problem_v3
 from console.training.train_offline import training_statistics
 
 

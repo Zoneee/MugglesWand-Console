@@ -1,6 +1,7 @@
 """Local model inventory, background jobs and the guided upgrade workflow."""
 
 from copy import deepcopy
+import os
 from pathlib import Path
 import threading
 import time
@@ -9,7 +10,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from console.device.center_panels import btn, block, line, table
 from console.storage.paths import BUNDLE, round_directory
-from console.training.workflow import atomic_json
+from console.storage.io import atomic_json
 from console.firmware import upgrade_flow as flow
 from console.capture.smooth_preprocessing import validate_seconds
 
@@ -412,7 +413,7 @@ class Upgrade:
             ok = all(checks.values())
             if ok:
                 atomic_json(
-                    self.pending_file, dict(job, stage="verified", checks=checks, verification=result)
+                    self.pending_file, dict(job, stage="verified", checks=checks, verification=result), newline=os.linesep
                 )
                 self._pending_label()
                 parts = ["✓ 固件升级核验通过"]

@@ -3,7 +3,7 @@ from collections import deque
 import re
 import secrets
 
-from console.capture.capture import GESTURES
+from console.capture.gestures import GESTURES
 from console.device.device_client import DeviceError, UnsupportedDevice
 from console.bindings.effects import FUNCTIONS, LIGHTS
 

@@ -1,7 +1,6 @@
 """V3 capture keeps raw evidence and continuous filter seeds with local transport."""
 import copy
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
@@ -10,7 +9,7 @@ from unittest.mock import patch
 
 from console.capture.session import CaptureSession
 from console.capture import session as capture_v3
-from console.capture.smooth_preprocessing import Filter, preprocess
+from console.capture.smooth_preprocessing import preprocess
 from console.storage import gesture_dataset as data
 from tests.fixtures.capture import LocalV2Wand,frame
 

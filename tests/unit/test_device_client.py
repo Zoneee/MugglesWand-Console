@@ -1,16 +1,10 @@
 from tests.fixtures.device import state, settings, MotionPeer
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
-import socket
-import sys
 import threading
-import time
 import unittest
 
-from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion, observe_logs
-from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
+from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion
 
 
 

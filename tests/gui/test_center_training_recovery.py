@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.fixtures import center as fixtures
+from tests.fixtures.device import ID
 from console.models import model_install
 from console.models.install_journal import InstallJournal
 from console.storage.gesture_dataset import save_attempt, validate_dataset
@@ -21,7 +22,7 @@ class TrainingRecoveryTests(unittest.TestCase):
 
     def test_resume_button_reads_only_and_blocks_conflicting_task_starts(self):
         device = self.fixture.fake
-        identity = fixtures.ID
+        identity = ID
         device.caps["model_install_version"] = 1
         self.fixture.read()
         self.app.go("手势训练")

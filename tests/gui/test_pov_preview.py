@@ -1,7 +1,5 @@
 """Real Tk POV previews, including the system Python without PIL.ImageTk."""
 from copy import deepcopy
-import importlib.abc
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,7 +11,7 @@ import unittest
 MODULE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(MODULE))
 from console.bindings import pov_library
-from console.ui.components.pov_preview import PovPreview, FRAME_MS, PREPARE_MS, HOLD_MS, motion_direction, playback_state
+from console.ui.components.pov_preview import PovPreview, PREPARE_MS, HOLD_MS, motion_direction, playback_state
 
 
 def asset(rows=128, direction="v_left_right", mirror=False):

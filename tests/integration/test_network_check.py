@@ -1,8 +1,6 @@
 """Transport independence, identity and safe reads."""
-from pathlib import Path
 import json
 import socket
-import sys
 import unittest
 from unittest.mock import patch
 from console.device.device_client import DeviceClient, DeviceError
@@ -18,7 +16,7 @@ class CheckTests(unittest.TestCase):
              patch.object(probe, "get_capabilities", return_value=dict(capture_port=motion.port)), \
              patch.object(probe, "_root_mode", side_effect=socket.timeout()), \
              patch.object(probe, "_read_info", return_value="Build Time: local"):
-            report = deployment.check_wand("127.0.0.1")
+            report = probe.check_wand("127.0.0.1")
             self.assertTrue(report["capture"] and report["tcp"])
             self.assertFalse(report["web"])
             self.assertEqual(report["mode"],"normal")
@@ -26,7 +24,7 @@ class CheckTests(unittest.TestCase):
 
     def test_modern_stream_must_identify_same_device(self):
         with MotionPeer() as motion, self.assertRaisesRegex(deployment.DeploymentError,"身份"):
-            deployment._read_hello("127.0.0.1",dict(capture_port=motion.port,
+            probe._read_hello("127.0.0.1",dict(capture_port=motion.port,
                                   network_version=1,device_id="abcdef123456"))
 
     def test_only_transient_get_can_retry_once(self):

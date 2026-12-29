@@ -8,10 +8,10 @@ from __future__ import annotations
 import bisect
 import copy
 import hashlib
-import json
+from console.storage.io import sorted_json_bytes
 import math
 
-from console.capture.raw_preprocessing import _f32, _one, _pair, validate_frames
+from console.capture.raw_preprocessing import _f32, _one, _pair
 
 PROFILE_ID = "smooth100-v3"
 PROFILE = {
@@ -27,7 +27,7 @@ PROFILE = {
     "min_interval_us": 5000, "max_interval_us": 15000,
     "interpolation": "linear-time-endpoints", "manual_gate": "none-trim-still",
 }
-PROFILE_HASH = hashlib.sha256(json.dumps(PROFILE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+PROFILE_HASH = hashlib.sha256(sorted_json_bytes(PROFILE, ascii_only=True)).hexdigest()
 
 
 def validate_seconds(seconds) -> float:

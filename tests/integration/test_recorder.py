@@ -1,31 +1,26 @@
-"""Manual/automatic capture state and localhost V2 wire tests; no real device."""
+"""Recorder timing, loss, cancellation and retention on protocol 2."""
 from tests.fixtures.capture import frame, LocalV2Wand
-import json
 from pathlib import Path
-import queue
-import socket
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from console.capture import capture
-from console.capture import capture_v2 as v2
-from console.storage import legacy_dataset as data
-from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
+from console.capture import session as recorder
+from console.capture.wire import ProtocolError
+from console.storage import gesture_dataset as data
 
 
 
 
-class CaptureV2Tests(unittest.TestCase):
+class RecorderTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.events = []
-        self.session = v2.CaptureSession("ignored", self.root, 0, 5, "manual", self.emit)
+        self.session = recorder.CaptureSession("ignored", self.root, 0, 5, "manual", self.emit)
         data.ensure_dataset(self.root)
         self.session.started = True
         self.session.stream_id = "s"
@@ -60,7 +55,7 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertEqual(self.session.state, "ready")
         self.assertEqual(len(data.load_attempts(self.root, 0)), 1)
         self.command("save")
-        self.assertEqual(data.scan_dataset_v2(self.root)[0].count, 1)
+        self.assertEqual(data.scan_dataset_v3(self.root)[0].count, 1)
 
     def test_retry_retains_history_but_never_counts_rejected_preview(self):
         self.command("begin")
@@ -71,7 +66,7 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertIsNone(self.session.preview)
         self.assertEqual(self.session.state, "ready")
         self.assertEqual(data.load_attempts(self.root, 0)[0]["id"], first)
-        self.assertEqual(data.scan_dataset_v2(self.root)[0].count, 0)
+        self.assertEqual(data.scan_dataset_v3(self.root)[0].count, 0)
 
     def test_device_timestamp_three_second_limit_only_previews_and_excludes_overrun(self):
         self.command("begin")
@@ -90,26 +85,13 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertEqual(self.session.preview["frames"][-1]["seq"], 272)
         self.assertEqual(self.session.count, 0)
 
-    def test_sensor_quality_failure_allows_a_later_clean_manual_attempt(self):
-        self.command("begin")
-        self.feed([frame(i) for i in range(10)] + [frame(10, flags=4)])
-        self.command("end")
-        self.assertEqual(self.session.preview["status"], "rejected")
-        self.command("retry")
-        self.feed([frame(11), frame(12)])
-        self.command("begin")
-        self.feed([frame(i) for i in range(13, 35)])
-        self.command("end")
-        self.command("save")
-        self.assertEqual(self.session.count, 1)
-        self.assertEqual([record["status"] for record in data.load_attempts(self.root, 0)], ["rejected", "saved"])
 
     def test_quality_gap_timing_flags_and_drop_refuse_save_without_losing_trace(self):
         changes = [{"seq": 40}, {"t_us": 700000}, {"flags": 1}, {"dropped": 1}]
         for index, change in enumerate(changes):
             with self.subTest(change=change):
                 path = self.root / str(index)
-                self.session = v2.CaptureSession("ignored", path, 0, 5, "manual", self.emit)
+                self.session = recorder.CaptureSession("ignored", path, 0, 5, "manual", self.emit)
                 data.ensure_dataset(path)
                 self.session.started, self.session.stream_id = True, "s"
                 self.command("begin")
@@ -123,22 +105,9 @@ class CaptureV2Tests(unittest.TestCase):
                 self.assertEqual(len(data.load_attempts(path, 0)), 1)
                 self.assertFalse((path / "0.csv").exists())
 
-    def test_auto_shape_independent_motion_saves_resampled_window(self):
-        self.session = v2.CaptureSession("ignored", self.root, 0, 5, "auto", self.emit)
-        self.session.started, self.session.stream_id = True, "s"
-        # A unidirectional motion has no original positive/negative peak pairs.
-        values = [frame(i, 0) for i in range(30)]
-        values += [frame(i, .6) for i in range(30, 80)]
-        values += [frame(i, 0) for i in range(80, 112)]
-        self.feed(values)
-        self.assertEqual(self.session.count, 1)
-        saved = data.load_attempts(self.root, 0)[0]
-        self.assertEqual(saved["status"], "saved")
-        self.assertEqual(len(saved["features"]), 100)
-        self.assertLess(len(saved["frames"]), len(values))
 
     def test_idle_auto_quality_noise_is_debounced_without_attempt_files(self):
-        self.session = v2.CaptureSession("ignored", self.root, 0, 5, "auto", self.emit)
+        self.session = recorder.CaptureSession("ignored", self.root, 0, 5, "auto", self.emit)
         self.session.started, self.session.stream_id = True, "s"
         self.feed([frame(i, 0, flags=1) for i in range(200)])
         self.assertEqual(data.load_attempts(self.root, 0), [])
@@ -146,7 +115,7 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertLessEqual(len(feedback), 2)
 
     def test_auto_inflight_discontinuity_is_retained_without_csv(self):
-        self.session = v2.CaptureSession("ignored", self.root, 0, 5, "auto", self.emit)
+        self.session = recorder.CaptureSession("ignored", self.root, 0, 5, "auto", self.emit)
         self.session.started, self.session.stream_id = True, "s"
         self.feed([frame(i, 0) for i in range(30)] + [frame(i, .6) for i in range(30, 60)])
         self.feed([frame(65, .6)])
@@ -156,22 +125,10 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertTrue(attempts[0]["frames"])
         self.assertFalse((self.root / "0.csv").exists())
 
-    def test_decoder_partial_multiple_corrupt_and_oversize_lines(self):
-        decoder = v2.NDJSONDecoder()
-        self.assertEqual(decoder.feed(b'{"type":"po'), [])
-        packets = decoder.feed(b'ng"}\n{"type":"pong"}\n')
-        self.assertEqual(packets, [{"type": "pong"}, {"type": "pong"}])
-        for content in (b'[{"type":"pong"}]\n', b'{"type":"sample","gx":NaN}\n', b'x' * 512, b'{bad}\n'):
-            with self.subTest(content=content[:25]):
-                with self.assertRaises(v2.ProtocolError):
-                    v2.NDJSONDecoder().feed(content)
-        for changes in ({"seq": True}, {"t_us": -1}, {"gx": float("nan")}, {"stream_id": ""}):
-            with self.assertRaises(v2.ProtocolError):
-                v2._frame({"type": "sample", **frame(0), **changes})
 
     def test_wrong_capture_profile_never_starts_stream(self):
         sent = []
-        with self.assertRaises(v2.ProtocolError):
+        with self.assertRaises(ProtocolError):
             self.session._packet({"type": "hello", "protocol": 2,
                                   "capture_preprocess": "wrong", "capture_preprocess_hash": "wrong"}, sent.append)
         self.assertEqual(sent, [])
@@ -193,7 +150,7 @@ class CaptureV2Tests(unittest.TestCase):
     def test_slow_save_does_not_block_socket_receiving_or_live_frames(self):
         errors, saved_started, release_save = [], threading.Event(), threading.Event()
         cancel = threading.Event()
-        real_save = v2.save_attempt
+        real_save = recorder.save_attempt
 
         def slow_save(*args, **kwargs):
             if kwargs.get("save_sample"):
@@ -202,8 +159,8 @@ class CaptureV2Tests(unittest.TestCase):
                     raise RuntimeError("test save release timed out")
             return real_save(*args, **kwargs)
 
-        with LocalV2Wand() as server, patch.object(v2, "save_attempt", side_effect=slow_save):
-            session = v2.CaptureSession("127.0.0.1", self.root, 5, 5, "manual", self.emit, port=server.port)
+        with LocalV2Wand() as server, patch.object(recorder, "save_attempt", side_effect=slow_save):
+            session = recorder.CaptureSession("127.0.0.1", self.root, 5, 5, "manual", self.emit, port=server.port)
             def run():
                 try:
                     session.run(cancel)
@@ -241,7 +198,7 @@ class CaptureV2Tests(unittest.TestCase):
             self.assertFalse(session.reader_thread.is_alive())
             self.assertEqual(errors, [])
             self.wait(lambda: any(p["type"] == "stop" for p in server.commands))
-        self.assertEqual(data.scan_dataset_v2(self.root)[5].count, 1)
+        self.assertEqual(data.scan_dataset_v3(self.root)[5].count, 1)
 
     def test_receiver_queue_overflow_is_explicit_and_never_counts_inflight_attempt(self):
         errors = []
@@ -254,8 +211,8 @@ class CaptureV2Tests(unittest.TestCase):
                 block_phase.set()
                 release_phase.wait(3)
 
-        with LocalV2Wand() as server, patch.object(v2, "PACKET_QUEUE_SIZE", 8):
-            session = v2.CaptureSession("127.0.0.1", self.root, 6, 1, "manual", emit, port=server.port)
+        with LocalV2Wand() as server, patch.object(recorder, "PACKET_QUEUE_SIZE", 8):
+            session = recorder.CaptureSession("127.0.0.1", self.root, 6, 1, "manual", emit, port=server.port)
             def run():
                 try:
                     session.run(cancel)
@@ -274,16 +231,16 @@ class CaptureV2Tests(unittest.TestCase):
             self.assertFalse(session.reader_thread.is_alive())
             self.wait(lambda: any(p["type"] == "stop" for p in server.commands))
         self.assertEqual(len(errors), 1)
-        self.assertIsInstance(errors[0], v2.ProtocolError)
+        self.assertIsInstance(errors[0], ProtocolError)
         self.assertIn("缓冲区", str(errors[0]))
-        self.assertEqual(data.scan_dataset_v2(self.root)[6].count, 0)
+        self.assertEqual(data.scan_dataset_v3(self.root)[6].count, 0)
         self.assertFalse((self.root / "6.csv").exists())
 
     def test_local_protocol_ping_manual_commands_save_and_stop(self):
         errors = []
         cancel = threading.Event()
-        with LocalV2Wand() as server, patch.object(v2, "PING_SECONDS", .04):
-            session = v2.CaptureSession("127.0.0.1", self.root, 8, 1, "manual", self.emit, port=server.port)
+        with LocalV2Wand() as server, patch.object(recorder, "PING_SECONDS", .04):
+            session = recorder.CaptureSession("127.0.0.1", self.root, 8, 1, "manual", self.emit, port=server.port)
             def run():
                 try:
                     session.run(cancel)
@@ -308,12 +265,12 @@ class CaptureV2Tests(unittest.TestCase):
             self.assertEqual(types[0], "start")
             self.assertIn("ping", types)
             self.assertEqual(types[-1], "stop")
-        self.assertEqual(data.scan_dataset_v2(self.root)[8].count, 1)
+        self.assertEqual(data.scan_dataset_v3(self.root)[8].count, 1)
 
     def test_disconnect_keeps_inflight_manual_trace_unusable_for_training(self):
         errors = []
         with LocalV2Wand() as server:
-            session = v2.CaptureSession("127.0.0.1", self.root, 2, 1, "manual", self.emit, port=server.port)
+            session = recorder.CaptureSession("127.0.0.1", self.root, 2, 1, "manual", self.emit, port=server.port)
             def run():
                 try:
                     session.run(threading.Event())
@@ -334,13 +291,13 @@ class CaptureV2Tests(unittest.TestCase):
         self.assertEqual(len(retained), 1)
         self.assertEqual(retained[0]["status"], "interrupted")
         self.assertEqual(len(retained[0]["frames"]), 20)
-        self.assertEqual(data.scan_dataset_v2(self.root)[2].count, 0)
+        self.assertEqual(data.scan_dataset_v3(self.root)[2].count, 0)
 
     def test_cancel_retains_trace_and_stops_even_when_retention_disk_write_fails(self):
         errors = []
         cancel = threading.Event()
         with LocalV2Wand() as server:
-            session = v2.CaptureSession("127.0.0.1", self.root, 2, 1, "manual", self.emit, port=server.port)
+            session = recorder.CaptureSession("127.0.0.1", self.root, 2, 1, "manual", self.emit, port=server.port)
             def run():
                 try:
                     session.run(cancel)
@@ -353,32 +310,15 @@ class CaptureV2Tests(unittest.TestCase):
             self.wait(lambda: session.state == "recording")
             server.send_frames([frame(i) for i in range(20)])
             self.wait(lambda: len(session.recording) == 20)
-            with patch.object(v2, "save_attempt", side_effect=PermissionError("disk unavailable")):
+            with patch.object(recorder, "save_attempt", side_effect=PermissionError("disk unavailable")):
                 cancel.set()
                 worker.join(3)
             self.assertFalse(worker.is_alive())
             self.wait(lambda: any(packet["type"] == "stop" for packet in server.commands))
         self.assertEqual(errors, [])
-        self.assertEqual(data.scan_dataset_v2(self.root)[2].count, 0)
+        self.assertEqual(data.scan_dataset_v3(self.root)[2].count, 0)
         self.assertFalse((self.root / "2.csv").exists())
 
-    def test_actual_legacy_log_is_readonly_evidence_not_fabricated_v2_samples(self):
-        from tests.fixtures.legacy_fixture import interrupted_trace
-        log = interrupted_trace(self)
-        original = log.read_bytes()
-        class Sink:
-            count, gesture = 0, 0
-            def append(self, _frames):
-                self.count += 1
-                return self.count
-        sink = Sink()
-        processor = capture.CaptureProcessor(sink, 5, lambda *_args, **_kwargs: None)
-        for line in original.decode("utf-8", "replace").splitlines():
-            processor.process_line(line)
-        self.assertEqual(sink.count, 0)
-        with self.assertRaises(v2.ProtocolError):
-            v2.NDJSONDecoder().feed(original.splitlines(keepends=True)[0])
-        self.assertEqual(log.read_bytes(), original)
 
 if __name__ == "__main__":
     unittest.main()

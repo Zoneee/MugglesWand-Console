@@ -4,10 +4,9 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
+from console.storage.io import atomic_write
 
 FUNCTIONS = {"none": "无功能", "espnow": "ESP-NOW", "ble_keyboard": "蓝牙按键",
              "ble_mouse": "鼠标模式", "ble_knob": "音量旋钮", "ha": "Home Assistant"}
@@ -253,14 +252,6 @@ def _validate_presets(rows):
 def save_presets(path, rows):
     rows = _validate_presets(rows)
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".effects-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump({"schema_version": 1, "presets": rows}, output, ensure_ascii=False, allow_nan=False)
-            output.flush(); os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    encoded = json.dumps({"schema_version": 1, "presets": rows}, ensure_ascii=False, allow_nan=False)
+    atomic_write(path, encoded.encode("utf-8"))
     return rows

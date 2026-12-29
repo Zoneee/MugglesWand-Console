@@ -2,22 +2,15 @@
 
 from tests.fixtures.center import CenterFixture
 from tests.fixtures.device import Sim44
-import gc
-import sys
 from pathlib import Path
 from copy import deepcopy
 import tempfile
-import time
-import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from tests.fixtures.device import FakeDevice
-from tests.fixtures.device import Simulated, ID
-from console.ui.pages import capture as main
-from console.ui.pages import training as gui_v3
+from tests.fixtures.device import ID
 from console.bindings import binding_drafts as bd
-from console.ui.pages.control_center import GestureApp, PAGES
+from console.ui.pages.control_center import PAGES
 from console.device.device_client import DeviceError
 from console.device import center_device as dev
 from console.diagnostics import runtime_log
@@ -272,7 +265,7 @@ class AppTests(CenterFixture):
         self.pump(lambda: a.linked and not a._v4_busy and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
-        with patch("console.ui.pages.workspace.run_network_check", return_value=None) as run:
+        with patch("console.ui.pages.device_interaction.run_network_check", return_value=None) as run:
             a._network_check("measure")
             self.pump(lambda: not a._v4_busy)
             run.assert_called_once()

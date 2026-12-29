@@ -12,9 +12,9 @@ from pathlib import Path
 import threading
 import uuid
 
-from console.capture.capture import GestureStatus, _validate_rows
+from console.storage.sample_csv import GestureStatus, validate_rows
 from console.capture.raw_preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess
-from console.storage.io import atomic_write as _atomic, file_lock, sync_directory
+from console.storage.io import atomic_write as _atomic, file_lock, json_document, sync_directory
 
 META_REL = Path(".gesture-trainer/v2/dataset.json")
 BASE_REL = META_REL.parent
@@ -63,11 +63,6 @@ def _digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _encode(value) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2,
-                       allow_nan=False) + "\n").encode("utf-8")
-
-
 def _legacy(directory: Path) -> bool:
     return not is_v2(directory) and any(directory.glob("*.csv"))
 
@@ -98,7 +93,7 @@ def ensure_dataset(directory) -> dict:
             "preprocess_profile": PROFILE, "entries": [], "csv_sha256": {},
             "revision": uuid.uuid4().hex,
         }
-        _atomic(directory / META_REL, _encode(metadata))
+        _atomic(directory / META_REL, json_document(metadata, sort_keys=True))
         return _validate(directory)
 
 
@@ -173,7 +168,7 @@ def _validate(directory: Path, require_complete=False) -> dict:
         content = path.read_bytes()
         if _digest(content) != metadata["csv_sha256"].get(filename):
             raise DatasetError(f"{filename} 已被外部修改；请保留原始记录并停止混用。")
-        _validate_rows(content, gesture, filename)
+        validate_rows(content, gesture, filename)
         rows = list(csv.reader(io.StringIO(content.decode("utf-8"), newline="")))
         if len(rows) != len(samples):
             raise DatasetError(f"{filename} 样本数与原始动作记录不一致。")
@@ -219,7 +214,7 @@ def scan_dataset_v2(directory) -> dict[int, GestureStatus]:
         for i in range(13):
             try:
                 path = directory / f"{i}.csv"
-                counts[i] = _validate_rows(path.read_bytes(), i, path.name) if path.is_file() and _legacy(directory) else 0
+                counts[i] = validate_rows(path.read_bytes(), i, path.name) if path.is_file() and _legacy(directory) else 0
             except (OSError, ValueError):
                 counts[i] = 0
         return {i: GestureStatus(counts[i], str(error)) for i in range(13)}
@@ -290,7 +285,7 @@ def save_attempt(directory, gesture, attempt, save_sample=False) -> dict:
         elif record.get("status") not in ("preview", "rejected", "interrupted"):
             raise DatasetError("未保存动作必须标为 preview、rejected 或 interrupted。")
         relative = BASE_REL / "attempts" / str(gesture) / f"{record['id']}.json"
-        raw_content = _encode(record)
+        raw_content = json_document(record, sort_keys=True)
         if save_sample:
             _remember_features(_digest(raw_content), record["features"])
         entry = {"id": record["id"], "gesture": gesture, "status": record["status"],
@@ -300,8 +295,8 @@ def save_attempt(directory, gesture, attempt, save_sample=False) -> dict:
             metadata["entries"].append(entry)
         metadata["revision"] = uuid.uuid4().hex
         pending = directory / PENDING_REL
-        _atomic(pending, _encode({"attempt": record["id"], "gesture": gesture,
-                                 "previous_revision": checked["revision"], "next_revision": metadata["revision"]}))
+        _atomic(pending, json_document({"attempt": record["id"], "gesture": gesture,
+                                 "previous_revision": checked["revision"], "next_revision": metadata["revision"]}, sort_keys=True))
         # Leave pending.json on any failure. An incomplete multi-file commit is
         # never treated as a sample and requires explicit recovery, not guessing.
         _atomic(directory / relative, raw_content)
@@ -312,7 +307,7 @@ def save_attempt(directory, gesture, attempt, save_sample=False) -> dict:
             _atomic(csv_path, csv_content)
             if csv_path.read_bytes() != csv_content:
                 raise DatasetError("CSV 提交后发生外部修改，已停止。")
-        _atomic(directory / META_REL, _encode(metadata))
+        _atomic(directory / META_REL, json_document(metadata, sort_keys=True))
         pending.unlink()
         sync_directory(pending.parent)
         return record

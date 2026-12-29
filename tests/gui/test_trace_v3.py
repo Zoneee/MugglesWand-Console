@@ -1,10 +1,8 @@
 """Exercise the actual persistent plot coordinates, not a second integrator."""
-from pathlib import Path
-import sys
 import tkinter as tk
 import unittest
 
-from console.ui.components.trace_v3 import StableTraceView
+from console.ui.components.trace_view import StableTraceView
 
 
 def frames(begin, end, amplitude=.01):

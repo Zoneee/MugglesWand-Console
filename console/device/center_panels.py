@@ -8,7 +8,7 @@ import webbrowser
 
 from console.diagnostics.runtime_panel import RuntimePanel
 from console.diagnostics.network_panel import NetworkPanel
-from console.ui.components.trace_v3 import StableTraceView
+from console.ui.components.trace_view import StableTraceView
 from console.device.device_client import address
 from console.diagnostics.runtime_log import fields
 from console.device import center_device as dev
@@ -322,7 +322,6 @@ class Panels:
         self.config_session = None
         self.config_issue = "尚未读取"
         self.config_conflicts = set()
-        self.config_outcomes = {}
         self.config_outcome_labels = {}
         self.config = None
         self.config_actions = []
@@ -491,7 +490,6 @@ class Panels:
         self.management_note.set(f"配置{self.config_issue}，已有输入已保留。请刷新设备设置 · {error}")
 
     def _show_config_outcomes(self, outcomes):
-        self.config_outcomes = dict(outcomes)
         for key, label in self.config_outcome_labels.items():
             status = outcomes.get(key)
             if status is None and "reset" in outcomes:
@@ -667,7 +665,7 @@ class Panels:
         self.go("运行日志")
         self.log_tabs.select(3)
 
-    def _help(self):
+    def _help_summary(self):
         self.report(
             "魔杖操作指南",
             "单击底部按钮退出特殊模式，双击切换家庭 Wi-Fi 和魔杖热点，长按关机。\n"

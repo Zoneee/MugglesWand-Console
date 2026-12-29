@@ -1,6 +1,5 @@
 """Regression for real startup NOT_ALIGNED -> healthy data leaving a false alert."""
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 

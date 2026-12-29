@@ -5,9 +5,8 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
-from unittest.mock import patch
 
-from console.ui.pages import capture, training
+
 from console.ui.pages.control_center import GestureApp
 from tests.fixtures.device import Sim44
 
@@ -23,16 +22,10 @@ class CenterFixture(unittest.TestCase):
         self.errors = []
         self.root.report_callback_exception = lambda *e: self.errors.append(e)
         self.fake = Sim44()
-        with (
-            patch.object(capture, "DEFAULT_DATA_DIR", self.tmp / "round"),
-            patch.object(training, "DEFAULT_DIRECTORY", self.tmp / "round"),
-        ):
-            self.app = GestureApp(
-                self.root,
-                storage=self.tmp / "cfg",
-                history_path=self.tmp / "history.json",
-                client_factory=lambda _: self.fake,
-            )
+        self.app = GestureApp(
+            self.root, storage=self.tmp / "cfg", history_path=self.tmp / "history.json",
+            client_factory=lambda _: self.fake, directory=self.tmp / "round",
+        )
         self.addCleanup(self.close)
         self.root.geometry("1150x850+10000+10000")
         self.root.deiconify()

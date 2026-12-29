@@ -1,7 +1,6 @@
 """Trial boundary and promotion tests; deterministic local model worker fixtures."""
 import copy
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
@@ -12,6 +11,7 @@ from console.inference.trial import TrialSession,load_trials,summarize_trials
 from console.capture.smooth_preprocessing import PROFILE_ID,PROFILE_HASH,preprocess
 from console.capture.raw_preprocessing import PROFILE_ID as V2_ID,PROFILE_HASH as V2_HASH
 from console.storage import gesture_dataset as data
+from console.storage.io import atomic_write, json_document
 from console.capture import session as capture_v3
 from tests.fixtures.capture import frame,LocalV2Wand
 
@@ -127,7 +127,7 @@ class TrialTests(unittest.TestCase):
                     'diagnostic_status':diagnostic,'expected_gesture':0,'automatic':{'status':auto,'success':True},
                     'manual_diagnostic':{'classification':{'predicted':0,'confidence':.99,'would_trigger':True}},
                     'candidates':[{'classification':{'predicted':predicted,'confidence':confidence}}] if auto=='single'else[]}
-            data._atomic(self.root/'.gesture-trainer/trials'/f'{name}.json',data._encode(record))
+            atomic_write(self.root/'.gesture-trainer/trials'/f'{name}.json',json_document(record, sort_keys=True))
         write('correct');write('wrong',predicted=2);write('rejected',confidence=.5)
         write('none',auto='none');write('multiple',auto='multiple');write('bad-data',status='invalid')
         write('cancelled',diagnostic='cancelled');write('pending',diagnostic='pending');write('long-policy',seconds=5)

@@ -1,11 +1,8 @@
 """V3 transactions, identity, migration and recoverable retakes on temp files."""
 from tests.fixtures.training import frames, attempt
-import copy
 import hashlib
 import json
-import math
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest

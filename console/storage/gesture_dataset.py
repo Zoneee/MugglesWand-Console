@@ -16,10 +16,9 @@ import shutil
 import threading
 import uuid
 
-from console.capture.capture import _validate_rows
-from console.storage.legacy_dataset import _encode
+from console.storage.sample_csv import validate_rows
 from console.capture.smooth_preprocessing import Filter, PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, validate_seconds
-from console.storage.io import atomic_write as _atomic, file_lock, sync_directory
+from console.storage.io import atomic_write as _atomic, file_lock, json_document, sync_directory
 
 BASE_REL = Path('.gesture-trainer/v3')
 META_REL = BASE_REL / 'dataset.json'
@@ -50,7 +49,7 @@ def _now():
 def _group(record):
     if record.get('source_trial'):
         return 'trial:' + str(record['source_trial'])
-    return 'raw:' + _hash(_encode({'frames': record.get('frames', []), 'initial_state': record.get('initial_state')}))
+    return 'raw:' + _hash(json_document({'frames': record.get('frames', []), 'initial_state': record.get('initial_state')}, sort_keys=True))
 
 
 def is_v3(directory):
@@ -105,12 +104,12 @@ def ensure_dataset(directory):
         if not is_v3(directory):
             if (directory / PENDING_REL).exists() or any(directory.glob('*.csv')):
                 raise DatasetError('目录已有数据或未完成事务，不能初始化')
-            _atomic(directory / META_REL, _encode({
+            _atomic(directory / META_REL, json_document({
                 'dataset_version': 3, 'capture_protocol': 2,
                 'preprocess_id': PROFILE_ID, 'preprocess_hash': PROFILE_HASH,
                 'preprocess_profile': PROFILE, 'entries': [], 'csv_sha256': {},
                 'recollect_required': [], 'archives': [], 'revision': uuid.uuid4().hex,
-            }))
+            }, sort_keys=True))
         return _validate(directory)
 
 
@@ -183,7 +182,7 @@ def _validate(directory, require_complete=False):
         content = (directory / filename).read_bytes()
         if _hash(content) != metadata['csv_sha256'].get(filename):
             raise DatasetError(f'{filename} 已被外部修改')
-        _validate_rows(content, gesture, filename)
+        validate_rows(content, gesture, filename)
         rows = list(csv.reader(io.StringIO(content.decode(), newline='')))
         if len(rows) != len(records):
             raise DatasetError(f'{filename} 样本数量与原始记录不一致')
@@ -252,7 +251,7 @@ def _transaction(directory, changes, operation):
     for relative, after in changes.items():
         path = _safe(directory, relative)
         journal['files'][relative.as_posix()] = {'before': _pack(_read(path)), 'after': _pack(after)}
-    _atomic(directory / PENDING_REL, _encode(journal))
+    _atomic(directory / PENDING_REL, json_document(journal, sort_keys=True))
     for relative, values in journal['files'].items():
         path = _safe(directory, relative)
         if _read(path) != _unpack(values['before']):
@@ -383,13 +382,13 @@ def save_attempt(directory, gesture, attempt, save_sample=False):
         elif record.get('status') not in ('preview', 'rejected', 'interrupted', 'cancelled'):
             raise DatasetError('未保存动作状态无效')
         relative = BASE_REL / 'attempts' / str(gesture) / f"{record['id']}.json"
-        content = _encode(record)
+        content = json_document(record, sort_keys=True)
         entry = {'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': relative.as_posix(), 'sha256': _hash(content)}
         metadata['entries'] = [entry if e['id']==record['id'] else e for e in metadata['entries']]
         if not existing:
             metadata['entries'].append(entry)
         metadata['revision'] = uuid.uuid4().hex
-        changes = {relative: content, **changes, META_REL: _encode(metadata)}
+        changes = {relative: content, **changes, META_REL: json_document(metadata, sort_keys=True)}
         _transaction(directory, changes, 'save_sample' if save_sample else 'retain_attempt')
         return record
 
@@ -402,7 +401,7 @@ def _make_archive(directory, metadata, gesture, operation='retake'):
                'records': records, 'csv': _pack(content), 'csv_sha256': _hash(content) if content is not None else None,
                'recollect': gesture in metadata['recollect_required']}
     relative = BASE_REL / 'archives' / str(gesture) / f"{archive['id']}.json"
-    encoded = _encode(archive)
+    encoded = json_document(archive, sort_keys=True)
     _atomic(directory / relative, encoded)
     if (directory / relative).read_bytes() != encoded:
         raise DatasetError('归档验证失败，活动数据未清空')
@@ -437,7 +436,7 @@ def archive_gesture(directory, gesture):
         metadata['csv_sha256'].pop(f'{gesture}.csv', None)
         metadata['recollect_required'] = sorted(set(metadata['recollect_required']) | {gesture})
         metadata['revision'] = uuid.uuid4().hex
-        _transaction(directory, {Path(f'{gesture}.csv'): None, META_REL: _encode(metadata)}, 'archive_gesture')
+        _transaction(directory, {Path(f'{gesture}.csv'): None, META_REL: json_document(metadata, sort_keys=True)}, 'archive_gesture')
         return archive
 
 
@@ -456,7 +455,7 @@ def restore_gesture(directory, gesture, archive_id=None):
         changes = {}
         for record in archive['records']:
             relative = BASE_REL / 'attempts' / str(gesture) / f"{record['id']}.json"
-            content = _encode(record)
+            content = json_document(record, sort_keys=True)
             changes[relative] = content
             metadata['entries'].append({'id': record['id'], 'gesture': gesture, 'status': record['status'], 'path': relative.as_posix(), 'sha256': _hash(content)})
         csv_content = _unpack(archive['csv'])
@@ -471,7 +470,7 @@ def restore_gesture(directory, gesture, archive_id=None):
         required.add(gesture) if archive.get('recollect') else required.discard(gesture)
         metadata['recollect_required'] = sorted(required)
         metadata['revision'] = uuid.uuid4().hex
-        changes[META_REL] = _encode(metadata)
+        changes[META_REL] = json_document(metadata, sort_keys=True)
         _transaction(directory, changes, 'restore_gesture')
         return archive
 
@@ -598,7 +597,7 @@ def promote_trial(directory, trial, gesture, source='manual', max_seconds=3, con
     frames = chosen.get('frames', [])
     if chosen.get('invalid_reasons') or not frames:
         raise DatasetError('此片段存在质量问题，不能补采')
-    source_key = f"{frames[0]['stream_id']}:{frames[0]['seq']}:{frames[-1]['seq']}:{_hash(_encode(frames))}"
+    source_key = f"{frames[0]['stream_id']}:{frames[0]['seq']}:{frames[-1]['seq']}:{_hash(json_document(frames, sort_keys=True))}"
     sid = _hash(source_key.encode())
     record = {'id': sid, 'sample_id': 'trial:' + sid, 'gesture': gesture,
               'mode': 'manual', 'status': 'preview', 'frames': frames,

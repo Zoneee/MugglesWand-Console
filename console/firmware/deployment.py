@@ -23,14 +23,10 @@ import uuid
 from console.storage.paths import BUNDLE
 from console.platform.process_job import tool_process
 from console.device.probe import (
-    NETWORK_TIMEOUT, DeploymentError, IdentityMismatch, LegacyFirmwareError,
-    _get, _read_hello, _read_info, _root_mode, _target, check_wand, parse_capabilities,
+    NETWORK_TIMEOUT, DeploymentError, IdentityMismatch, _get, _read_info, _root_mode, _target,
 )
 
 
-def get_capabilities(host, http_port=80):
-    """Compatibility entry for callers that patch the original OTA transport."""
-    return parse_capabilities(*_get(host, "/api/capabilities", http_port))
 
 
 FIRMWARE_ENV = "esp32-s3-fh4r2"
@@ -317,9 +313,6 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     return destination
 
 
-def prepare_capture_firmware(firmware_dir: Path, build_dir: Path, cancel, emit):
-    """Build stream support without replacing the source model or its profile."""
-    return prepare_firmware(firmware_dir, None, build_dir, cancel, emit)
 
 
 def source_model_identity(firmware_dir):

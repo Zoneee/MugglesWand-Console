@@ -1,7 +1,5 @@
 """Second-stage model binding and first-stage preservation, without a device."""
-import hashlib
 import json
-from pathlib import Path
 import sys
 import threading
 import unittest
@@ -10,6 +8,7 @@ import uuid
 
 
 from console.firmware import deployment
+from console.device import probe
 from console.storage.legacy_dataset import save_attempt, validate_dataset
 from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
 from tests.fixtures import firmware as fixtures
@@ -30,7 +29,7 @@ class DeploymentV2Tests(unittest.TestCase):
         profile.write_text('#define GESTURE_MODEL_PREPROCESS_VERSION 1\n')
         before = deployment._source_hashes(source)
         with patch.object(deployment, "local_pio_command", return_value=[sys.executable, str(compiler)]):
-            artifact = deployment.prepare_capture_firmware(source, self.root/"support", self.cancel, self.emit)
+            artifact = deployment.prepare_firmware(source, None, self.root/"support", self.cancel, self.emit)
         self.assertEqual(artifact.read_bytes(), fixtures.app_image(b"fresh"))
         for name in ("gesture_model.h", "gesture_inference.cpp", "gesture_model_profile.h"):
             self.assertEqual((source/"src/Model"/name).read_bytes(),
@@ -78,21 +77,21 @@ class DeploymentV2Tests(unittest.TestCase):
                 "max_motion_ms": 3000, "supported_preprocess": ["legacy100-v1", PROFILE_ID],
                 "capture_preprocess_hash": PROFILE_HASH, "model_preprocess": "legacy100-v1",
                 "model_preprocess_hash": "legacy100-v1"}
-        with patch.object(deployment, "_get", return_value=(200, json.dumps(body))):
-            self.assertEqual(deployment.get_capabilities("127.0.0.1")["capture_port"], 8081)
+        with patch.object(probe, "_get", return_value=(200, json.dumps(body))):
+            self.assertEqual(probe.get_capabilities("127.0.0.1")["capture_port"], 8081)
         body["capture_preprocess_hash"] = "mismatched"
-        with patch.object(deployment, "_get", return_value=(200, json.dumps(body))):
+        with patch.object(probe, "_get", return_value=(200, json.dumps(body))):
             with self.assertRaises(deployment.DeploymentError):
-                deployment.get_capabilities("127.0.0.1")
+                probe.get_capabilities("127.0.0.1")
 
     def test_only_404_is_legacy_not_a_transient_server_failure(self):
-        with patch.object(deployment, "_get", return_value=(404, "missing")):
-            with self.assertRaises(deployment.LegacyFirmwareError):
-                deployment.get_capabilities("127.0.0.1")
-        with patch.object(deployment, "_get", return_value=(500, "temporary failure")):
+        with patch.object(probe, "_get", return_value=(404, "missing")):
+            with self.assertRaises(probe.LegacyFirmwareError):
+                probe.get_capabilities("127.0.0.1")
+        with patch.object(probe, "_get", return_value=(500, "temporary failure")):
             with self.assertRaises(deployment.DeploymentError) as caught:
-                deployment.get_capabilities("127.0.0.1")
-            self.assertNotIsInstance(caught.exception, deployment.LegacyFirmwareError)
+                probe.get_capabilities("127.0.0.1")
+            self.assertNotIsInstance(caught.exception, probe.LegacyFirmwareError)
 
 
 if __name__ == "__main__":

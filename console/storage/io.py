@@ -56,6 +56,17 @@ def atomic_write(path: Path, content: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def atomic_json(path: Path, content: object) -> None:
-    encoded = json.dumps(content, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    atomic_write(path, encoded.encode("utf-8"))
+def sorted_json_bytes(content: object, *, ascii_only: bool = False) -> bytes:
+    """Compact, sorted UTF-8 for content identities."""
+    return json.dumps(content, ensure_ascii=ascii_only, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def json_document(content: object, *, sort_keys: bool = False, newline: str = "\n") -> bytes:
+    """An indented UTF-8 document, including the historical final newline."""
+    text = json.dumps(content, ensure_ascii=False, sort_keys=sort_keys, indent=2, allow_nan=False)
+    return (text.replace("\n", newline) + newline).encode("utf-8")
+
+
+def atomic_json(path: Path, content: object, *, newline: str = "\n") -> None:
+    atomic_write(path, json_document(content, newline=newline))

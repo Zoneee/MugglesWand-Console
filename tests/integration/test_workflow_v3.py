@@ -1,5 +1,4 @@
 from __future__ import annotations
-import json
 from pathlib import Path
 import shutil
 import sys
@@ -9,7 +8,8 @@ TOOL=Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
 from tests.fixtures import model as fixtures
 from tests.fixtures.training import personal
-from console.training.workflow import atomic_json,current_model_v3,diagnostic_model
+from console.storage.io import atomic_json
+from console.training.workflow import current_model_v3,diagnostic_model
 
 
 class WorkflowV3Tests(unittest.TestCase):

@@ -3,7 +3,6 @@ import csv
 import hashlib
 import json
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest

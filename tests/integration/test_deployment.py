@@ -2,18 +2,14 @@
 from tests.fixtures.firmware import DeploymentFixture
 from tests.fixtures.firmware import app_image, FakeWand
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
-import socketserver
 import sys
-import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from console.firmware import deployment
+from console.device import probe
 
 
 class DeploymentTests(DeploymentFixture):
@@ -74,11 +70,11 @@ class DeploymentTests(DeploymentFixture):
 
     def test_check_distinguishes_normal_and_ota(self):
         with FakeWand(mode="normal") as wand:
-            report = deployment.check_wand("127.0.0.1", **wand.ports)
+            report = probe.check_wand("127.0.0.1", **wand.ports)
             self.assertEqual((report["web"], report["tcp"], report["mode"]), (True, True, "normal"))
             self.assertIn("Build Time:", report["info"])
             wand.mode = "ota"
-            report = deployment.check_wand("127.0.0.1", **wand.ports)
+            report = probe.check_wand("127.0.0.1", **wand.ports)
             self.assertEqual((report["web"], report["tcp"], report["mode"]), (False, False, "ota"))
             self.assertEqual(wand.commands, [b"info\n"])
 

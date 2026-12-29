@@ -1,19 +1,14 @@
 from __future__ import annotations
 from tests.fixtures.model import PackageFixture
 import copy
-import hashlib
-import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
 TOOL=Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
 from console.models.model_package import compute_bundle_hash,validate_model_package,validate_recipe_current
-from console.capture.smooth_preprocessing import PROFILE,PROFILE_HASH,PROFILE_ID
-from console.training.training_recipe import build_recipe,recipe_summary
-from tests.fixtures.training import defaults,personal
+from tests.fixtures.training import personal
 
 
 class PackageTests(PackageFixture):

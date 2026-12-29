@@ -12,32 +12,16 @@ import tempfile
 import threading
 import uuid
 
-from console.storage.paths import BUNDLE, CONSOLE_SCRIPTS, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT
+from console.storage.paths import BUNDLE, CONSOLE_SCRIPTS, TOOL_DIR, TRAIN_SCRIPT
 from console.platform.python_process import python_environment, python_module, python_script
-from console.capture.capture import scan_dataset
+from console.storage.io import atomic_json
 from console.platform.compiler_paths import compiler_workspace
-from console.firmware.deployment import validate_training_result
 from console.platform.process_job import tool_process
 from console.training.training_runtime import CancelledError, installed_python, prepare_training
 
-DEFAULT_DATA_DIR = DATA_ROOT / "train-v2"
 
 
-def atomic_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
-                                         prefix=".state-", delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+
 
 
 def make_run_dir(data_dir: Path, category: str = "runs") -> Path:
@@ -47,29 +31,6 @@ def make_run_dir(data_dir: Path, category: str = "runs") -> Path:
     return run
 
 
-def training_problem(data_dir: Path, target: int, require_v2: bool = False, statuses=None) -> str:
-    if target < 1:
-        return "采集次数必须是正整数"
-    if data_dir.exists() and not data_dir.is_dir():
-        return "手势目录必须是文件夹"
-    if statuses is None:
-        if require_v2:
-            from console.storage.legacy_dataset import scan_dataset_v2
-            statuses = scan_dataset_v2(data_dir)
-        else:
-            statuses = scan_dataset(data_dir)
-    if data_dir.is_dir():
-        unexpected = sorted(p.name for p in data_dir.glob("*.csv") if p.name not in {f"{i}.csv" for i in range(13)})
-        if unexpected:
-            return "手势目录含额外 CSV，请移到其他目录：" + "、".join(unexpected)
-    errors = [f"手势 {i}：{s.error}" for i, s in statuses.items() if s.error]
-    if errors:
-        return errors[0]
-    minimum = max(3, target)
-    missing = [str(i) for i, s in statuses.items() if s.count < minimum]
-    if missing:
-        return f"训练需每类至少 {minimum} 条；尚缺手势：" + "、".join(missing)
-    return ""
 
 
 def training_python() -> Path:
@@ -100,36 +61,6 @@ def training_python() -> Path:
                        "检查魔杖和采集功能仍可使用。")
 
 
-def current_model(data_dir: Path, require_v2: bool = False) -> tuple[Path | None, str]:
-    state_path = data_dir / ".gesture-trainer/state.json"
-    if not state_path.exists():
-        return None, "尚未训练"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        if not isinstance(state, dict):
-            return None, "训练记录无效：需要完整的训练状态对象"
-        status = state.get("status")
-        if status != "complete":
-            return None, {"training": "上次训练尚未完成，请重新训练",
-                          "failed": "上次训练失败，请重新训练",
-                          "cancelled": "上次训练已取消，请重新训练"}.get(status, "训练记录无效")
-        relative = state.get("result", "")
-        if not relative:
-            return None, "训练结果记录缺失"
-        path = (data_dir / relative).resolve()
-        if not path.is_relative_to((data_dir / ".gesture-trainer/runs").resolve()):
-            return None, "训练结果位置无效"
-        result = validate_training_result(path, data_dir)
-        if require_v2 and result.get("dataset_version") != 2:
-            return None, "这是旧版模型，请使用第二版数据重新训练"
-        metrics = result.get("metrics", {})
-        accuracy = metrics.get("int8_accuracy") if isinstance(metrics, dict) else None
-        text = "模型就绪，真机识别待验证"
-        if isinstance(accuracy, (int, float)):
-            text = f"模型就绪 · 量化测试准确率 {accuracy:.1%} · 真机待验证"
-        return path, text
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
-        return None, f"模型不可上传／数据可能已变化：{error}"
 
 
 def run_logged(command: list[str], log_path: Path, cancel: threading.Event, emit) -> None:
@@ -169,43 +100,6 @@ def run_logged(command: list[str], log_path: Path, cancel: threading.Event, emit
                 raise RuntimeError(f"训练进程退出码 {code}；请查看完整日志：{log_path}")
 
 
-def train_dataset(data_dir: Path, target: int, cancel: threading.Event, emit, require_v2: bool = False) -> Path:
-    data_dir = data_dir.expanduser().resolve()
-    problem = training_problem(data_dir, target, require_v2)
-    if problem:
-        raise ValueError(problem)
-    if require_v2:
-        from console.storage.legacy_dataset import validate_dataset
-        validate_dataset(data_dir, require_complete=True)
-    if BUNDLE:
-        if not TRAIN_SCRIPT.is_file():
-            raise RuntimeError("训练脚本缺失。请重新解压 Windows Console ZIP。")
-        python = prepare_training(cancel, emit)
-    run = make_run_dir(data_dir)
-    state_path = data_dir / ".gesture-trainer/state.json"
-    state = {"status": "training", "result": str((run / "training-result.json").relative_to(data_dir))}
-    atomic_json(state_path, state)
-    try:
-        if not BUNDLE:
-            python = training_python()
-        if cancel.is_set():
-            raise CancelledError("训练已取消")
-        emit("phase", message="正在训练并验证量化模型；小样本结果不代表真机识别效果")
-        run_logged([*python_script(python, TRAIN_SCRIPT), "--data-dir", str(data_dir),
-                    "--output-dir", str(run), "--classes", "13", "--seed", "42"],
-                   run / "training.log", cancel, emit)
-        result_path = run / "training-result.json"
-        validate_training_result(result_path, data_dir)
-        if cancel.is_set():
-            raise CancelledError("训练已取消")
-        state["status"] = "complete"
-        atomic_json(state_path, state)
-        emit("phase", message="训练完成，模型已通过量化运行检查；可以制作固件并上传")
-        return result_path
-    except Exception:
-        state["status"] = "cancelled" if cancel.is_set() else "failed"
-        atomic_json(state_path, state)
-        raise
 
 
 # V3 deliberately separates immutable diagnostic packages from source freshness.
@@ -231,14 +125,14 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
     run = make_run_dir(data_dir)
     state_path = data_dir / ".gesture-trainer/state.json"
     state = {"status": "training", "result": str((run / "training-result.json").relative_to(data_dir))}
-    atomic_json(state_path, state)
+    atomic_json(state_path, state, newline=os.linesep)
     try:
         if not BUNDLE:
             python = training_python()
         if cancel.is_set():
             raise CancelledError("训练已取消")
         recipe_path = run / "training-recipe.json"
-        atomic_json(recipe_path, recipe)
+        atomic_json(recipe_path, recipe, newline=os.linesep)
         snapshot=[]
         if frozen:
             from console.firmware.deployment import _sha256
@@ -268,12 +162,12 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
         if cancel.is_set():
             raise CancelledError("训练已取消")
         state["status"] = "complete"
-        atomic_json(state_path, state)
+        atomic_json(state_path, state, newline=os.linesep)
         emit("phase", message="训练完成；请检查逐类正确触发、错触发和拒识结果")
         return result
     except Exception:
         state["status"] = "cancelled" if cancel.is_set() else "failed"
-        atomic_json(state_path, state)
+        atomic_json(state_path, state, newline=os.linesep)
         raise
 
 

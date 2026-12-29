@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from io import BytesIO
-from pathlib import Path
 import time
 import tkinter as tk
 from tkinter import ttk

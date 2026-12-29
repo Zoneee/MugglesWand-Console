@@ -7,7 +7,7 @@ import re
 from struct import Struct, error as StructError
 import time
 
-from console.bindings.binding_drafts import inspect_device
+from console.device.identity import inspect_device
 from console.device.device_client import DeviceError, UnsupportedDevice
 from console.models.model_package import validate_model_package
 from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH, validate_seconds

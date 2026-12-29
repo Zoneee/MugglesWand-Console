@@ -1,14 +1,12 @@
 """Stream-health messages must not overwrite completed capture/trial outcomes."""
 from pathlib import Path
-import sys
 import tempfile
 import time
 import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from console.ui.pages import training as gui_v3
-from console.ui.pages import capture as main
+from console.ui.pages.control_center import GestureApp
 from console.capture.session import CaptureSession
 from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
 
@@ -26,8 +24,7 @@ class QualityFeedbackGuiTests(unittest.TestCase):
         self.root.withdraw()
         self.callback_errors = []
         self.root.report_callback_exception = lambda *error: self.callback_errors.append(error)
-        with patch.object(main, 'DEFAULT_DATA_DIR', self.directory), patch.object(gui_v3, 'DEFAULT_DIRECTORY', self.directory):
-            self.app = gui_v3.GestureApp(self.root)
+        self.app = GestureApp(self.root, directory=self.directory, storage=self.root_path / "profile")
         self.app.busy = '采集'
         self.app.session = object()
         self.app.manual_state = 'ready'

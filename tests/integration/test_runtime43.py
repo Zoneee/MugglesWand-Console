@@ -4,7 +4,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-import sys
 from console.diagnostics import runtime_log as log
 from console.device.device_client import DeviceError, UnsupportedDevice
 

@@ -16,7 +16,7 @@ import secrets
 from urllib.parse import urlsplit
 
 from console.device.console_text import ConsoleLines
-from console.capture.capture_v2 import NDJSONDecoder, ProtocolError, _frame
+from console.capture.wire import NDJSONDecoder, ProtocolError, motion_frame
 from console.capture.raw_preprocessing import PROFILE_ID as V2_ID, PROFILE_HASH as V2_HASH
 from console.capture.smooth_preprocessing import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
 
@@ -304,7 +304,7 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     elif kind == "sample":
                         if not started:
                             raise ProtocolError("设备在会话开始前发送运动数据")
-                        frame = _frame(packet)
+                        frame = motion_frame(packet)
                         if frame["stream_id"] != stream_id:
                             raise ProtocolError("查看过程中运动数据属于其他会话")
                         last_sample = time.monotonic()

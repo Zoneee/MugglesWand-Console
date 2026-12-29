@@ -1,8 +1,5 @@
 from tests.fixtures.device import bindings
-from copy import deepcopy
-import json
 from pathlib import Path
-import sys
 import shutil
 import subprocess
 import tempfile

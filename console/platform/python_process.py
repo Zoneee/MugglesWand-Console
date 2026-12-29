@@ -25,4 +25,4 @@ def python_module(python: str | Path, module: str) -> list[str]:
         "sys.path.insert(0,sys.argv.pop(1)); "
         "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)"
     )
-    return [str(python), "-I", "-X", "utf8", "-B", "-u", "-c", launch, str(CONSOLE_SCRIPTS), module]
+    return [str(python), "-P", "-X", "utf8", "-B", "-u", "-c", launch, str(CONSOLE_SCRIPTS), module]

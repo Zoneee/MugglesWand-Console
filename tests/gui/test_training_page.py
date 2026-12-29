@@ -1,16 +1,17 @@
 """Hidden real Tk with the actual collector/store and a localhost protocol peer."""
 from pathlib import Path
-import json
-import sys
 import tempfile
 import time
 import tkinter as tk
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
-from console.ui.pages import capture as main
-from console.ui.pages import training as gui_v3
+from console.device.session import DeviceSession, Features
+from console.ui.pages.control_center import GestureApp
+from console.capture.session import CaptureSession
+from tests.fixtures.training import attempt
 from console.training import training_recipe
 from tests.fixtures.training import defaults
 from console.storage import gesture_dataset as data
@@ -34,11 +35,12 @@ class GuiV3Tests(unittest.TestCase):
         self.root.withdraw()
         self.errors = []
         self.root.report_callback_exception = lambda *e: self.errors.append(e)
-        with patch.object(main, "DEFAULT_DATA_DIR", self.directory), patch.object(gui_v3, "DEFAULT_DIRECTORY", self.directory):
-            self.app = gui_v3.GestureApp(self.root)
+        self.app = GestureApp(self.root, directory=self.directory, storage=self.directory.parent / "profile")
+        self.addCleanup(self.destroy)
+        self.app.go("手势训练")
+        self.pump(lambda: not self.app.round_checking)
         self.app.sound_enabled.set(False)
         self.app.host.set("127.0.0.1")
-        self.addCleanup(self.destroy)
 
     def destroy(self):
         self.app.cancel.set()
@@ -61,6 +63,7 @@ class GuiV3Tests(unittest.TestCase):
     def caps(self, port=8081):
         result = dict(capture_protocol=2, capture_port=port, sample_hz=100, max_motion_ms=3000,
                       capture_preprocess_hash=PROFILE_HASH, supported_preprocess=[PROFILE_ID])
+        self.app.checked_session = DeviceSession(host=self.app.host.get(), features=Features(web=True, capture=True))
         self.app.capabilities, self.app.connection_mode = result, "normal"
         self.app.refresh()
         return result
@@ -78,7 +81,7 @@ class GuiV3Tests(unittest.TestCase):
         self.app.target.set("1")
         with LocalV2Wand() as wand:
             caps = self.caps(wand.port)
-            with patch.object(gui_v3, "get_capabilities", return_value=caps):
+            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
                 self.app._capture(8)
                 self.pump(lambda: self.app.manual_state == "ready")
                 self.app.begin_button.invoke()
@@ -92,7 +95,7 @@ class GuiV3Tests(unittest.TestCase):
                 self.app.save_button.invoke()
                 self.pump(lambda: self.app.busy is None)
         self.assertEqual(data.scan_dataset_v3(self.directory)[8].count, 1)
-        self.assertTrue(self.app.recollect_buttons[8].instate(("!disabled",)))
+        self.pump(lambda: self.app.recollect_buttons[8].instate(("!disabled",)))
         self.assertTrue(self.app.capture_buttons[8].instate(("disabled",)))
         self.assertTrue(self.app.train_button.instate(("disabled",)))  # one personal row cannot use defaults
         self.assertEqual([c["type"] for c in wand.commands][0], "start")
@@ -106,62 +109,11 @@ class GuiV3Tests(unittest.TestCase):
         other = (self.directory/"1.csv").read_bytes()
         data.archive_gesture(self.directory, 0)
         self.app.refresh()
-        self.assertEqual(self.app.row_counts[0].cget("text"), "待重采")
+        self.pump(lambda: self.app.row_counts[0].cget("text") == "待重采")
         self.app._restore()
         self.pump(lambda: self.app.busy is None)
         self.assertEqual(data.scan_dataset_v3(self.directory)[0].count, 1)
         self.assertEqual(other, (self.directory/"1.csv").read_bytes())
-
-    def _build_record(self, bundle="a"*64, seconds=3):
-        folder = self.directory.parent/"build"
-        folder.mkdir(exist_ok=True)
-        image = folder/"firmware.bin"
-        image.write_bytes(b"test-image")
-        (folder/"firmware.json").write_text(json.dumps({"model_bundle_sha256": bundle,
-            "model_sha256": "b"*64, "max_motion_ms": seconds*1000, "firmware_sha256": "c"*64}))
-        result = self.directory.parent/"training-result.json"
-        result.write_text("{}")
-        package = {"model_bundle_sha256": "a"*64, "model_sha256": "b"*64}
-        return image, result, package
-
-    def test_upload_refuses_a_different_compiled_package_before_any_ota(self):
-        image, result, package = self._build_record(bundle="d"*64)
-        with patch.object(gui_v3, "current_model_v3", return_value=(result, "ready")), \
-             patch.object(gui_v3, "validate_model_package", return_value=package), \
-             patch.object(gui_v3, "validate_recipe_current"), \
-             patch.object(gui_v3, "prepare_firmware", return_value=image), \
-             patch.object(gui_v3, "upload_firmware") as upload:
-            self.app._upload()
-            self.pump(lambda: self.app.busy is None)
-        upload.assert_not_called()
-        self.assertIn("编译产物", self.app.feedback.get())
-
-    def test_unknown_legacy_model_requires_concrete_builtin_confirmation(self):
-        image, _, package = self._build_record()
-        with patch.object(gui_v3, "get_capabilities", side_effect=gui_v3.LegacyFirmwareError("missing")), \
-             patch.object(gui_v3, "source_model_identity", return_value=package), \
-             patch.object(gui_v3, "prepare_firmware", return_value=image) as build, \
-             patch.object(gui_v3.messagebox, "askyesno", return_value=False) as confirm, \
-             patch.object(gui_v3, "upload_firmware") as upload:
-            self.app._bootstrap()
-            self.pump(lambda: self.app.busy is None)
-        build.assert_called_once()
-        confirm.assert_called_once()
-        self.assertIn(str(image), confirm.call_args.args[1])
-        upload.assert_not_called()
-
-    def test_post_upload_check_reports_wrong_package_or_policy(self):
-        self.app.expected_install = {"expected_bundle": "a"*64, "expected_seconds": 5,
-                                     "expected_inference_seconds": 5}
-        caps = {**self.caps(), "model_bundle_sha256": "d"*64, "capture_max_motion_ms": 5000,
-                "inference_max_motion_ms": 3000}
-        checked = dict(mode="normal", capability_status="supported", capabilities=caps,
-                       web=True, capture=True, details="Connected")
-        with patch.object(main, "check_wand", return_value=checked):
-            self.app._check()
-            self.pump(lambda: self.app.busy is None)
-        self.assertIn("不符", self.app.phase.get())
-        self.assertIsNotNone(self.app.expected_install)
 
     def test_trial_outcome_is_explicit_and_not_overwritten_by_generic_phase(self):
         raw = [frame(i, .3) for i in range(30)]
@@ -184,6 +136,61 @@ class GuiV3Tests(unittest.TestCase):
                       manual_diagnostic={"classification": classified})
         self.app._display_trial(record)
         self.assertEqual(self.app.phase.get(), "未完成自动截取")
+
+
+    def test_space_inside_inputs_does_not_start_or_end_a_recording(self):
+        session = CaptureSession("ignored", self.directory, 0, 5, "manual", self.app._emit)
+        self.app.busy, self.app.session, self.app.manual_state = "采集", session, "ready"
+        checkbox = tk.Checkbutton(self.root)
+        for widget in (self.app.global_host, self.app.dir_entry, self.app.spin, self.app.mode_combo,
+                       self.app.log_text, self.app.begin_button, self.app.global_check, checkbox):
+            self.assertIsNone(self.app._space(SimpleNamespace(widget=widget)))
+        self.assertTrue(session.commands.empty())
+        self.assertEqual(self.app._space(SimpleNamespace(widget=self.root)), "break")
+        self.assertEqual(session.commands.get_nowait()[0], "begin")
+        self.app.manual_state = "recording"
+        self.assertEqual(self.app._space(SimpleNamespace(widget=self.root)), "break")
+        self.assertEqual(session.commands.get_nowait()[0], "end")
+
+    def test_all_thirteen_trace_buttons_select_latest_saved_or_unsaved_history(self):
+        saved = data.save_attempt(self.directory, 12, attempt(), save_sample=True)
+        preview = data.save_attempt(self.directory, 12, attempt(40, count=40))
+        self.assertEqual(len(self.app.trace_buttons), 13)
+        self.assertEqual(len(self.app.capture_buttons), 13)
+        self.app.trace_buttons[12].invoke()
+        self.assertEqual(self.app.selected, 12)
+        self.assertEqual(self.app.attempt_index, 1)
+        self.assertEqual(self.app.trace.frames, preview["frames"])
+        self.app.previous_button.invoke()
+        self.assertEqual(self.app.attempt_index, 0)
+        self.assertEqual(self.app.trace.frames, saved["frames"])
+        self.assertEqual(self.app.trace.used_range, (saved["used_start"], saved["used_end"]))
+        self.app.next_button.invoke()
+        self.assertEqual(self.app.trace.frames, preview["frames"])
+        self.app.trace_buttons[0].invoke()
+        self.assertEqual(self.app.selected, 0)
+        self.assertEqual(self.app.trace.frames, [])
+        self.assertEqual(data.scan_dataset_v3(self.directory)[12].count, 1)
+
+    def test_history_navigation_cannot_save_a_different_pending_preview(self):
+        saved = data.save_attempt(self.directory, 8, attempt(), save_sample=True)
+        preview = data.save_attempt(self.directory, 8, attempt(40, count=40))
+        session = CaptureSession("ignored", self.directory, 8, 5, "manual", self.app._emit)
+        self.app._select(8)
+        self.app.busy, self.app.session, self.app.manual_state = "采集", session, "preview"
+        self.app.preview = preview
+        self.app._display_attempt(preview)
+        self.app.view_mode = "preview"
+        self.app._manual_buttons()
+        self.assertTrue(self.app.save_button.instate(("!disabled",)))
+        self.app._history(8)
+        self.app.previous_button.invoke()
+        self.assertEqual(self.app.trace.frames, saved["frames"])
+        self.assertTrue(self.app.save_button.instate(("disabled",)))
+        self.app.live_button.invoke()
+        self.assertEqual(self.app.trace.frames, preview["frames"])
+        self.assertTrue(self.app.save_button.instate(("!disabled",)))
+
 
 
 if __name__ == "__main__":

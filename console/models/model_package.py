@@ -8,8 +8,7 @@ import math
 from pathlib import Path
 
 
-def _canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+from console.storage.io import sorted_json_bytes
 
 
 def _finite(value):
@@ -26,7 +25,7 @@ def compute_bundle_hash(manifest):
         "input": manifest["input"], "output": manifest["output"],
         "trigger_threshold": float(manifest.get("trigger_threshold", 0.6)),
     }
-    return hashlib.sha256(_canonical(execution)).hexdigest()
+    return hashlib.sha256(sorted_json_bytes(execution, ascii_only=True)).hexdigest()
 
 
 def validate_model_package(result_path):
