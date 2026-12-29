@@ -21,7 +21,7 @@ UI 通过应用层启动工作线程。网络、训练及推理的耗时工作�
 ## 测试与依赖检查
 
 ```bash
-python3 -m pip install pillow==11.3.0 websockets==15.0.1 ruff==0.15.4
+python3 -m pip install pillow==11.3.0 websockets==15.0.1 ruff==0.15.4 numpy==2.0.2
 python3 release/check_imports.py
 ruff check .
 xvfb-run -a python3 release/check_console.py
