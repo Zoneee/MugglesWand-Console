@@ -87,6 +87,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._initialize_library(root, pov_api)
         self._style()
         self._layout()
+        self.feedback_records.track_private_inputs()
         self._controls_ready = True
         self._bind_training()
         self._bind_library()

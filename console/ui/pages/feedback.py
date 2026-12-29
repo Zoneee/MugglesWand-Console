@@ -18,6 +18,7 @@ from console.diagnostics.feedback import (
     SCREENSHOT_MISSING,
     UNKNOWN,
     FeedbackStore,
+    PrivateText,
     build,
     format_record,
     timestamp,
@@ -128,6 +129,7 @@ class Feedback:
         self.console_version = console_version
         self.session_context = session_context
         self.store = FeedbackStore(app.storage / "feedback")
+        self.private_text = PrivateText()
         self.history = deque(maxlen=24)
         self.errors = deque(maxlen=12)
         self._last_attempt = None
@@ -325,6 +327,7 @@ class Feedback:
     def record(self, window, focus, page, *, trigger):
         created = timestamp()
         context = self._context(page)
+        self._remember_inputs()
         focused = self._control(focus)
         last = self._last_attempt
         attempted = last[2]["control"] if last and last[0] is window and last[1] == page else None
@@ -367,27 +370,39 @@ class Feedback:
             window.feedback_notice.configure(text=message)
             window.feedback_notice.place(relx=0, rely=1, anchor="sw")
 
-    def _known_values(self):
+    def track_private_inputs(self):
+        # A page change, reconnect or password timeout can clear a revealed
+        # password between F8 and an edit. Keep only session-keyed fingerprints.
+        for variable in self.app.password_values.values():
+            name = str(variable)
+            variable.trace_add("write", lambda *_, name=name: self.private_text.remember(str(self.root.getvar(name))))
+
+    def _remember_inputs(self):
         app = self.app
-        values = [var.get() for var in app.password_values.values()]
-        values.extend(app.fields[key].get() for key in center_device.PASSWORD_FLAGS if key in app.fields)
-        return [value for value in (app.host.get(), *values) if value]
+        self.private_text.remember(app.host.get())
+        for key in center_device.PASSWORD_FLAGS:
+            if key in app.field_values:
+                self.private_text.remember(app.field_values[key].get())
+
+    def redact_description(self, text):
+        self._remember_inputs()
+        return self.private_text.redact(text)
 
     def show(self):
         if self._dialog is not None:
             self._dialog.lift()
             return
-        self._dialog = FeedbackDialog(self.root, self.store, self._known_values,
+        self._dialog = FeedbackDialog(self.root, self.store, self.redact_description,
                                       lambda: setattr(self, "_dialog", None))
 
 
 class FeedbackDialog(tk.Toplevel):
-    def __init__(self, root, store, known_values, on_close):
+    def __init__(self, root, store, redact_description, on_close):
         super().__init__(root)
         self.title("问题记录")
         self.transient(root)
         self.geometry("850x630")
-        self.store, self.known_values, self.on_close = store, known_values, on_close
+        self.store, self.redact_description, self.on_close = store, redact_description, on_close
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.status = tk.StringVar(self)
         self.current = None
@@ -475,8 +490,12 @@ class FeedbackDialog(tk.Toplevel):
     def save(self):
         if not self.current:
             return
+        text = self.description.get("1.0", "end-1c")
+        if len(text) > 2000:
+            self.status.set("补充说明不能超过 2000 字。")
+            return
         try:
-            self.store.describe(self.current, self.description.get("1.0", "end-1c"), self.known_values())
+            self.store.describe(self.current, text, self.redact_description)
         except (OSError, ValueError):
             self.status.set("保存说明失败，原有记录仍保留。")
             return

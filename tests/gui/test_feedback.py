@@ -166,8 +166,12 @@ class FeedbackGui(CenterFixture):
         self.assertEqual(row["context"]["firmware"], "4.4.1")
         self.assertEqual(row["environment"]["build"], "1" * 40)
         secret_values = [password, key, path, frames, "10.117.234.251", self.app._wand_id]
+        # Simulate the normal page or link-change callback before the user
+        # adds a note. The revealed value has already left the form.
+        self.app.hide_passwords()
+        self.assertEqual(self.app.password_values["wifi-pass"].get(), "")
         self.store.describe(row["id"], f"按钮无响应 {password}\nMQTT 密钥：{key}\n目录 {path}\n{frames}",
-                            self.feedback._known_values())
+                            self.feedback.redact_description)
         output = self.tmp / "feedback.zip"
         self.store.export(output, [row["id"]])
         with ZipFile(output) as archive:

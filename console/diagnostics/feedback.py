@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import secrets
 import tempfile
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -40,11 +43,48 @@ def build(value):
     return value if isinstance(value, str) and _COMMIT.fullmatch(value) else UNKNOWN
 
 
-def clean_description(text: str, known_values=()) -> str:
-    """Only user-entered narrative takes this path. Diagnostics use fixed vocabularies."""
-    for value in sorted(set(known_values), key=len, reverse=True):
+class PrivateText:
+    """Recognize already-shown secrets during this run without keeping copies."""
+
+    def __init__(self):
+        self._key = secrets.token_bytes(32)
+        self._values = deque(maxlen=64)
+
+    def _digest(self, value):
+        return hashlib.blake2s(value.casefold().encode("utf-8"), key=self._key).digest()
+
+    def remember(self, value):
         if value:
-            text = re.sub(re.escape(value), "〔已遮挡〕", text, flags=re.IGNORECASE)
+            fingerprint = len(value), self._digest(value)
+            if fingerprint in self._values:
+                self._values.remove(fingerprint)
+            self._values.append(fingerprint)
+
+    def redact(self, text):
+        values = set(self._values)
+        lengths = sorted({length for length, _ in values}, reverse=True)
+        if not lengths:
+            return text
+        result = []
+        offset = 0
+        while offset < len(text):
+            matched = next((length for length in lengths if offset + length <= len(text)
+                            and (length, self._digest(text[offset:offset + length])) in values), 0)
+            if matched:
+                result.append("〔已遮挡〕")
+                offset += matched
+            else:
+                result.append(text[offset])
+                offset += 1
+        return "".join(result)
+
+
+def clean_description(text: str, redact_known=None) -> str:
+    """Only user-entered narrative takes this path. Diagnostics use fixed vocabularies."""
+    if len(text) > 2000:
+        raise ValueError("补充说明不能超过 2000 字。")
+    if redact_known:
+        text = redact_known(text)
     text = re.sub(r"-----BEGIN [^\r\n]+-----.*?(?:-----END [^\r\n]+-----|\Z)",
                   "〔已遮挡敏感内容〕", text, flags=re.DOTALL)
     text = re.sub(r"(?m)^\s*[-+0-9.eE]+(?:\s*[,;]\s*[-+0-9.eE]+){4,}\s*$",
@@ -52,7 +92,7 @@ def clean_description(text: str, known_values=()) -> str:
     return "\n".join(
         "〔已遮挡敏感内容〕" if _SENSITIVE_LINE.search(line) else _PRIVATE_VALUE.sub("〔已遮挡〕", line)
         for line in text.splitlines()
-    ).strip()[:2000]
+    ).strip()
 
 
 class FeedbackStore:
@@ -91,10 +131,11 @@ class FeedbackStore:
                        if _RECORD.fullmatch(path.stem)]
         return sorted(records, key=lambda row: (row["created"], row["id"]))
 
-    def describe(self, record_id, description, known_values=()):
+    def describe(self, record_id, description, redact_known=None):
+        safe = clean_description(description, redact_known)
         with self._lock():
             record = self._read(record_id)
-            record["description"] = clean_description(description, known_values)
+            record["description"] = safe
             atomic_json(self._path(record_id), record)
         return record["description"]
 
