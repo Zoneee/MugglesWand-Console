@@ -41,7 +41,7 @@ def personal(root, label=0, number=0, training_only=False, duration=0.8):
 class RecipeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name); self.default = self.base/'defaults'; self.data = self.base/'personal'
+        self.base = Path(self.temp.name).resolve(); self.default = self.base/'defaults'; self.data = self.base/'personal'
         defaults(self.default)
 
     def build(self, target=5, seconds=3):

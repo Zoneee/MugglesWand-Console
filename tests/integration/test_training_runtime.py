@@ -25,7 +25,7 @@ class TrainingRuntimeTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix="中文 cache ")
         self.addCleanup(temp.cleanup)
-        self.cache = Path(temp.name)
+        self.cache = Path(temp.name).resolve()
         self.commit = "c" * 40
         self.cancel = threading.Event()
         self.events = []
@@ -77,7 +77,8 @@ class TrainingRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "缓存空间不足"):
                 self.prepare(asset)
         download.assert_not_called()
-        self.assertIn(str(self.cache), str(self.events))
+        messages = [data.get("message", "") for _, data in self.events]
+        self.assertTrue(any(str(self.cache) in message for message in messages), messages)
         self.assertIn(f"{required:,}", str(self.events))
 
     def test_cached_component_repaired_only_after_new_copy_passes(self):

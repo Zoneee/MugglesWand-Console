@@ -54,7 +54,9 @@ class DiagnosticTests(unittest.TestCase):
             asyncio.run(diag.stability("127.0.0.1",network("ap"),threading.Event(),self.fail))
 
     def test_icmp_permission_and_timeouts_are_distinct(self):
-        with patch.object(diag.subprocess,"run") as ping, patch.object(diag.socket,"create_connection") as conn:
+        with (patch.object(diag.sys, "platform", "linux"),
+              patch.object(diag.subprocess, "run") as ping,
+              patch.object(diag.socket, "create_connection") as conn):
             ping.return_value.stdout=""
             ping.return_value.returncode=1
             self.assertEqual(diag.ping("127.0.0.1"), ("timeout","icmp"))

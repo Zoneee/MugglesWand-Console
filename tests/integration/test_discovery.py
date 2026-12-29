@@ -88,8 +88,9 @@ class DiscoveryTests(unittest.TestCase):
             return 200,json.dumps(data)
         return 404,""
 
-    def find(self, **options):
-        return wd.discover(self.cancel,self.progress.append,path=self.path,**options)
+    def find(self, *, test_platform="linux", **options):
+        with patch.object(wd.sys, "platform", test_platform):
+            return wd.discover(self.cancel, self.progress.append, path=self.path, **options)
 
     def test_filters_advertisements_and_probes_only_matching_local_endpoints(self):
         self.advertised += (avahi(OLD,"printer.local")+avahi("192.168.5.15")+
@@ -202,13 +203,12 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_windows_finds_a_first_home_network_device_without_linux_tools(self):
         self.browse.return_value = [(IP, NAME), ("192.168.5.15", NAME), ("127.0.0.1", NAME)]
-        with patch.object(wd.sys, "platform", "win32"):
-            wand, = self.find().devices
-            self.assertEqual((wand.ip, wand.device_id, wand.boot_id), (IP, ID, 20))
-            self.assertEqual(self.commands, [])
-            self.browse.assert_called_once()
-            self.assertEqual(self.browse.call_args.args[:2], ({"192.168.3.1"}, ""))
-            self.assertEqual(self.probes, [(IP, "/api/capabilities")])
+        wand, = self.find(test_platform="win32").devices
+        self.assertEqual((wand.ip, wand.device_id, wand.boot_id), (IP, ID, 20))
+        self.assertEqual(self.commands, [])
+        self.browse.assert_called_once()
+        self.assertEqual(self.browse.call_args.args[:2], ({"192.168.3.1"}, ""))
+        self.assertEqual(self.probes, [(IP, "/api/capabilities")])
 
     def test_windows_reconnect_follows_verified_name_and_rejects_reused_ipv4(self):
         wd.remember(wd.Wand(OLD, NAME, ID), self.path)
