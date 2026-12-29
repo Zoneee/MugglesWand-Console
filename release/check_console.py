@@ -31,6 +31,7 @@ def stable_id(test: unittest.TestCase) -> str:
 def collect(directory: Path, *, with_companion: bool = False) -> unittest.TestSuite:
     excluded = set() if with_companion else COMPANION_TESTS
     suite = unittest.TestSuite()
+    origins = {}
     for path in sorted(directory.rglob("test_*.py")):
         if "fixtures" in path.relative_to(directory).parts or path.stem in excluded:
             continue
@@ -41,8 +42,12 @@ def collect(directory: Path, *, with_companion: bool = False) -> unittest.TestSu
             raise RuntimeError(f"Could not load {module}:\n" + "\n".join(loader.errors))
         for test in flatten(loaded):
             identifier = stable_id(test)
-            if not any(identifier == name or identifier.startswith(name + ".") for name in excluded):
-                suite.addTest(test)
+            if any(identifier == name or identifier.startswith(name + ".") for name in excluded):
+                continue
+            if identifier in origins:
+                raise RuntimeError(f"Duplicate selected test ID {identifier}: {origins[identifier]} and {module}")
+            origins[identifier] = module
+            suite.addTest(test)
     return suite
 
 

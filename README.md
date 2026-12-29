@@ -284,12 +284,10 @@ python3 3.Software/4.GestureTrainer/tools/setup_env.py
     ├── v3/pending.json              # 未完成事务，阻止不完整状态进入训练
     ├── trials/                     # 独立试练记录
     ├── logs/                       # 界面及原始协议日志
-    ├── runs/                       # 配方、模型、评估和训练日志
-    ├── capture-support/            # 采集支持／保留模型的时长更新
-    ├── network-deployments/        # 保留现有模型、光绘与时长的 4.3 升级
-    ├── color-deployments/          # 个人模型与彩色内置图案联合升级
-    └── deployments/                # 个人模型隔离固件及编译日志
+    └── runs/                       # 配方、模型、评估和训练日志
 ```
+
+源码模式的「仅编译固件」把隔离固件、编译日志和清单写入 Console 配置目录下的 `.gesture-trainer/builds/<本次构建>/firmware/`。「模型与固件」扫描当前手势目录、默认数据根及配置目录的新旧构建位置。手势目录中原有的 `capture-support/`、`network-deployments/`、`color-deployments/` 和 `deployments/` 仍可扫描历史产物。
 
 运行测试：
 

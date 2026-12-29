@@ -29,7 +29,7 @@ python3 release/check_console.py --collect
 xvfb-run -a python3 release/check_console.py --with-companion
 ```
 
-打包前先运行独立套件。收集时任何测试模块无法加载都会使命令失败。`--with-companion` 还需要主工程的训练脚本、配套固件源码和 C++ 主机检查使用的 ArduinoJson 缓存。基线 `9fb67ad1ab7f56f16c8883150df6eb3fc81e2be0` 独立收集 407 项，全量收集 471 项。清理后比较用例覆盖范围可用 `--collect`，并区分现行会话、旧格式存量行为和已删除的入口。测试使用临时样本及回环或内存模拟设备。
+打包前先运行独立套件。所选矩阵中，测试模块无法加载或选中用例 ID 重复都会使命令失败。独立矩阵在加载前排除整模块级配套用例，并在加载后排除其余按类或方法声明的配套用例。`--with-companion` 还需要主工程的训练脚本、配套固件源码和 C++ 主机检查使用的 ArduinoJson 缓存。基线 `9fb67ad1ab7f56f16c8883150df6eb3fc81e2be0` 独立收集 407 项，全量收集 471 项。清理后比较用例覆盖范围可用 `--collect`，并区分现行会话、旧格式存量行为和已删除的入口。测试使用临时样本及回环或内存模拟设备。
 
 ## 配套主工程和进程入口
 
@@ -47,6 +47,6 @@ python3 release/build_windows.py --check-inputs
 
 手册单一源文件为 `docs/user-guide.md`。生成器使用 Markdown 标题、段落、列表、粗体、行内代码、链接以及本地 PNG 截图。生成的 HTML 在浏览器中打开，截图保存在 `docs/user-guide-assets/`。构建指纹包含程序、手册生成脚本、Markdown 和手册引用的图片。
 
-Windows x64 工作流按锁定的输入和校验值构建双包。小 Console ZIP 带独立启动器、冻结 GUI、手册和独立子进程所需的 Python 模块。五份公开素材统一放在 `project/3.Software/4.GestureTrainer/assets`，冻结 GUI 从同一位置读取。训练 ZIP 独立交付并由 Console 按绑定版本下载和复用。Windows 验收在隔离用户目录运行解压后的候选，覆盖 GUI、缺库引导、下载失败和恢复、离线 CPU 训练、实际模型推理、模型安装协议回环及浏览器离线打开手册。正式发布需要已合并到 `main` 的 PR 和同一提交的验收回执。
+Windows x64 工作流按锁定的输入和校验值构建双包。小 Console ZIP 带独立启动器、冻结 GUI、手册和独立子进程所需的 Python 模块。五份公开素材统一放在 `project/3.Software/4.GestureTrainer/assets`，冻结 GUI 从同一位置读取。训练 ZIP 独立交付并由 Console 按绑定版本下载和复用。Windows 验收在隔离用户目录运行解压后的候选，覆盖 GUI、缺库引导、下载失败和恢复、离线 CPU 训练、冻结 GUI 试练和光绘渲染、模型安装协议回环及浏览器离线打开手册。正式发布需要已合并到 `main` 的 PR 和同一提交的验收回执。
 
 [Windows 依赖记录](../release/windows-dependencies.md)

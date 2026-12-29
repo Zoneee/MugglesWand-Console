@@ -138,7 +138,8 @@ def inventory(directory, storage):
         hints = {}
     files = set()
     history = DATA_ROOT if os.name == "nt" else PROJECT_ROOT / "my-gesture-data"
-    for start in {Path(directory), history, Path(storage) / "builds"}:
+    storage = Path(storage)
+    for start in {Path(directory), history, storage / "builds", storage / ".gesture-trainer/builds"}:
         if not start.is_dir():
             continue
         for base, children, names in os.walk(start):

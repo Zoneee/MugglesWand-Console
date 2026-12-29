@@ -4,6 +4,7 @@ from tests.fixtures.center import CenterFixture
 from tests.fixtures.device import Sim44
 from pathlib import Path
 from copy import deepcopy
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -258,6 +259,58 @@ class AppTests(CenterFixture):
         self.assertFalse(a.linked)
         self.assertFalse(a._wand_id)
         self.assertFalse(a._can_perform())
+
+    def test_same_address_replacement_blocks_actual_settings_and_binding_buttons(self):
+        a = self.app
+        for page, button in (("魔杖设置", a.recognition_switch), ("手势与效果", a.bindings_save_button)):
+            with self.subTest(page=page):
+                self.fake.caps["device_id"] = ID
+                a._read_device()
+                self.pump(lambda: a.linked and a.draft and not a._device_job_active)
+                a.go(page)
+                if page == "手势与效果":
+                    a.binding_parameter.set("unsent_event")
+                self.pump(lambda: button.instate(["!disabled"]))
+                original_address = a.host.get()
+                self.fake.caps["device_id"] = "012345abcdef"
+                self.fake.calls.clear()
+                with (patch.object(a, "report", return_value=True),
+                      patch.object(self.fake, "set_settings", wraps=self.fake.set_settings) as set_settings,
+                      patch.object(self.fake, "save_binding", wraps=self.fake.save_binding) as save):
+                    button.invoke()
+                    self.pump(lambda: not a._device_job_active)
+                set_settings.assert_not_called()
+                save.assert_not_called()
+                self.assertIn(("GET", "/api/capabilities"), self.fake.calls)
+                self.assertFalse(self.fake.writes)
+                self.assertEqual(a.host.get(), original_address)
+
+    def test_network_export_button_preserves_boot_and_filters_private_fields(self):
+        from tests.fixtures.device import history, network
+
+        a = self.app
+        a.go("运行日志")
+        a.log_tabs.select(2)
+        panel = a.network_panel
+        self.fake.caps.update(capture_port=8081, token="private-capability")
+        with (patch.object(self.fake, "network_status",
+                           side_effect=lambda: dict(network(), device_id=ID,
+                                                    wifi_password="private-password")),
+              patch.object(self.fake, "network_events",
+                           side_effect=lambda status, after: [
+                               dict(row, boot_id=status["boot_id"], secret="private-event")
+                               for row in history() if row["seq"] > after])):
+            panel.history_button.invoke()
+            self.pump(lambda: not a._device_job_active and len(panel.tree.get_children()) == 4)
+        destination = self.tmp / "network-export.json"
+        with patch("console.diagnostics.network_panel.filedialog.asksaveasfilename", return_value=destination):
+            panel.export_button.invoke()
+        content = destination.read_text(encoding="utf-8")
+        self.assertNotIn("private-", content)
+        result = json.loads(content)
+        self.assertEqual(result["device_id"], ID)
+        self.assertEqual(result["capabilities"]["capture_port"], 8081)
+        self.assertEqual([row["boot_id"] for row in result["events"]], [42] * 4)
 
     def test_management_read_and_diagnostics(self):
         a = self.app

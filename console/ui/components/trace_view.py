@@ -43,8 +43,19 @@ def trace_segments(frames):
     return segments
 
 
-class TraceView(ttk.Frame):
+class StableTraceView(ttk.Frame):
     def __init__(self, parent):
+        self.filtered_frames = []
+        self.ranges = []
+        self.show_raw = False
+        self.live = False
+        self.wave_limit = 1.0
+        self.path_limit = .5
+        self._points = OrderedDict()
+        self._last = None
+        self._xy = (0.0, 0.0)
+        self._origin = None
+        self._segment = 0
         super().__init__(parent, style="Card.TFrame")
         self.columnconfigure(0, weight=1, uniform="plots")
         self.columnconfigure(1, weight=1, uniform="plots")
@@ -63,112 +74,6 @@ class TraceView(ttk.Frame):
         self.wave.bind("<Configure>", lambda _event: self.draw())
         self.path.bind("<Configure>", lambda _event: self.draw())
 
-    def set_data(self, frames, used_range=None, estimated=False):
-        self.frames = list(frames)
-        self.used_range, self.estimated = used_range, estimated
-        self.draw()
-
-    def draw(self):
-        for canvas in (self.wave, self.path):
-            canvas.delete("all")
-        segments = trace_segments(self.frames)
-        if not segments:
-            for canvas in (self.wave, self.path):
-                canvas.create_text(max(100, canvas.winfo_width()/2), max(70, canvas.winfo_height()/2),
-                                   text="已收到数据，但质量异常\n请查看下方提示" if self.frames else "暂无信号\n连接后即可实时显示", fill="#64748b", justify="center")
-            return
-        all_points = [point for segment in segments for point in segment]
-        gaps = max(0, len(segments)-1) + sum(bool(frame.get("flags")) for frame in self.frames)
-        self.note.set(("历史数据：时间仅为100Hz假设；" if self.estimated else "")
-                      + ("有数据缺口，图中已断开；" if gaps else "")
-                      + "轨迹根据角运动积分绘制，不是精确笔尖位置。")
-        self._draw_wave(segments, all_points)
-        self._draw_path(segments, all_points)
-
-    def _draw_wave(self, segments, points):
-        canvas = self.wave
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        if min(width, height) < 60:
-            return
-        left, right, top, bottom = 46, width-14, 30, height-32
-        t0, t1 = min(p[0] for p in points), max(p[0] for p in points)
-        t1 = max(t1, t0+.05)
-        limit = max(.2, max(abs(p[c]) for p in points for c in (1, 2)) * 1.1)
-        xx = lambda t: left + (t-t0)/(t1-t0)*(right-left)
-        yy = lambda value: (top+bottom)/2 - value/limit*(bottom-top)/2
-        if self.used_range and self.frames:
-            a, b = self.used_range
-            if isinstance(a, int) and isinstance(b, int) and 0 <= a <= b < len(self.frames):
-                origin = self.frames[0]["t_us"]
-                lo = xx((self.frames[a]["t_us"]-origin)/1e6)
-                hi = xx((self.frames[b]["t_us"]-origin)/1e6)
-                canvas.create_rectangle(left, top, max(left, lo), bottom, fill="#e2e8f0", outline="")
-                canvas.create_rectangle(min(right, hi), top, right, bottom, fill="#e2e8f0", outline="")
-        for fraction in (-1, 0, 1):
-            y = yy(limit*fraction)
-            canvas.create_line(left, y, right, y, fill="#dbe3ec")
-            canvas.create_text(left-5, y, text=f"{limit*fraction:.1f}", anchor="e", fill="#64748b", font=("Noto Sans CJK SC", 8))
-        for i in range(4):
-            t = t0 + (t1-t0)*i/3
-            x = xx(t)
-            canvas.create_text(x, bottom+13, text=f"{t:.2f}", fill="#64748b", font=("Noto Sans CJK SC", 8))
-        canvas.create_text(width/2, height-4, text="标称时间 / 秒" if self.estimated else "设备采样时间 / 秒", anchor="s", fill="#64748b", font=("Noto Sans CJK SC", 8))
-        for column, color, name, offset in ((1, "#2563eb", "gx", 0), (2, "#9333ea", "gz", 65)):
-            canvas.create_text(left+offset, 14, text="━ " + name, fill=color, anchor="w", font=("Noto Sans CJK SC", 9))
-            for segment in segments:
-                stride = max(1, len(segment)//1200)
-                subset = segment[::stride]
-                if subset[-1] != segment[-1]:
-                    subset.append(segment[-1])
-                coordinates = [value for p in subset for value in (xx(p[0]), yy(p[column]))]
-                if len(coordinates) >= 4:
-                    canvas.create_line(*coordinates, fill=color, width=2)
-                else:
-                    x, y = coordinates
-                    canvas.create_oval(x-2, y-2, x+2, y+2, fill=color, outline="")
-
-    def _draw_path(self, segments, points):
-        canvas = self.path
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        if min(width, height) < 60:
-            return
-        xmin, xmax = min(p[3] for p in points), max(p[3] for p in points)
-        ymin, ymax = min(p[4] for p in points), max(p[4] for p in points)
-        scale = min((width-50)/max(.05, xmax-xmin), (height-65)/max(.05, ymax-ymin)) * .85
-        xx = lambda x: width/2 + (x-(xmin+xmax)/2)*scale
-        yy = lambda y: (height-20)/2 + (y-(ymin+ymax)/2)*scale
-        canvas.create_text(12, 14, text="● 起点   ■ 终点／当前位置", fill="#475569", anchor="w", font=("Noto Sans CJK SC", 9))
-        canvas.create_line(10, (height-20)/2, width-10, (height-20)/2, fill="#e2e8f0")
-        canvas.create_line(width/2, 30, width/2, height-25, fill="#e2e8f0")
-        for segment in segments:
-            stride = max(1, len(segment)//1200)
-            subset = segment[::stride]
-            if subset[-1] != segment[-1]:
-                subset.append(segment[-1])
-            coordinates = [value for p in subset for value in (xx(p[3]), yy(p[4]))]
-            if len(coordinates) >= 4:
-                canvas.create_line(*coordinates, fill="#2563eb", width=2)
-            x, y = xx(segment[0][3]), yy(segment[0][4])
-            canvas.create_oval(x-4, y-4, x+4, y+4, fill="#16a34a", outline="")
-            x, y = xx(segment[-1][3]), yy(segment[-1][4])
-            canvas.create_rectangle(x-4, y-4, x+4, y+4, fill="#7c3aed", outline="")
-        canvas.create_text(width/2, height-9, text="等比例显示 · 每个完整数据段独立积分", fill="#64748b", font=("Noto Sans CJK SC", 8))
-
-
-class StableTraceView(TraceView):
-    def __init__(self, parent):
-        self.filtered_frames = []
-        self.ranges = []
-        self.show_raw = False
-        self.live = False
-        self.wave_limit = 1.0
-        self.path_limit = .5
-        self._points = OrderedDict()
-        self._last = None
-        self._xy = (0.0, 0.0)
-        self._origin = None
-        self._segment = 0
-        super().__init__(parent)
 
     def reset_view(self):
         self.wave_limit, self.path_limit = 1.0, .5
