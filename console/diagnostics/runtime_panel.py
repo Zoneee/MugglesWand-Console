@@ -309,7 +309,7 @@ class RuntimePanel:
         else:
             content = json.dumps(report, ensure_ascii=False, indent=2)
         try:
-            path.write_text(content, encoding="utf-8")
+            Path(path).write_text(content,encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
         except OSError as exc:
             self.note.set(f"导出失败 · {exc}")
