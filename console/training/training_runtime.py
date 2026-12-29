@@ -289,12 +289,21 @@ def storage_path(path):
     return Path("\\\\?\\" + path)
 
 
+def require_preparation_space(asset, cache, emit):
+    # The archive and unpacked tree coexist until the new component passes its probe.
+    required = asset.bytes + asset.unpacked_bytes
+    available = shutil.disk_usage(cache).free
+    details = (f"训练组件准备峰值约 {required:,} 字节（压缩包与解包文件同时存在），"
+               f"磁盘剩余 {available:,} 字节。位置：{cache.resolve()}")
+    emit("phase", message=details)
+    if available < required:
+        raise RuntimeError("训练组件缓存空间不足。" + details + "。请释放空间后重试。")
+
+
 def prepare_training(cancel, emit, *, asset=None, cache=None):
     asset = asset or selected_asset()
     cache = cache if cache is not None else app_data() / "training"
     check_cancel(cancel)
-    if python := installed_python(asset, cache):
-        return python
     final = component_root(asset, cache)
     try:
         final.parent.mkdir(parents=True, exist_ok=True)
@@ -302,7 +311,22 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
         with install_lock(final.with_suffix(".lock"), cancel):
             if python := installed_python(asset, cache):
                 check_cancel(cancel)
-                return python
+                emit("phase", message="正在自检已缓存的 CPU 训练组件…")
+                with tempfile.TemporaryDirectory(prefix=".probe-", dir=storage_path(final.parent)) as scratch:
+                    try:
+                        verify_runtime(python, cancel, Path(scratch) / "runtime.log")
+                    except CancelledError:
+                        raise
+                    except (OSError, RuntimeError) as error:
+                        emit("log", message=str(error))
+                        emit("phase", message="缓存的训练组件未通过自检，正在重新准备同版本组件…")
+                    else:
+                        check_cancel(cancel)
+                        return python
+            elif final.exists():
+                emit("phase", message="缓存的训练组件不完整，正在重新准备同版本组件…")
+            require_preparation_space(asset, final.parent, emit)
+            check_cancel(cancel)
             with tempfile.TemporaryDirectory(prefix=".prepare-", dir=storage_path(final.parent)) as scratch:
                 work = Path(scratch)
                 archive = work / ASSET

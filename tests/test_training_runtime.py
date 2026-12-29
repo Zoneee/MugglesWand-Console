@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
@@ -63,8 +64,38 @@ class TrainingRuntimeTests(unittest.TestCase):
         fetch.assert_called_once_with(asset)
         probe.assert_called_once()
         self.assertIn(f"{asset.bytes:,} 字节", str(self.events))
-        with patch.object(runtime, "open_download", side_effect=AssertionError("unexpected network")):
+        with (patch.object(runtime, "open_download", side_effect=AssertionError("unexpected network")),
+              patch.object(runtime, "verify_runtime") as probe):
             self.assertEqual(interpreter, self.prepare(asset))
+        self.assertEqual(probe.call_args.args[0], interpreter)
+
+    def test_peak_space_is_checked_before_download(self):
+        _, asset = self.archive()
+        required = asset.bytes + asset.unpacked_bytes
+        with (patch.object(runtime.shutil, "disk_usage", return_value=SimpleNamespace(free=required - 1)),
+              patch.object(runtime, "open_download") as download):
+            with self.assertRaisesRegex(RuntimeError, "缓存空间不足"):
+                self.prepare(asset)
+        download.assert_not_called()
+        self.assertIn(str(self.cache), str(self.events))
+        self.assertIn(f"{required:,}", str(self.events))
+
+    def test_cached_component_repaired_only_after_new_copy_passes(self):
+        raw, asset = self.archive()
+        with (patch.object(runtime, "open_download", return_value=Response(raw)),
+              patch.object(runtime, "verify_runtime")):
+            interpreter = self.prepare(asset)
+        interpreter.write_bytes(b"damaged")
+        with (patch.object(runtime, "open_download", return_value=Response(raw)),
+              patch.object(runtime, "verify_runtime", side_effect=RuntimeError("probe failed"))):
+            with self.assertRaisesRegex(RuntimeError, "probe failed"):
+                self.prepare(asset)
+        self.assertEqual(interpreter.read_bytes(), b"damaged")
+        with (patch.object(runtime, "open_download", return_value=Response(raw)) as download,
+              patch.object(runtime, "verify_runtime", side_effect=[RuntimeError("bad cache"), None])):
+            self.assertEqual(interpreter, self.prepare(asset))
+        self.assertEqual(interpreter.read_bytes(), b"fixture")
+        download.assert_called_once_with(asset)
 
     def test_failed_new_version_does_not_disturb_previous_component(self):
         original, previous = self.archive()
@@ -136,7 +167,7 @@ class TrainingRuntimeTests(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertEqual(results[0], results[1])
         fetch.assert_called_once()
-        probe.assert_called_once()
+        self.assertEqual(probe.call_count, 2)
 
     def test_archive_rejects_traversal_symlink_and_windows_aliases(self):
         link = ZipInfo("python/link")

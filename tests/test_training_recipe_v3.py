@@ -15,6 +15,7 @@ import dataset_v3
 from preprocessing_v3 import Filter
 import training_recipe as recipe
 from workflow import training_problem_v3
+from console.training.train_offline import training_statistics
 
 
 def defaults(root, count=3):
@@ -62,6 +63,41 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.data.glob('*.csv')},{'0.csv'})
         self.assertNotIn('0.csv',result['sources']['default']['files'])
         self.assertEqual(result['class_sources']['1']['count'],3)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "requires NumPy")
+    def test_v3_balanced_statistics_match_source_trainer_on_uneven_partitions(self):
+        import numpy as np
+
+        samples = [
+            {"label": label, "group_id": f"{label}-{i:03d}", "training_only": False}
+            for label in range(13) for i in range(5 if label == 0 else 120)
+        ]
+        partitions = recipe._splits(samples, 42)
+        labels = np.array([sample["label"] for sample in samples], dtype=np.int32)
+        for name, personal, default in (("train", 3, 72), ("validation", 1, 24), ("test", 1, 24)):
+            self.assertEqual(list(np.bincount(labels[partitions[name]])), [personal, *([default] * 12)])
+        self.assertEqual(len(set(sum(partitions.values(), []))), len(samples))
+
+        channels = np.array([[0., 20.], [13., -6.]], dtype=np.float32)
+        features = np.broadcast_to(channels[(labels != 0).astype(int), None, :], (len(labels), 100, 2)).copy()
+        features[partitions["validation"]] = 1e8
+        features[partitions["test"]] = -1e8
+        selected = partitions["train"]
+        mean, std, weights = training_statistics(features, labels, selected, np)
+
+        # V3 train.py uses per-sample float32 weights and weighted float64 moments.
+        counts = Counter(labels[selected])
+        reference = np.array([len(selected) / (13 * counts[label]) for label in labels[selected]], dtype=np.float32)
+        mass = reference.astype(np.float64)[:, None, None]
+        total = float(mass.sum()) * 100
+        training = features[selected].astype(np.float64)
+        center = (training * mass).sum(axis=(0, 1)) / total
+        spread = np.sqrt(((training - center) ** 2 * mass).sum(axis=(0, 1)) / total) + 1e-6
+        np.testing.assert_array_equal(weights, reference)
+        np.testing.assert_array_equal(mean, center.astype(np.float32))
+        np.testing.assert_array_equal(std, spread.astype(np.float32))
+        np.testing.assert_allclose(mean, [12, -4], atol=1e-6)
+        np.testing.assert_allclose(std, np.sqrt([12, 48]) + 1e-6, atol=1e-6)
 
     def test_started_partial_class_never_falls_back_to_defaults(self):
         personal(self.data)

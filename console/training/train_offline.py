@@ -40,7 +40,26 @@ def counts_for(labels, scores, sources, np):
     return report
 
 
-def fit_model(x_train, y_train, x_val, y_val, epochs, seed, np, tf):
+def training_statistics(features, labels, indices, np):
+    """Use the main V3 trainer's float32 weights and float64 accumulation."""
+    training = features[indices].astype(np.float64)
+    selected = labels[indices]
+    counts = np.bincount(selected, minlength=13)
+    if len(counts) != 13 or (counts == 0).any():
+        raise ValueError("训练分区缺少手势类别或包含无效类别")
+    weights = (len(selected) / (13 * counts[selected])).astype(np.float32)
+    mass = weights.astype(np.float64)[:, None, None]
+    divisor = float(np.sum(mass)) * training.shape[1]
+    center = np.sum(training * mass, axis=(0, 1)) / divisor
+    variance = np.sum((training - center) ** 2 * mass, axis=(0, 1)) / divisor
+    mean = center.astype(np.float32)
+    std = (np.sqrt(variance) + 1e-6).astype(np.float32)
+    if not np.isfinite(mean).all() or not np.isfinite(std).all() or not (std > 0).all():
+        raise ValueError("无法从训练样本计算有效的归一化参数")
+    return mean, std, weights
+
+
+def fit_model(x_train, y_train, x_val, y_val, epochs, seed, np, tf, *, weights):
     layers = tf.keras.layers
     tf.keras.utils.set_random_seed(seed)
     model = tf.keras.Sequential([
@@ -51,10 +70,6 @@ def fit_model(x_train, y_train, x_val, y_val, epochs, seed, np, tf):
     ])
     loss = tf.keras.losses.SparseCategoricalCrossentropy()
     model.compile(optimizer="adam", loss=loss)
-    class_counts = np.bincount(y_train, minlength=13)
-    if (class_counts == 0).any():
-        raise ValueError("训练分区缺少手势类别")
-    weights = len(y_train) / (13 * class_counts[y_train])
     rng = np.random.default_rng(seed)
     best_loss, best_weights, stale = float("inf"), None, 0
     for epoch in range(epochs):
@@ -149,16 +164,14 @@ def train(args):
     train_indices, validation, test = (partitions[name] for name in ("train", "validation", "test"))
     if not train_indices or not validation or not test:
         raise ValueError("训练、验证和测试分区都必须有有效样本")
-    training = features[train_indices]
-    mean = training.mean(axis=(0, 1))
-    std = training.std(axis=(0, 1)) + np.float32(1e-6)
+    mean, std, weights = training_statistics(features, labels, train_indices, np)
     features = (features - mean) / std
     if not np.isfinite(features).all():
         raise ValueError("标准化后的配方含非有限数值")
 
     print("[2/5] 在 CPU 上训练 13 类个人模型", flush=True)
     model = fit_model(features[train_indices], labels[train_indices], features[validation],
-                      labels[validation], args.epochs, args.seed, np, tf)
+                      labels[validation], args.epochs, args.seed, np, tf, weights=weights)
     print("[3/5] 转换为固件所需的 INT8 TensorFlow Lite 模型", flush=True)
     compressed = quantize(model, features[train_indices], args.conversion_dir or args.output_dir, np, tf)
     print("[4/5] 使用留出的样本检查量化模型", flush=True)
