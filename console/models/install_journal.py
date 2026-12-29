@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import uuid
 
-from console.capture.preprocessing_v3 import validate_seconds
+from console.capture.smooth_preprocessing import validate_seconds
 from console.models import model_install as protocol
 from console.device.device_client import DeviceError
-from console.storage.io import atomic_write, file_lock, sync_directory
+from console.storage.io import atomic_json, file_lock, sync_directory
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class InstallJournal:
         value = asdict(target) | {"version": 1}
         if phase is not None:
             value["phase"] = phase
-        atomic_write(self.path, (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8"))
+        atomic_json(self.path, value)
 
     def _archive(self):
         folder = self.path.parent / "archive"

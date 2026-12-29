@@ -2,14 +2,15 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import re
 
-from console.capture.capture import GESTURES
+from console.capture.gestures import GESTURES
 from console.device.device_client import DeviceError
 from console.device.identity import inspect_device, state_boot, verify_boot
-from effects import FUNCTIONS, LIGHTS, THEME_IDS, validate_bindings, validate_params, brightness_percent
-from console.training.workflow import atomic_json
+from console.bindings.effects import FUNCTIONS, LIGHTS, THEME_IDS, validate_bindings, validate_params, brightness_percent
+from console.storage.io import atomic_json
 
 
 _MODIFIERS = set(
@@ -163,7 +164,7 @@ class Draft:
                 assets=self.assets,
                 conflicts=sorted(self.conflicts),
                 uncertain=self.uncertain,
-            ),
+            ), newline=os.linesep,
         )
 
     def reconcile(self, new, assets):

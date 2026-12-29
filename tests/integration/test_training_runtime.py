@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
-import training_runtime as runtime
+from console.training import training_runtime as runtime
 
 
 class Response(io.BytesIO):

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from console.device.device_client import DeviceClient, DeviceError
 from console.models import model_install
 from console.models.install_journal import InstallJournal
-from console.capture.preprocessing_v3 import PROFILE_HASH
+from console.capture.smooth_preprocessing import PROFILE_HASH
 
 DEVICE = "123456abcdef"
 OTHER = "fedcba654321"

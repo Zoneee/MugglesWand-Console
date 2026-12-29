@@ -1,9 +1,7 @@
 """Windows interface enumeration and mDNS fixtures. No external traffic."""
 import ipaddress
 import struct
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from console.device import mdns

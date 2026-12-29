@@ -1,7 +1,7 @@
 """Deterministic discovery on simulated links. No LAN traffic."""
+from tests.fixtures.device import OTHER, capability
 import ipaddress
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -9,30 +9,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import wand_discovery as wd
-import deployment
-import deployment_v4
+from console.device import wand_discovery as wd
+from console.firmware import upgrade_flow
 from console.device import probe as connection
 from console.platform.network import Interface
-from preprocessing_v3 import PROFILE_HASH, PROFILE_ID
 
 ID = "abcdef123456"
-OTHER = "123456abcdef"
 NAME = "wand-caf123.local"
 IP = "192.168.3.25"
 OLD = "192.168.3.11"
 
 
-def capability(identity=ID):
-    return dict(type="capabilities", device_id=identity, device_control_version=4, sample_hz=100,
-                model_kind="personal", capture_protocol=2, capture_port=8081, capture_max_motion_ms=3000,
-                inference_max_motion_ms=3000, supported_preprocess=[PROFILE_ID],
-                capture_preprocess_hash=PROFILE_HASH, network_version=1)
-
 
 def avahi(ip, name=NAME):
     return f"=;wlan0;IPv4;wand;_http._tcp;local;{name};{ip};80;\n"
-
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -169,17 +159,19 @@ class DiscoveryTests(unittest.TestCase):
         check.assert_not_called()
 
     def test_ota_build_stops_before_compiling_for_different_wand(self):
-        with patch.object(deployment_v4, "get_capabilities", return_value=capability(OTHER)), \
-             patch.object(deployment_v4, "prepare_firmware") as build, \
-             self.assertRaisesRegex(deployment.DeploymentError, "不再对应所选魔杖"):
-            deployment_v4.deploy_v4(IP, self.path.parent, 3, self.cancel, None,
-                                     action="support", selected_id=ID)
+        from tests.fixtures.device import Sim44
+        from console.device.identity import DeviceChanged
+        client = Sim44()
+        client.caps["device_id"] = OTHER
+        with patch.object(upgrade_flow.dep, "prepare_firmware") as build, \
+             self.assertRaisesRegex(DeviceChanged, "身份"):
+            upgrade_flow.capture_device(client, ID)
         build.assert_not_called()
 
     def test_cross_device_motion_handshake_aborts_selection(self):
         found,=self.find().devices
         with patch.object(connection, "get_capabilities", return_value=capability()), \
-             patch.object(connection, "_read_hello", side_effect=deployment.IdentityMismatch("changed")), \
+             patch.object(connection, "_read_hello", side_effect=connection.IdentityMismatch("changed")), \
              patch.object(connection, "_read_info") as read, self.assertRaises(wd.DiscoveryError):
             wd.verify(found,self.cancel,self.progress.append)
         read.assert_not_called()
@@ -199,7 +191,6 @@ class DiscoveryTests(unittest.TestCase):
             self.assertLess(time.monotonic()-start,1)
         finally:
             release.set()
-
 
     def test_windows_finds_a_first_home_network_device_without_linux_tools(self):
         self.browse.return_value = [(IP, NAME), ("192.168.5.15", NAME), ("127.0.0.1", NAME)]

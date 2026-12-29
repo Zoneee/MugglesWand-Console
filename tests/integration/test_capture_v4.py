@@ -1,20 +1,19 @@
 """Exercise the real collector against a loopback V4 lease protocol peer."""
 import json
-from pathlib import Path
 import socket
-import sys
 import tempfile
 import threading
 import time
 import unittest
 
-from capture_v3 import CaptureSession
-from preprocessing_v3 import PROFILE_ID, PROFILE_HASH
+from console.capture.session import CaptureSession
+from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
 
 
 class Peer:
-    def __init__(self, corrupt=False, wrong_ack=False):
+    def __init__(self, corrupt=False, wrong_ack=False, request_offset=0):
         self.corrupt,self.wrong_ack=corrupt,wrong_ack
+        self.request_offset = request_offset
         self.commands=[]
         self.listener=socket.socket()
         self.listener.bind(('127.0.0.1',0));self.listener.listen(1)
@@ -40,8 +39,10 @@ class Peer:
                         if self.corrupt and p['type'] == 'abort':
                             # The aborted reader may already have closed the socket.
                             return
-                        send(dict(type='finished' if p['type']=='finish' else 'aborted',id=p['id'],
-                                  session_id='wrong' if self.wrong_ack else p['session_id'],actual_mode='inference'))
+                        if self.request_offset is not None:
+                            send(dict(type='finished' if p['type']=='finish' else 'aborted',
+                                      id=p['id'] + self.request_offset,
+                                      session_id='wrong' if self.wrong_ack else p['session_id'],actual_mode='inference'))
                     elif p['type']=='ping':send(dict(type='pong'))
         except Exception as e:self.errors.append(e)
         finally:self.listener.close()
@@ -95,6 +96,16 @@ class CaptureLeaseTests(unittest.TestCase):
         self.assertEqual([p['type']for p in peer.commands],['start','finish'])
         self.assertFalse(any(e=='device_session_released'for e,_ in events))
         self.assertTrue(any('尚未确认'in p.get('message','')for _,p in events))
+
+    def test_wrong_request_id_or_missing_ack_stays_unconfirmed_without_retry(self):
+        for offset in (1, None):
+            with self.subTest(offset=offset), Peer(request_offset=offset) as peer:
+                _, events, errors = self.run_session(peer)
+                self.assertEqual(errors, [])
+                self.assertEqual([packet["type"] for packet in peer.commands], ["start", "finish"])
+                self.assertFalse(any(event == "device_session_released" for event, _ in events))
+                self.assertTrue(any(event == "feedback" and "尚未确认" in payload.get("message", "")
+                                    for event, payload in events))
 
 
 if __name__=='__main__':unittest.main()

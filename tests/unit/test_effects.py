@@ -1,26 +1,18 @@
-from copy import deepcopy
-import json
+from tests.fixtures.device import bindings
 from pathlib import Path
-import sys
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from effects import (combination, edit_binding, validate_bindings, save_presets, load_presets,
+from console.bindings.effects import (combination, edit_binding, validate_bindings, save_presets, load_presets,
                      brightness_percent, brightness_wire, default_params, render_effect)
 
-
-def bindings():
-    return {"schema_version": 2, "revision": 8, "bindings": [
-        {"id": i, "enabled": True, "function": {"type": "ha", "parameter": f"wand_{i}"},
-         "light": {"type": "none", "params": {}}} for i in range(13)]}
 
 
 def params():
     return dict(colors=["#ff0000"], brightness=64, duration_ms=1000, period_ms=1000,
                 start_led=1, end_led=40, tail=10, direction="forward")
-
 
 class EffectsTests(unittest.TestCase):
     def test_function_and_light_selections_form_all_four_combinations_directly(self):
@@ -114,7 +106,6 @@ std::cout<<"\\n";}}}
             preview=render_effect(kind,default_params(kind),int(elapsed))
             # C++ rounds float32; the desktop uses double precision, at most one level differs.
             self.assertLessEqual(max(abs(a-b) for px,py in zip(firmware,preview) for a,b in zip(px,py)),1,(kind,elapsed))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,14 +7,14 @@ import re
 import time
 
 from console.firmware import deployment as dep
-from console.firmware.deployment_v4 import preservation_pov_library, referenced_assets, verify_pov_build
 from console.models.model_package import validate_model_package, validate_recipe_current
-from console.storage.paths import DATA_ROOT
-from console.training.workflow import PROJECT_ROOT, FIRMWARE_DIR, current_model_v3, atomic_json, make_run_dir
-from pov_library import validate_library, load_library
+from console.storage.paths import DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT
+from console.storage.io import atomic_json
+from console.training.workflow import current_model_v3, make_run_dir
+from console.bindings.pov_library import (MONO_HASH, builtin_library, load_library, mono_library, private_releases, validate_library)
 from console.device.identity import inspect_device, state_boot, verify_boot
 from console.device.center_device import managed_read
-from effects import validate_bindings
+from console.bindings.effects import validate_bindings
 
 Error = dep.DeploymentError
 ACTIONS = {
@@ -27,6 +27,62 @@ ACTIONS = {
     "builtin": "使用原厂识别模型",
     "file": "安装已有固件 / 回退",
 }
+
+
+def preservation_pov_library(capabilities, search_roots):
+    builtin = builtin_library()
+    expected = (capabilities or {}).get('pov_library_sha256')
+    if not expected:
+        if (capabilities or {}).get('device_control_version', 0) >= 4:
+            raise Error('第四版设备缺少光绘库身份，已停止更新')
+        return builtin  # First V4 migration installs the explicitly documented five presets.
+    if expected == builtin['pov_library_sha256']:
+        return builtin
+    if expected == MONO_HASH:
+        return mono_library()
+    for library in private_releases().values():
+        if expected == library['pov_library_sha256']:
+            return library
+    candidates = set()
+    for root in search_roots:
+        root = Path(root)
+        if root.is_dir():
+            for directory, children, files in os.walk(root):
+                children[:] = [n for n in children if n not in ('.pio', '.venv', '.git', 'source', '__pycache__')]
+                if '.gesture-trainer' in Path(directory).parts:
+                    for name in ('pov-library.json', f'pov-library-mono-{expected}.json'):
+                        if name in files:
+                            candidates.add(Path(directory)/name)
+    for path in sorted(candidates):
+        try:
+            library = load_library(path)
+            if library['pov_library_sha256'] == expected:
+                return library
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    raise Error('未找到设备已安装光绘库的完整本地备份；为避免丢失图案，已停止更新')
+
+
+def referenced_assets(bindings):
+    rows = bindings.get('bindings', []) if isinstance(bindings, dict) else bindings
+    if not isinstance(rows, list):
+        raise Error('无法读取设备手势绑定，不能确认光绘是否仍被引用')
+    result = set()
+    for row in rows:
+        light = row.get('light', {})
+        if light.get('type') == 'pov':
+            params = light.get('params', {})
+            ident = params.get('asset_id', params.get('pattern_id', params.get('pattern')))
+            if not isinstance(ident, str):
+                raise Error('设备光绘绑定缺少稳定标识')
+            result.add(ident)
+    return result
+
+
+def verify_pov_build(build, library):
+    value = validate_library(library)
+    if build.get('pov_library_sha256') != value['pov_library_sha256']:
+        raise Error('构建固件的光绘库与所选内容不一致，已停止')
 
 
 def read(path):
@@ -82,7 +138,8 @@ def inventory(directory, storage):
         hints = {}
     files = set()
     history = DATA_ROOT if os.name == "nt" else PROJECT_ROOT / "my-gesture-data"
-    for start in {Path(directory), history, Path(storage) / "builds"}:
+    storage = Path(storage)
+    for start in {Path(directory), history, storage / "builds", storage / ".gesture-trainer/builds"}:
         if not start.is_dir():
             continue
         for base, children, names in os.walk(start):
@@ -338,15 +395,15 @@ def install(job, client, host, path, cancel, emit, *, resume=False):
         if capture_device(client, target["id"]) != target:
             raise Error("设备状态、开关或绑定已变化，请重新准备并核对")
     job = dict(job, stage="waiting", timestamp=time.time())
-    atomic_json(path, job)
+    atomic_json(path, job, newline=os.linesep)
 
     def relay(kind, **kw):
         if kind == "phase" and "正在写入固件" in kw["message"]:
             job["stage"] = "uncertain"
-            atomic_json(path, job)
+            atomic_json(path, job, newline=os.linesep)
         elif kind == "progress" and kw["value"] == 100:
             job["stage"] = "received"
-            atomic_json(path, job)
+            atomic_json(path, job, newline=os.linesep)
         emit(kind, **kw)
 
     old = target["caps"]

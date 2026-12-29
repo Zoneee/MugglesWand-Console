@@ -1,19 +1,133 @@
 """Two visible versions of each gesture: installed and draft."""
 
 from copy import deepcopy
+from pathlib import Path
+from console.app.tasks import start_worker
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from console.storage.paths import BUNDLE
+from console.storage.paths import BUNDLE, DATA_ROOT
 from console.bindings import binding_drafts as bd
-from effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
-from gesture_reference import GUIDE_REGIONS
+from console.bindings.effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
+from console.ui.components.gesture_reference import GUIDE_REGIONS
 from console.device.device_client import DeviceError
 
 
+from console.bindings.effects import (
+    DIRECTIONS, THEME_IDS, default_params, effect_directions, editable_params, validate_params,
+)
+from console.capture.gestures import GESTURES
+from console.ui.components.pov_preview import PovPreview
+from console.ui.components.theme_preview import ThemePreview
+
+
 class BindingEditor:
+    def _initialize_bindings(self, root):
+        self._binding_id = ""
+        self._binding_blocked = False
+        self._saved_rows = []
+        self._bindings = self._effects_catalog = None
+        self._device_pov_assets = []
+        self._binding_pixel_cache = {}
+        self._binding_preview_generation = 0
+        self._binding_preview_timer = None
+        self.effects_status = tk.StringVar(root)
+        self.binding_gesture = tk.StringVar(root, value="0")
+        self.binding_enabled = tk.BooleanVar(root, value=True)
+        self.binding_function = tk.StringVar(root, value=FUNCTIONS["none"])
+        self.binding_parameter = tk.StringVar(root)
+        self.binding_light = tk.StringVar(root, value=LIGHTS["none"])
+        self.effect_values = {key: tk.StringVar(root) for key in
+            ("colors", "brightness", "duration_ms", "period_ms", "start_led", "end_led", "tail", "direction", "asset_id")}
+        self.effect_reverse = tk.BooleanVar(root, value=False)
+        self.binding_preset = tk.StringVar(root)
+
     def _layout_bindings(self, parent):
-        super()._layout_bindings(parent)
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+        head = ttk.Frame(parent,padding=(12,8),style="Card.TFrame")
+        head.grid(row=0,column=0,sticky="ew",padx=16,pady=8)
+        row = ttk.Frame(head, style="Card.TFrame"); row.pack(fill="x", pady=(6, 0))
+        self.bindings_read_button = ttk.Button(row, text="重新读取绑定", command=self._read_bindings)
+        self.bindings_save_button = ttk.Button(row, text="保存绑定到魔杖", style="Primary.TButton",
+                                               command=self._save_bindings)
+        self.bindings_reset_button = ttk.Button(row, text="恢复损坏配置", command=self._restore_bindings)
+        self.color_bindings_button = ttk.Button(row, text="载入 13 款纯灯效", command=self._load_color_bindings)
+        ttk.Label(head, textvariable=self.effects_status, style="CardMuted.TLabel", wraplength=1100).pack(anchor="w", pady=(8, 0))
+        body = ttk.Panedwindow(parent, orient="horizontal")
+        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+        listing = ttk.Frame(body, padding=12, style="Card.TFrame")
+        editor = ttk.Frame(body, padding=16, style="Card.TFrame")
+        body.add(listing, weight=1); body.add(editor, weight=2)
+        ttk.Style().configure("Binding.Treeview",rowheight=21)
+        self.binding_tree = ttk.Treeview(listing,style="Binding.Treeview", columns=("enabled", "function", "light", "trigger"), show="tree headings", height=13, selectmode="browse")
+        self.binding_tree.heading("#0", text="手势"); self.binding_tree.column("#0", width=133)
+        for key, label, width in (("enabled", "启用", 45), ("function", "功能", 94), ("light", "灯效", 94), ("trigger","杖上绑定",88)):
+            self.binding_tree.heading(key, text=label); self.binding_tree.column(key, width=width)
+        listing.columnconfigure(0, weight=1); listing.rowconfigure(0, weight=1)
+        self.binding_tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(listing, command=self.binding_tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.trigger_buttons = []
+        for n in range(13):
+            button = tk.Button(self.binding_tree,text="▶ 触发",command=lambda i=n:self._perform("trigger",i),
+                               bd=0,highlightthickness=0,relief="flat",fg="#1558ac",bg="#e4efff",
+                               activebackground="#c3dbff",cursor="hand2",pady=0,padx=0)
+            self.trigger_buttons.append(button)
+        self.binding_tree.configure(yscrollcommand=lambda *args:(scroll.set(*args),self._position_triggers()))
+        self.binding_tree.bind("<Configure>",lambda _:self._position_triggers())
+        self.binding_tree.bind("<ButtonRelease-1>",lambda _:self._position_triggers(),add="+")
+        self.binding_tree.bind("<<TreeviewSelect>>", self._binding_selected)
+        preview = ttk.LabelFrame(listing, text="电脑预览 · 不点亮魔杖", padding=8)
+        preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.binding_preview_status = tk.StringVar(self.root, value="选择灯效即可预览；选择“无灯效”不会亮灯。")
+        ttk.Label(preview, textvariable=self.binding_preview_status, wraplength=480).pack(anchor="w", pady=(0, 5))
+        self.binding_theme = ThemePreview(preview, compact=True)
+        self.binding_theme.pack(fill="x")
+        self.binding_pov_preview = PovPreview(preview, compact=True, autoplay=True)
+        editor.columnconfigure(1, weight=1)
+        ttk.Label(editor, text="当前手势", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 12))
+        ttk.Label(editor, textvariable=self.binding_gesture, style="Section.TLabel").grid(row=0, column=1, sticky="w", padx=8, pady=(0, 12))
+        self.binding_enabled_switch = ttk.Checkbutton(editor, text="启用此手势（禁用保留配置）", variable=self.binding_enabled)
+        self.binding_enabled_switch.grid(row=0, column=1, sticky="e")
+        self.binding_controls = []
+        for i, (label, variable, choices) in enumerate((("功能", self.binding_function, tuple(FUNCTIONS.values())),
+                ("灯效", self.binding_light, tuple(LIGHTS.values()))), 1):
+            ttk.Label(editor, text=label, style="Card.TLabel").grid(row=i, column=0, sticky="w", pady=5)
+            combo = ttk.Combobox(editor, textvariable=variable, values=choices, state="readonly", width=22)
+            combo.grid(row=i, column=1, sticky="ew", pady=5)
+            self.binding_controls.append(combo)
+            if variable is self.binding_light:
+                combo.bind("<<ComboboxSelected>>", self._effect_changed)
+        ttk.Label(editor, text="功能参数", style="Card.TLabel").grid(row=4, column=0, sticky="w", pady=5)
+        self.parameter_entry = ttk.Entry(editor, textvariable=self.binding_parameter)
+        self.parameter_entry.grid(row=4, column=1, sticky="ew", pady=5)
+        self.binding_params = params = ttk.LabelFrame(editor, text="灯效参数", padding=10)
+        params.grid(row=6, column=0, columnspan=2, sticky="ew", pady=10)
+        params.columnconfigure(1, weight=1)
+        labels = (("colors", "颜色（逗号分隔）"), ("brightness", "亮度 0～100%"), ("duration_ms", "持续毫秒"),
+                  ("period_ms", "周期毫秒"), ("start_led", "起始灯珠"), ("end_led", "结束灯珠"),
+                  ("tail", "拖尾长度"), ("direction", "方向"), ("asset_id", "设备光绘图案"))
+        self.param_entries, self.param_labels = {}, {}
+        for i, (key, label) in enumerate(labels):
+            self.param_labels[key] = ttk.Label(params, text=label)
+            self.param_labels[key].grid(row=i, column=0, sticky="w", padx=(0, 12), pady=2)
+            entry = ttk.Combobox(params, textvariable=self.effect_values[key], values=tuple(DIRECTIONS.values()) if key == "direction" else (), state="readonly") if key in ("direction", "asset_id") else ttk.Entry(params, textvariable=self.effect_values[key])
+            entry.grid(row=i, column=1, sticky="ew", pady=2)
+            self.param_entries[key] = entry
+            if key == "asset_id":
+                entry.bind("<<ComboboxSelected>>", self._pov_binding_changed)
+        self.reverse_button = ttk.Checkbutton(params, text="光绘反向播放", variable=self.effect_reverse)
+        self.reverse_button.grid(row=len(labels), column=1, sticky="w")
+        self.binding_guide = ttk.Label(params, text="紫灯常亮后先停稳，10 秒内沿箭头直线平扫。播放一次后退出。",
+                                       justify="left", wraplength=440)
+        self.binding_guide.grid(row=len(labels)+1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        preset_box = ttk.Frame(editor, style="Card.TFrame")
+        preset_box.grid(row=7, column=0, columnspan=2, sticky="ew", pady=5)
+        ttk.Label(preset_box, text="复制灯效预设", style="Card.TLabel").pack(side="left", padx=(0, 8))
+        self.binding_preset_combo = ttk.Combobox(preset_box, textvariable=self.binding_preset, state="readonly", width=24)
+        self.binding_preset_combo.pack(side="left", fill="x", expand=True)
+        self.binding_preset_combo.bind("<<ComboboxSelected>>", self._binding_preset_changed)
         self.draft = None
         self.loading = False
         self.persist_timer = None
@@ -28,9 +142,6 @@ class BindingEditor:
         for var in self.form.values():
             var.trace_add("write", self._changed)
         bar = self.bindings_read_button.master
-        for w in bar.winfo_children():
-            w.pack_forget()
-        self.bindings_read_button.configure(text="重新读取绑定")
         self.bindings_read_button.pack(side="left")
         self.diff_button = ttk.Button(bar, text="查看修改", command=self._diff)
         self.diff_button.pack(side="left", padx=5)
@@ -38,12 +149,8 @@ class BindingEditor:
         self.discard_all.pack(side="left")
         self.color_bindings_button.pack(side="left", padx=5)
         self.bindings_save_button.pack(side="right")
-        self.bindings_reset_button.configure(text="恢复损坏配置")
         self.bind_label = tk.StringVar(value="请先查找魔杖或重新读取绑定")
         ttk.Label(bar.master, textvariable=self.bind_label, style="Card.TLabel").pack(anchor="w", pady=2)
-        for w in bar.master.pack_slaves():
-            if isinstance(w, ttk.Label) and str(w.cget("textvariable")) == str(self.runtime.summary):
-                w.pack_forget()
         self.effects_status.set("仅更新手势功能与灯光。立即生效，关机保留，无需训练、编译或 OTA。")
         editor = self.binding_params.master
         editor.configure(padding=10)
@@ -76,10 +183,6 @@ class BindingEditor:
         self.binding_tree.master.master.pane(0, weight=1)
         self.binding_tree.master.master.pane(1, weight=2)
         self.binding_tree.master.master.grid_configure(padx=8, pady=0)
-        self.binding_apply_button.grid_forget()
-        self.binding_apply_button.destroy()
-        for w in editor.grid_slaves(row=5):
-            w.grid_remove()
         self.field_hint = ttk.Label(editor, style="CardMuted.TLabel", wraplength=395)
         self.field_hint.grid(row=5, column=0, columnspan=2, sticky="w", pady=2)
         self.binding_params.configure(padding=5)
@@ -108,15 +211,12 @@ class BindingEditor:
         self.install_asset = ttk.Button(actions, text="前往安装光绘", command=self._upload_pov)
         foot = ttk.Frame(parent)
         foot.grid(row=2, column=0, padx=10, pady=5, sticky="ew")
-        self.stop_effect.pack_forget()
         self.play_saved = ttk.Button(
             foot,
             text="试播杖上手势",
             command=lambda: self._perform("trigger", int(self.binding_gesture.get())),
         )
         self.play_saved.pack(side="left", padx=4)
-        self.preview_device.grid_forget()
-        self.preview_device.destroy()
         self.preview_device = ttk.Button(
             foot, text="试播当前编辑", style="Primary.TButton", command=lambda: self._perform("preview")
         )
@@ -153,7 +253,25 @@ class BindingEditor:
         self.draft = None
         self.loading = True
         try:
-            super()._clear_bindings()
+            self._bindings = self._effects_catalog = None
+            self._binding_blocked = False
+            self._binding_id = ""
+            self._saved_rows = []
+            self._device_pov_assets = []
+            self._binding_pixel_cache.clear()
+            self._binding_preview_generation += 1
+            self.param_entries["asset_id"].configure(values=())
+            self.binding_tree.delete(*self.binding_tree.get_children())
+            self._position_triggers()
+            self.binding_gesture.set("0")
+            self.binding_enabled.set(True)
+            self.binding_function.set(FUNCTIONS["none"])
+            self.binding_parameter.set("")
+            self.binding_light.set(LIGHTS["none"])
+            self.binding_preset.set("")
+            self._show_effect_params({})
+            self.binding_pov_preview.set_asset(None, caption="请先读取设备绑定。")
+            self.effects_status.set("地址已变更，请重新读取设备绑定。")
             self.comparison.set("")
             self.validation.set("")
         finally:
@@ -236,7 +354,12 @@ class BindingEditor:
 
     def _editor_params(self, kind):
         if kind != "pov":
-            return super()._editor_params(kind)
+            if kind in THEME_IDS:
+                params = self._theme_params(kind, self.effect_values)
+            else:
+                row = self._bindings["bindings"][int(self.binding_gesture.get())]
+                params = row["light"]["params"] if row["light"]["type"] == kind else next((item.get("defaults", {}) for item in (self._effects_catalog or {}).get("effects", []) if item.get("type") == kind), {})
+            return validate_params(kind, params)
         item = self._picked_asset()
         if not item:
             raise ValueError("光绘图案需要重新选择")
@@ -269,7 +392,55 @@ class BindingEditor:
                 except ValueError as exc:
                     self.binding_preview_status.set(str(exc))
                 return
-        super()._refresh_binding_preview()
+        self._cancel_after("_binding_preview_timer")
+        self._binding_preview_generation += 1
+        generation = self._binding_preview_generation
+        kind = self._choice_id(LIGHTS, self.binding_light.get())
+        if kind != "pov":
+            self.binding_pov_preview.pack_forget()
+            self.binding_theme.pack(fill="x")
+            if kind in THEME_IDS:
+                try:
+                    self.binding_theme.show(kind, self._editor_params(kind))
+                    self.binding_preview_status.set("预览采用当前编辑区的参数。")
+                except (ValueError, TypeError) as exc:
+                    self.binding_preview_status.set(str(exc))
+                    self.binding_theme.clear("参数尚未填好，暂时无法预览")
+            else:
+                message = {"none": "此手势不播放灯光", "illumination_toggle": "每次触发切换照明开关",
+                           "lights_off": "触发时熄灭自定义灯光"}.get(kind, "此旧版灯效暂无电脑动画")
+                self.binding_theme.clear(message)
+                self.binding_preview_status.set("选择主题灯效或光绘可查看演示。")
+            return
+        self.binding_theme.pack_forget()
+        self.binding_pov_preview.pack(fill="both", expand=True)
+        try:
+            params = self._editor_params(kind)
+            metadata = next(asset for asset in self._device_pov_assets if asset["id"] == params["asset_id"])
+            expected_hash = metadata.get("sha256", metadata.get("hash"))
+            if not isinstance(expected_hash, str) or len(expected_hash) != 64:
+                raise ValueError("设备目录缺少此图案的内容摘要；绑定可保留，暂不能核验预览。")
+            key = (metadata["id"], expected_hash)
+            if key in self._binding_pixel_cache:
+                self._show_binding_pov(self._binding_pixel_cache[key], params)
+                return
+            self.binding_pov_preview.set_asset(None, caption="正在查找与魔杖内容一致的本地图案……")
+            self.binding_preview_status.set("按图案 ID 和内容摘要核对，不使用同名草稿代替。")
+            api = self._pov_api()
+            library = self._pov_library
+            device_generation = self._device_generation
+            roots = [Path(self.directory.get()).expanduser().resolve()/".gesture-trainer", DATA_ROOT]
+            def resolve():
+                try:
+                    asset = self._find_preview_asset(api, library, roots, *key)
+                except (OSError, ValueError, TypeError, KeyError):
+                    asset = None
+                self._queue_device_event("binding_pixels", generation=device_generation,
+                             preview_generation=generation, key=key, asset=asset, params=params)
+            start_worker("wand-preview-backup", resolve)
+        except (ValueError, TypeError, StopIteration) as exc:
+            self.binding_preview_status.set(str(exc))
+            self.binding_pov_preview.set_asset(None, caption=str(exc))
 
     def _pov_binding_changed(self, _=None):
         a = self._picked_asset()
@@ -304,7 +475,7 @@ class BindingEditor:
         self.loading = True
         try:
             entry = self.draft.edits.get(n, {})
-            super()._binding_selected()
+            self._load_selected_binding(n)
             raw = entry.get("raw")
             if raw:
                 if raw["light"] != self.binding_light.get():
@@ -380,7 +551,7 @@ class BindingEditor:
         )
 
     def _changed(self, *_):
-        if self.loading or not self.draft or not self._v4_ready:
+        if self.loading or not self.draft or not self._controls_ready:
             return
         n = int(self.binding_gesture.get())
         raw = {k: v.get() for k, v in self.form.items()}
@@ -412,7 +583,6 @@ class BindingEditor:
 
     def _sync_table(self):
         d = self.draft
-        self._binding_dirty = bool(d.edits)
         for n in range(13):
             if not self.binding_tree.exists(str(n)):
                 continue
@@ -440,7 +610,7 @@ class BindingEditor:
                 str(n), values=(status, FUNCTIONS[row["function"]["type"]], name, ""), tags=(tag,)
             )
         self._row_state(int(self.binding_gesture.get()))
-        self._refresh_v4()
+        self._refresh_device_controls()
 
     def _row_state(self, n):
         d = self.draft
@@ -594,5 +764,160 @@ class BindingEditor:
     def _restore_bindings(self):
         self._save_bindings(reset=True)
 
-    def _has_binding_draft(self):
-        return bool(self.draft and self.draft.edits)
+    def _load_selected_binding(self, number):
+        row = self._bindings["bindings"][number]
+        self.binding_gesture.set(str(row["id"]))
+        self.binding_enabled.set(row["enabled"])
+        self.binding_function.set(FUNCTIONS[row["function"]["type"]])
+        self.binding_parameter.set(row["function"]["parameter"])
+        self.binding_light.set(LIGHTS[row["light"]["type"]])
+        self._show_effect_params(row["light"]["params"])
+        self._refresh_binding_preview()
+
+    def _cancel_after(self, attribute):
+        identifier = getattr(self, attribute, None)
+        if identifier is not None:
+            self.root.after_cancel(identifier)
+            setattr(self, attribute, None)
+
+    def _render_bindings(self):
+        selected = self.binding_tree.selection()
+        self.binding_tree.delete(*self.binding_tree.get_children())
+        if not self._bindings:
+            return
+        for row in self._bindings["bindings"]:
+            number = row["id"]
+            light = row["light"]
+            name = LIGHTS[light["type"]]
+            if light["type"] == "pov":
+                name = next((a["name"] for a in self._device_pov_assets if a["id"] == light["params"]["asset_id"]), name)
+            self.binding_tree.insert("", "end", iid=str(number), text=f"{number} {GESTURES[number]}", values=(
+                "✓" if row["enabled"] else "关闭", FUNCTIONS.get(row["function"]["type"], row["function"]["type"]), name, ""))
+        self._position_triggers()
+        if selected:
+            self.binding_tree.selection_set(selected)
+
+    @staticmethod
+    def _choice_id(mapping, value):
+        return next((key for key, label in mapping.items() if label == value), value)
+
+    def _show_effect_params(self, params):
+        kind = self._choice_id(LIGHTS, self.binding_light.get())
+        for key, variable in self.effect_values.items():
+            value = params.get(key, "")
+            variable.set(", ".join(value) if key == "colors" and isinstance(value, list) else str(value))
+            if key == "brightness" and type(value) is int:
+                variable.set(brightness_percent(value))
+            elif key == "direction":
+                variable.set(effect_directions(kind).get(value, value))
+            if key == "asset_id":
+                asset = next((asset for asset in self._device_pov_assets if asset["id"] == value), None)
+                if asset:
+                    variable.set(self._asset_label(asset))
+        self.effect_reverse.set(bool(params.get("reverse", False)))
+        item = next((item for item in (self._effects_catalog or {}).get("effects", []) if item.get("type") == kind), {})
+        editable = item.get("editable_params", editable_params(kind)) if kind in THEME_IDS else ()
+        if kind == "pov":
+            editable = ("asset_id", "brightness")
+        self._show_field(self.binding_params, bool(editable))
+        for key, entry in self.param_entries.items():
+            for widget in (self.param_labels[key], entry):
+                self._show_field(widget, key in editable)
+        self._show_field(self.reverse_button, kind == "pov")
+        self._show_field(self.binding_guide, kind == "pov")
+
+    @staticmethod
+    def _show_field(widget, visible):
+        if visible:
+            widget.grid()
+        else:
+            widget.grid_remove()
+
+    def _effect_changed(self, _event=None):
+        kind = self._choice_id(LIGHTS, self.binding_light.get())
+        catalog = (self._effects_catalog or {}).get("effects", [])
+        item = next((row for row in catalog if row.get("type") == kind), None)
+        defaults = item.get("defaults", {}) if item else {}
+        if item is None and kind in THEME_IDS:
+            defaults = default_params(kind)
+        self._show_effect_params(defaults)
+        if not self._bindings:
+            self.effects_status.set("本地预览中。请先读取设备绑定，再为手势选择功能和灯效。")
+        self._refresh_binding_preview()
+
+    def _schedule_binding_preview(self, *_):
+        self._binding_preview_generation += 1
+        self._cancel_after("_binding_preview_timer")
+        self._binding_preview_timer = self.root.after(250, self._refresh_binding_preview)
+
+    @staticmethod
+    def _find_preview_asset(api, local_library, roots, ident, expected_hash):
+        def match(checked):
+            return next((asset for asset in checked["assets"] if asset["id"] == ident and asset["sha256"] == expected_hash), None)
+
+        # Check in-memory pixels too. The file loaders already recalculate hashes.
+        try:
+            found = match(api.validate_library(local_library))
+        except (ValueError, OSError, TypeError, KeyError):
+            found = None
+        if found is not None:
+            return found
+        if ident.startswith("builtin."):
+            found = match(api.builtin_library()) or match(api.mono_library())
+            if found:
+                return found
+            for release in api.private_releases().values():
+                found = match(release)
+                if found:
+                    return found
+            return None
+        import os
+        seen = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for directory, children, files in os.walk(root):
+                children[:] = [name for name in children if name not in (".pio", ".venv", ".git", "source", "__pycache__")]
+                if "pov-library.json" not in files or ".gesture-trainer" not in Path(directory).parts:
+                    continue
+                path = Path(directory)/"pov-library.json"
+                if path in seen:
+                    continue
+                seen.add(path)
+                try:
+                    found = match(api.load_library(path))
+                    if found is not None:
+                        return found
+                except (ValueError, OSError, TypeError, KeyError):
+                    continue
+        return None
+
+    def _show_binding_pov(self, asset, params):
+        if asset is None:
+            message = "这张图已安装在魔杖，但本机没有匹配的图案备份，暂时无法预览；绑定仍可保存。"
+            self.binding_preview_status.set(message)
+            self.binding_pov_preview.set_asset(None, caption=message)
+        else:
+            edition = self._edition(asset)
+            self.binding_preview_status.set(f"已核对杖上图案 · {edition} · 采用编辑区亮度和方向")
+            self.binding_pov_preview.set_asset(asset, brightness=params["brightness"], reverse=params["reverse"])
+
+    def _position_triggers(self):
+        for i, button in enumerate(self.trigger_buttons):
+            box=self.binding_tree.bbox(str(i),"trigger") if self.binding_tree.exists(str(i)) else ()
+            if box:
+                x,y,w,h=box
+                button.place(x=x+1,y=y+1,width=w-2,height=h-2)
+            else:
+                button.place_forget()
+
+    def _binding_preset_changed(self, _event=None):
+        try:
+            index = int(self.binding_preset.get().split(".", 1)[0])-1
+            item = self._theme_rows[index]
+            self.binding_light.set(LIGHTS[item["type"]])
+            self._show_effect_params(deepcopy(item["params"]))
+            self._refresh_binding_preview()
+            self.effects_status.set("已将预设参数复制到编辑区；确认后可保存到魔杖。")
+        except (ValueError, IndexError, TypeError):
+            self.effects_status.set("请选择有效的灯效预设。")

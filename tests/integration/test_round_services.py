@@ -7,9 +7,9 @@ from unittest.mock import Mock
 
 from console.capture.service import prepare_capture
 from console.inference.service import prepare_trial
-from console.storage.dataset_v3 import load_archived_attempts, save_attempt, scan_dataset_v3
-from tests.unit.test_dataset_v3 import attempt
-from tests.unit import test_model_package as fixtures
+from console.storage.gesture_dataset import load_archived_attempts, save_attempt, scan_dataset_v3
+from tests.fixtures.training import attempt
+from tests.fixtures import model as fixtures
 
 
 class RoundServicesTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class RoundServicesTests(unittest.TestCase):
         self.assertEqual(scan_dataset_v3(self.directory)[1].count, 0)
 
     def test_trial_pins_model_and_device_across_transport_setup(self):
-        model = fixtures.PackageTests()
+        model = fixtures.PackageFixture()
         model.setUp()
         self.addCleanup(model.doCleanups)
         identity = model.manifest["model_bundle_sha256"]

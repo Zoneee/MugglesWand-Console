@@ -8,63 +8,13 @@ import webbrowser
 
 from console.diagnostics.runtime_panel import RuntimePanel
 from console.diagnostics.network_panel import NetworkPanel
-from trace_v3 import StableTraceView
+from console.ui.components.controls import block, btn, line, table, tabs
+from console.ui.components.trace_view import StableTraceView
 from console.device.device_client import address
 from console.diagnostics.runtime_log import fields
 from console.device import center_device as dev
 from console.device.console_text import contains_password
 from console.device.identity import inspect_device, verify_boot
-
-
-def tabs(parent, names):
-    book = ttk.Notebook(parent)
-    book.pack(fill="both", expand=True, padx=8, pady=6)
-    frames = []
-    for name in names:
-        frame = ttk.Frame(book)
-        book.add(frame, text=name)
-        frames.append(frame)
-    return book, frames
-
-
-def btn(parent, title, action, style="TButton", side="left"):
-    b = ttk.Button(parent, text=title, command=action, style=style)
-    b.pack(side=side, padx=3)
-    return b
-
-
-def line(parent, style="TFrame", pad=5):
-    row = ttk.Frame(parent, style=style)
-    row.pack(fill="x", padx=8, pady=pad)
-    return row
-
-
-def table(parent, columns, height=10):
-    frame = ttk.Frame(parent)
-    frame.pack(fill="both", expand=True, padx=10, pady=6)
-    view = ttk.Treeview(
-        frame,
-        columns=[k for k, w in columns],
-        show="headings",
-        selectmode="browse",
-        height=height,
-        style="Runtime.Treeview",
-    )
-    for key, w in columns:
-        view.heading(key, text=key)
-        view.column(key, width=w, minwidth=42, stretch=key == columns[-1][0])
-    sc = ttk.Scrollbar(frame, command=view.yview)
-    sc.pack(side="right", fill="y")
-    view.configure(yscrollcommand=sc.set)
-    view.pack(fill="both", expand=True)
-    return view
-
-
-def block(parent, heading):
-    frame = ttk.Frame(parent, style="Card.TFrame", padding=12)
-    frame.pack(fill="x", padx=10, pady=5)
-    ttk.Label(frame, text=heading, style="Section.TLabel").pack(anchor="w")
-    return frame
 
 
 class Panels:
@@ -213,11 +163,11 @@ class Panels:
                     host,
                     cancel,
                     commands,
-                    lambda text: self._put_v4("log_line", generation=gen, message=text),
+                    lambda text: self._queue_device_event("log_line", generation=gen, message=text),
                 )
             except Exception as exc:
                 error = exc
-            self._put_v4("log_done", generation=gen, error=error)
+            self._queue_device_event("log_done", generation=gen, error=error)
 
         self._log_thread = threading.Thread(target=receive, daemon=True, name="wand-terminal")
         self._log_thread.start()
@@ -322,7 +272,6 @@ class Panels:
         self.config_session = None
         self.config_issue = "尚未读取"
         self.config_conflicts = set()
-        self.config_outcomes = {}
         self.config_outcome_labels = {}
         self.config = None
         self.config_actions = []
@@ -491,7 +440,6 @@ class Panels:
         self.management_note.set(f"配置{self.config_issue}，已有输入已保留。请刷新设备设置 · {error}")
 
     def _show_config_outcomes(self, outcomes):
-        self.config_outcomes = dict(outcomes)
         for key, label in self.config_outcome_labels.items():
             status = outcomes.get(key)
             if status is None and "reset" in outcomes:
@@ -667,7 +615,7 @@ class Panels:
         self.go("运行日志")
         self.log_tabs.select(3)
 
-    def _help(self):
+    def _help_summary(self):
         self.report(
             "魔杖操作指南",
             "单击底部按钮退出特殊模式，双击切换家庭 Wi-Fi 和魔杖热点，长按关机。\n"

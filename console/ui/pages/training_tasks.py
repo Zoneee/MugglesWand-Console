@@ -6,21 +6,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from copy import deepcopy
 import datetime as dt
-import threading
+from console.app.tasks import start_worker
 import uuid
 
 from console.storage.paths import BUNDLE, DATA_ROOT, round_directory
 from console.models import model_install
 from console.models.install_journal import InstallJournal
 from console.storage.round_backup import backup_round, restore_round
-from console.capture.capture import GESTURES
-from console.device.center_panels import btn, line, table
+from console.capture.gestures import GESTURES
+from console.ui.components.controls import btn, line, table
 from console.training.workflow import current_model_v3, inspect_round, train_dataset_v3
 from console.bindings.binding_drafts import row_text
-from console.device import wand_discovery as wand_discovery
+from console.device import wand_discovery
+from console.ui.pages.training import TrainingCapture
 
 
-class Training:
+class Training(TrainingCapture):
     MODEL_JOBS = ("模型上传", "核验模型安装", "归档模型安装")
     ROUND_FILE_JOBS = ("备份手势目录", "恢复手势目录")
 
@@ -37,30 +38,7 @@ class Training:
         self.round_path = tk.StringVar()
         ttk.Label(files, textvariable=self.round_path, wraplength=745).pack(side="left", padx=8)
         self._build_training_widgets(parent)
-        shell = self.train_button.master.master
-        shell.configure(padding=(10, 3))
-        self.heading_label.master.grid_remove()
-        settings = self.host_entry.master
-        for widget in settings.grid_slaves(row=0):
-            if int(widget.grid_info()["column"]) < 5:
-                widget.grid_remove()
-        for w in settings.grid_slaves(row=2):
-            if isinstance(w, ttk.Label):
-                w.grid_remove()
-        self.bootstrap_button.grid_remove()
-        self.migrate_button.grid(row=0, column=2)
-        settings.grid_configure(pady=(0, 6))
-        self.save_button.configure(text="保存本次样本")
-        self.feedback_label.configure(wraplength=475)
-        self.phase_label.configure(wraplength=480)
-        self.trace.wave.configure(height=245)
-        self.trace.path.configure(height=245)
-        self.rows_canvas.configure(width=424)
-        for w in self.row_labels:
-            w.configure(width=14)
-        for w in self.row_counts:
-            w.configure(width=11)
-        self.training_body = shell.grid_slaves(row=2, column=0)[0]
+        shell = self.training_shell
         self.source_box = ttk.Frame(shell)
         self.source_table = table(
             self.source_box, [("手势", 180), ("个人样本", 115), ("本轮来源", 160), ("状态", 310)]
@@ -73,9 +51,6 @@ class Training:
         self.model_continue.pack_forget()
         self.model_archive.pack_forget()
         self.model_recovery = None
-        self.upload_button.configure(text="上传本轮模型…" if BUNDLE else "前往安装模型")
-        self.trial_button.configure(text="开始电脑试练")
-        self.model_choice.configure(text="选择诊断模型…")
         self.reset_model = ttk.Button(
             self.trial_button.master, text="使用本轮模型", command=self._reset_model
         )
@@ -87,7 +62,6 @@ class Training:
         self.trial_context.grid(row=3, column=0, columnspan=3, sticky="w")
         self.round_result = None
         self.round_checking = False
-        self.refresh_button.configure(command=self._check_round_now)
         self._train_tab()
 
     def _start(self, name, work):
@@ -183,7 +157,7 @@ class Training:
         if self.round_result and self.round_result[0] == key:
             return deepcopy(self.round_result[1])
         note = "正在后台核对样本与模型…"
-        if self._v4_ready and not self.round_checking:
+        if self._controls_ready and not self.round_checking:
             self.round_checking = True
             mailbox = self.center_queue
 
@@ -194,7 +168,7 @@ class Training:
                     snapshot = Training._empty_round(str(exc))
                 mailbox.put(("round", key, snapshot))
 
-            threading.Thread(target=read, name="wand-dataset-check", daemon=True).start()
+            start_worker("wand-dataset-check", read)
         return self._empty_round(note)
 
     @staticmethod
@@ -254,7 +228,7 @@ class Training:
                 and str(w.cget("textvariable")) in (str(self.model), str(self.readiness))
             ):
                 self._show_field(w, not trial)
-        if self._v4_ready:
+        if self._controls_ready:
             self.refresh()
 
     def _train(self):
@@ -462,8 +436,9 @@ class Training:
         self.notice(message)
 
     def refresh(self):
-        super().refresh()
-        if not self._v4_ready:
+        self._refresh_training()
+        self._refresh_device_controls()
+        if not self._controls_ready:
             return
         self.source_table.delete(*self.source_table.get_children())
         if self.round_checking and not self.busy:
@@ -509,7 +484,7 @@ class Training:
         self.refresh_jobs()
 
     def refresh_jobs(self):
-        if not self._v4_ready:
+        if not self._controls_ready:
             return
         pending = self._model_pending_file()
         try:

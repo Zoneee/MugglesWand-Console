@@ -242,8 +242,8 @@ class VersionTwoTrainingTests(unittest.TestCase):
         tool = SCRIPT.parent.parent / "4.GestureTrainer"
         if str(tool) not in sys.path:
             sys.path.insert(0, str(tool))
-        import dataset_v2
-        import preprocessing
+        from console.storage import legacy_dataset as dataset_v2
+        from console.capture import raw_preprocessing as preprocessing
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             raw = [dict(stream_id="fixture", seq=index, t_us=index * 10000,

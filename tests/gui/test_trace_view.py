@@ -2,11 +2,11 @@
 import hashlib
 import math
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-from trace_view import legacy_attempts, trace_segments
+from console.storage.legacy_traces import legacy_attempts
+from console.ui.components.trace_view import trace_segments
 
 
 def frame(seq, t_us=None, gx=1., gz=2., **values):

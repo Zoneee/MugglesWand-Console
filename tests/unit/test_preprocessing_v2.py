@@ -5,7 +5,6 @@ import copy
 import math
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,7 @@ import unittest
 TOOL = Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:
     sys.path.insert(0, str(TOOL))
-import preprocessing as p
+from console.capture import raw_preprocessing as p
 
 
 def frames(values, intervals=None, begin=0):

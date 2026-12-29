@@ -16,9 +16,9 @@ import secrets
 from urllib.parse import urlsplit
 
 from console.device.console_text import ConsoleLines
-from console.capture.capture_v2 import NDJSONDecoder, ProtocolError, _frame
-from console.capture.preprocessing import PROFILE_ID as V2_ID, PROFILE_HASH as V2_HASH
-from console.capture.preprocessing_v3 import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
+from console.capture.wire import NDJSONDecoder, ProtocolError, motion_frame
+from console.capture.raw_preprocessing import PROFILE_ID as V2_ID, PROFILE_HASH as V2_HASH
+from console.capture.smooth_preprocessing import PROFILE_ID as V3_ID, PROFILE_HASH as V3_HASH
 
 
 class DeviceError(RuntimeError):
@@ -255,7 +255,8 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     continue
                 if not content:
                     break
-                for packet in decoder.feed(content):
+                # Validate every complete line in this read before trusting an ACK.
+                for packet in list(decoder.feed(content)):
                     if packet["type"] == "error":
                         raise DeviceError("结束查看被设备拒绝："+str(packet.get("message") or packet.get("code") or "未知错误"))
                     if (packet["type"] == ("finished" if normal else "aborted")
@@ -278,7 +279,8 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     continue
                 if not content:
                     raise DeviceError("运动数据连接中断；请检查设备是否需要恢复识别。")
-                for packet in decoder.feed(content):
+                # A malformed line in the same read must prevent START and events.
+                for packet in list(decoder.feed(content)):
                     last_packet = time.monotonic()
                     kind = packet["type"]
                     if kind == "hello":
@@ -304,7 +306,7 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
                     elif kind == "sample":
                         if not started:
                             raise ProtocolError("设备在会话开始前发送运动数据")
-                        frame = _frame(packet)
+                        frame = motion_frame(packet)
                         if frame["stream_id"] != stream_id:
                             raise ProtocolError("查看过程中运动数据属于其他会话")
                         last_sample = time.monotonic()

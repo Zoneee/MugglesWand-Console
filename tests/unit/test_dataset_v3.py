@@ -1,28 +1,18 @@
 """V3 transactions, identity, migration and recoverable retakes on temp files."""
-import copy
+from tests.fixtures.training import frames, attempt
 import hashlib
 import json
-import math
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-import dataset_v3 as data
-import dataset_v2
-from preprocessing_v3 import Filter, preprocess
+from console.storage import gesture_dataset as data
+from console.storage import legacy_dataset as dataset_v2
+from console.capture.smooth_preprocessing import Filter, preprocess
 
 
-def frames(start=0, count=80, stream='s', strength=.4):
-    return [{'stream_id': stream, 'seq': i, 't_us': i*10000, 'gx': strength*math.sin(i/9),
-             'gz': strength*.5*math.cos(i/11), 'flags': 0, 'dropped': 0} for i in range(start,start+count)]
-
-
-def attempt(start=0, count=80, seed=None, **extra):
-    return {'mode':'manual','status':'preview','frames':frames(start,count),
-            'initial_state':Filter().state if seed is None else seed,'max_seconds':3,**extra}
 
 
 class DatasetV3Tests(unittest.TestCase):
@@ -207,6 +197,5 @@ class DatasetV3Tests(unittest.TestCase):
         data.restore_gesture(self.root,1)
         self.assertEqual(data.load_attempts(self.root,1)[0]['id'],saved['id'])
         self.assertEqual(data.scan_dataset_v3(self.root)[1].count,1)
-
 
 if __name__=='__main__':unittest.main()

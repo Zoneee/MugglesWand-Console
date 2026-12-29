@@ -28,3 +28,35 @@ def enable(widget: ttk.Widget, allowed: object, reason: str = "当前操作暂�
     if str(widget.cget("state")) != state:
         widget.configure(state=state)
     widget.disabled_reason = "" if allowed else reason
+
+
+def tabs(parent, names):
+    book = ttk.Notebook(parent)
+    book.pack(fill="both", expand=True, padx=8, pady=6)
+    frames = []
+    for name in names:
+        frame = ttk.Frame(book)
+        book.add(frame, text=name)
+        frames.append(frame)
+    return book, frames
+
+
+def table(parent, columns, height=10):
+    frame = ttk.Frame(parent)
+    frame.pack(fill="both", expand=True, padx=10, pady=6)
+    view = ttk.Treeview(
+        frame,
+        columns=[k for k, w in columns],
+        show="headings",
+        selectmode="browse",
+        height=height,
+        style="Runtime.Treeview",
+    )
+    for key, w in columns:
+        view.heading(key, text=key)
+        view.column(key, width=w, minwidth=42, stretch=key == columns[-1][0])
+    sc = ttk.Scrollbar(frame, command=view.yview)
+    sc.pack(side="right", fill="y")
+    view.configure(yscrollcommand=sc.set)
+    view.pack(fill="both", expand=True)
+    return view

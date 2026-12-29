@@ -1,25 +1,16 @@
-from contextlib import contextmanager
+from contextlib import nullcontext
+from tests.fixtures.device import state, settings, MotionPeer
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
-import socket
-import sys
 import threading
-import time
 import unittest
+from unittest.mock import Mock, patch
 
-from device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion, observe_logs
-from preprocessing_v3 import PROFILE_ID, PROFILE_HASH
-
-
-def settings(revision=2, enabled=True):
-    return dict(api_version=4, revision=revision, recognition_enabled=enabled, debug_enabled=True)
+from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
+from console.capture.wire import ProtocolError
+from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion
 
 
-def state(revision=2, enabled=True):
-    return dict(api_version=4, revision=4, settings_revision=revision, recognition_enabled=enabled,
-                debug_enabled=True, actual_mode="recognition" if enabled else "stopped",
-                transitioning=False, resume_required=False, reason="", session_id=None, owner=None, purpose=None)
 
 
 class HTTPPeer:
@@ -50,59 +41,6 @@ class HTTPPeer:
     def __exit__(self, *_):
         self.server.shutdown(); self.server.server_close(); self.worker.join(2)
 
-
-class MotionPeer:
-    def __init__(self, behavior="normal"):
-        self.behavior, self.commands, self.errors = behavior, [], []
-        self.server = socket.socket(); self.server.bind(("127.0.0.1", 0)); self.server.listen()
-        self.port = self.server.getsockname()[1]
-        self.done = threading.Event()
-    def __enter__(self):
-        self.worker = threading.Thread(target=self.run, daemon=True); self.worker.start(); return self
-    def __exit__(self, *_):
-        self.done.set(); self.server.close(); self.worker.join(3)
-        if self.errors:
-            raise AssertionError(self.errors)
-    def run(self):
-        try:
-            with self.server.accept()[0] as connection:
-                connection.settimeout(.05)
-                def send(value):
-                    connection.sendall(json.dumps(value).encode()+b"\n")
-                send(dict(type="hello", protocol=2, device_control_version=4, session_finish=True,
-                          capture_preprocess=PROFILE_ID, capture_preprocess_hash=PROFILE_HASH))
-                pending = b""
-                started = False
-                while not self.done.is_set():
-                    try:
-                        content = connection.recv(2048)
-                    except socket.timeout:
-                        if started and self.behavior == "pongs_only":
-                            send({"type": "pong"})
-                        continue
-                    if not content:
-                        break
-                    pending += content
-                    while b"\n" in pending:
-                        line, pending = pending.split(b"\n", 1)
-                        packet = json.loads(line); self.commands.append(packet)
-                        if packet["type"] == "start":
-                            started = True
-                            send(dict(type="started", id=packet["id"], session_id="a"*16, stream_id="a"*16))
-                            if self.behavior != "pongs_only":
-                                send(dict(type="sample", stream_id="b"*16 if self.behavior=="cross_stream" else "a"*16,
-                                          seq=0, t_us=10000, gx=.5, gz=.2, flags=1, dropped=0))
-                        elif packet["type"] in ("finish", "abort"):
-                            if self.behavior != "no_ack":
-                                send(dict(type="finished" if packet["type"]=="finish" else "aborted", id=packet["id"],
-                                          session_id=packet["session_id"], actual_mode="recognition", recognition_enabled=True, resume_required=False))
-                        elif packet["type"] == "ping":
-                            send({"type": "pong"})
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception as exc:
-            if not self.done.is_set():
-                self.errors.append(repr(exc))
 
 
 class DeviceClientTests(unittest.TestCase):
@@ -143,6 +81,59 @@ class DeviceClientTests(unittest.TestCase):
             self.assertEqual(finish["session_id"], "a"*16)
             self.assertTrue(any(kind=="released" for kind,_ in events))
             self.assertEqual(next(value for kind,value in events if kind=="frames")["frames"][0]["flags"],1)
+
+    def test_bad_line_in_hello_batch_prevents_start(self):
+        peer = Mock()
+        peer.recv.return_value = self._view_hello() + b"{bad}\n"
+        emit = Mock()
+        with (patch("console.device.device_client.socket.create_connection", return_value=nullcontext(peer)),
+              self.assertRaises(ProtocolError)):
+            observe_motion("127.0.0.1", threading.Event(), emit, expected_id="123456abcdef")
+        peer.sendall.assert_not_called()
+        emit.assert_not_called()
+
+    def test_bad_line_after_matching_finish_prevents_release(self):
+        peer = Mock()
+        session = "a" * 16
+        hello = self._view_hello()
+        started = self._packet(type="started", id=1, session_id=session, stream_id=session)
+        sample = self._packet(type="sample", stream_id=session, seq=0, t_us=0,
+                              gx=0, gz=0, dropped=0, flags=0)
+        cancel = threading.Event()
+        events = []
+
+        def emit(kind, **_):
+            events.append(kind)
+            if kind == "frames":
+                cancel.set()
+
+        def finish_reply():
+            request = json.loads(peer.sendall.call_args.args[0])
+            self.assertEqual(request["type"], "finish")
+            return self._packet(type="finished", id=request["id"], session_id=session) + b"{bad}\n"
+
+        chunks = iter((hello[:19], hello[19:], started + sample))
+
+        def receive(size):
+            try:
+                return next(chunks)
+            except StopIteration:
+                return finish_reply()
+
+        peer.recv.side_effect = receive
+        with (patch("console.device.device_client.socket.create_connection", return_value=nullcontext(peer)),
+              self.assertRaises(ProtocolError)):
+            observe_motion("127.0.0.1", cancel, emit, expected_id="123456abcdef")
+        self.assertEqual(events, ["connected", "frames"])
+
+    @staticmethod
+    def _packet(**fields):
+        return json.dumps(fields).encode("ascii") + b"\n"
+
+    def _view_hello(self):
+        return self._packet(type="hello", protocol=2, device_control_version=4, session_finish=True,
+                            capture_preprocess=PROFILE_ID, capture_preprocess_hash=PROFILE_HASH,
+                            device_id="123456abcdef")
     def test_missing_ack_does_not_silently_claim_restore_or_repeat_finish(self):
         with MotionPeer("no_ack") as peer:
             cancel = threading.Event()
@@ -161,7 +152,6 @@ class DeviceClientTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "其他会话"):
                 observe_motion("127.0.0.1", threading.Event(), lambda *_a,**_k:None, port=peer.port)
             self.assertEqual(peer.commands[-1]["type"], "abort")
-
 
 if __name__ == "__main__":
     unittest.main()

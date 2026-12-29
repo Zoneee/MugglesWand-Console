@@ -8,17 +8,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
+import select
 import shutil
+from socketserver import BaseRequestHandler, ThreadingTCPServer
 import subprocess
 import sys
 import threading
 import time
-from unittest.mock import patch
 
 
 def seed_samples(directory, count=5):
-    from console.storage.dataset_v3 import save_attempt, validate_dataset
-    from console.capture.preprocessing_v3 import Filter
+    from console.storage.gesture_dataset import save_attempt, validate_dataset
+    from console.capture.smooth_preprocessing import Filter
 
     directory.mkdir(parents=True)
     for label in range(13):
@@ -103,6 +105,163 @@ def wait_for(description, condition, timeout=50):
             return value
         time.sleep(.15)
     raise RuntimeError(f"Timed out waiting for {description}")
+
+
+@contextmanager
+def simulated_trial_peer():
+    from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
+
+    identity = "123456abcdef"
+    stream = "a" * 16
+    commands = []
+    requests = []
+
+    class Motion(BaseRequestHandler):
+        def handle(self):
+            def send(**packet):
+                self.request.sendall(json.dumps(packet).encode("ascii") + b"\n")
+
+            try:
+                self.request.settimeout(2)
+                send(type="hello", protocol=2, device_id=identity, session_finish=True,
+                     capture_preprocess=PROFILE_ID, capture_preprocess_hash=PROFILE_HASH,
+                     sample_hz=100, capture_max_motion_ms=3000)
+                pending = b""
+                started = False
+                sequence = 0
+                clock = time.monotonic()
+                deadline = clock + 90
+                while time.monotonic() < deadline:
+                    readable, _, _ = select.select([self.request], [], [], .01)
+                    if readable:
+                        content = self.request.recv(4096)
+                        if not content:
+                            return
+                        pending += content
+                        while b"\n" in pending:
+                            line, pending = pending.split(b"\n", 1)
+                            command = json.loads(line)
+                            commands.append(command)
+                            kind = command["type"]
+                            if kind == "start" and command.get("purpose") == "trial":
+                                send(type="started", id=command.get("id"), session_id=stream, stream_id=stream)
+                                started = True
+                                clock = time.monotonic()
+                            elif kind == "ping":
+                                send(type="pong")
+                            elif kind in ("finish", "abort") and command.get("session_id") == stream:
+                                send(type="finished" if kind == "finish" else "aborted",
+                                     id=command["id"], session_id=stream)
+                                return
+                            else:
+                                send(type="error", message="Only the isolated trial is allowed")
+                                return
+                    now = time.monotonic()
+                    if started and now >= clock:
+                        send(type="sample", stream_id=stream, seq=sequence, t_us=10_000 * sequence,
+                             gx=.65, gz=.20, dropped=0, flags=0)
+                        sequence += 1
+                        clock = now + .01
+            except OSError:
+                return  # Read-only capability probes close after hello.
+
+    class Web(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            requests.append(("GET", self.path))
+            if self.path == "/api/capabilities":
+                body = json.dumps(dict(
+                    device_id=identity, capture_protocol=2, capture_port=motion.server_address[1],
+                    sample_hz=100, capture_max_motion_ms=3000, capture_preprocess_hash=PROFILE_HASH,
+                    supported_preprocess=[PROFILE_ID],
+                )).encode("ascii")
+            elif self.path == "/":
+                body = b"Muggles' Wand IMU /ws"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def reject_write(self):
+            requests.append((self.command, self.path))
+            self.send_error(405)
+
+        do_POST = do_PUT = do_DELETE = reject_write
+
+    with ThreadingTCPServer(("127.0.0.1", 0), Motion) as motion, ThreadingHTTPServer(("127.0.0.1", 0), Web) as web:
+        motion.daemon_threads = True
+        servers = (motion, web)
+        threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
+        for thread in threads:
+            thread.start()
+        try:
+            yield web.server_port, commands, requests
+        finally:
+            for server in servers:
+                server.shutdown()
+            for thread in threads:
+                thread.join()
+
+
+def confirmed_trial_finish(state, trial_id):
+    receipt = state.get("trial_finish")
+    if (state.get("trial_id") != trial_id or not isinstance(receipt, dict)
+            or receipt.get("trial_id") != trial_id
+            or not receipt.get("session_id") or type(receipt.get("request_id")) is not int
+            or not 0 < receipt["request_id"] <= 0xffffffff):
+        raise RuntimeError("The GUI did not confirm a matching FINISHED for this trial")
+    return receipt
+
+
+def exercise_gui_trial(click, observe, directory, package, asset_sha):
+    click("library")
+    wait_for("frozen light library page", observe(page="灯光与光绘"))
+    click("pov-preview")
+    wait_for("built-in artwork rendered by the GUI", observe(
+        preview_asset="builtin.nox", preview_sha=asset_sha, preview_rendered=True,
+    ))
+    click("training")
+    wait_for("training page before trial", observe(page="手势训练"))
+    click("trial")
+    previous = wait_for("trial panel", observe(section="识别试练")).get("trial_id")
+    click("check-trial-peer")
+    wait_for("enabled GUI trial from checked motion channel", observe(trial_ready=True))
+    click("start-trial")
+    wait_for("GUI trial subprocess and motion ready", observe(foreground="试练", manual_state="ready"), timeout=90)
+    click("begin-trial")
+
+    def recorded():
+        state = observe(foreground="试练", manual_state="recording")()
+        return state and state["recording_frames"] >= 45
+
+    wait_for("motion streamed into the real recording controls", recorded)
+    click("end-trial")
+
+    def displayed_result():
+        state = observe(foreground="试练", manual_state="preview")()
+        ident = state and state["trial_id"]
+        return ident if isinstance(ident, str) and ident != previous and re.fullmatch("[0-9a-f]{32}", ident) else None
+
+    ident = wait_for("trial inference shown in the GUI", displayed_result, timeout=90)
+    path = directory / ".gesture-trainer/trials" / f"{ident}.json"
+    trial = json.loads(path.read_bytes())
+    prediction = (trial.get("manual_diagnostic") or {}).get("classification") or {}
+    scores = prediction.get("scores", [])
+    bundle = package["model_bundle_sha256"]
+    if (trial["diagnostic_status"] != "complete" or trial["model"]["bundle_hash"] != bundle
+            or prediction.get("bundle_hash") != bundle or prediction.get("prediction") not in range(13)
+            or len(scores) != 13 or not all(map(isfinite, scores))):
+        raise RuntimeError("The GUI trial did not publish valid inference for the trained model")
+    click("cancel")
+    stopped = wait_for("trial session stopped", observe(foreground=None))
+    finish = confirmed_trial_finish(stopped, ident)
+    print(f"offline_gui_trial_model={bundle}; rendered_preview_sha256={asset_sha}", flush=True)
+    return finish
 
 
 def windows_ui():
@@ -215,11 +374,9 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
     from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
-    from console.storage import paths
-    from console.inference.model_runtime import InferenceClient
     from console.models.model_package import validate_model_package
     from console.training.training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
-    from console.training.workflow import atomic_json
+    from console.storage.io import atomic_json
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     from model_install_probe import exercise_protocol
 
@@ -261,11 +418,12 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
         wait_for(f"{control} reached the Tk window", lambda: not click_file.exists())
 
     @contextmanager
-    def gui(port):
+    def gui(port, trial_port=""):
         window_map.unlink(missing_ok=True)
         click_file.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
-                   MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port))
+                   MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port),
+                   MUGGLESWAND_TRIAL_LOOPBACK_PORT=str(trial_port))
         with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
             first = None
             try:
@@ -364,14 +522,23 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 raise RuntimeError(f"Requests did not share a single install: {failures}, {requests}")
         switch("offline")
         count = len(requests)
-        with gui(port):
-            click("start")
-            result = wait_for("CPU training after offline restart", result_after(first_result), timeout=350)
-            wait_for("offline GUI training status", observe(task=None))
+        with simulated_trial_peer() as (trial_port, commands, trial_requests):
+            with gui(port, trial_port):
+                click("start")
+                result = wait_for("CPU training after offline restart", result_after(first_result), timeout=350)
+                wait_for("offline GUI training status", observe(task=None))
+                package = validate_model_package(result)
+                assets = json.loads((CONSOLE_SCRIPTS / "assets/pov-builtins.json").read_bytes())["assets"]
+                asset_sha = next(asset["sha256"] for asset in assets if asset["id"] == "builtin.nox")
+                trial_finish = exercise_gui_trial(click, observe, directory, package, asset_sha)
+            starts = [command["purpose"] for command in commands if command["type"] == "start"]
+            ends = [command for command in commands if command["type"] in ("finish", "abort")]
+            expected = {"type": "finish", "id": trial_finish["request_id"], "session_id": trial_finish["session_id"]}
+            if starts != ["trial"] or ends != [expected] or any(method != "GET" for method, _ in trial_requests):
+                raise RuntimeError(f"Trial commands differ from the confirmed finish: {commands}, {trial_requests}")
         if len(requests) != count or sample_fingerprint(directory) != samples:
             raise RuntimeError("Offline restart attempted another download or changed saved samples")
 
-    package = validate_model_package(result)
     if {item["source"] for item in package["training_recipe"]["class_sources"].values()} != {"personal"}:
         raise RuntimeError("Training did not use saved samples for every gesture class")
     for trained in (first_result, result):
@@ -380,30 +547,15 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                        if line.startswith("System Visual C++ runtime: "))
         check_system_runtime(json.loads(runtime), require_cpp=True)
         print(f"trainer_system_modules={runtime}", flush=True)
-    # The controller is not frozen. Select the embedded interpreter's normal
-    # script loader while retaining paths from the extracted Console tree.
-    with patch.object(paths, "BUNDLE", bundle):
-        inference = InferenceClient(result, python=installed / "python/python.exe")
-        try:
-            recipe = json.loads((result.parent / package["recipe_file"]).read_bytes())
-            features = recipe["samples"][0]["features"]
-            prediction = inference.infer(features)
-        finally:
-            inference.close()
-    if (inference.bundle_hash != package["model_bundle_sha256"] or
-            prediction["prediction"] not in range(13) or len(prediction["scores"]) != 13 or
-            not all(map(isfinite, prediction["scores"])) or
-            not (CONSOLE_SCRIPTS / "console").is_dir()):
-        raise RuntimeError("Offline inference returned an invalid result from the extracted package")
-    print(f"offline_inference_model={inference.bundle_hash}", flush=True)
     protocol = exercise_protocol(result)
     print(json.dumps({"model_install_probe": protocol}), flush=True)
     atomic_json(report, {
         **dict.fromkeys(("gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
                          "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
                          "offline_restart", "offline_training", "offline_inference",
-                         "offline_manual", "model_protocol"), "passed"),
+                         "gui_preview", "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
+        "trial_finish": trial_finish,
     })
 
 

@@ -165,7 +165,7 @@ python3 3.Software/4.GestureTrainer/main.py
 以下维护命令只重新生成本仓库通用的单色和彩色点阵。固件目录由隔离构建步骤单独生成。
 
 ```bash
-python3 3.Software/4.GestureTrainer/pov_library.py --generate-builtins
+(cd 3.Software/4.GestureTrainer && python3 -m console.bindings.pov_library --generate-builtins)
 ```
 
 OTA 只接受 ESP32-S3 应用镜像，检查应用描述头和1,966,080字节分区容量，不能上传 bootloader、分区表、合并镜像或 `.tflite`。第四版设备进入OTA后，会在写入前再次核对物理设备身份、原模型、原光绘库和手势绑定版本；其中任何一项不一致即停止。旧版设备无法提供完整身份时，首次迁移仍需检查所选目标与编译产物，实机升级后立即读回确认。手动选择旧固件时，它可能不认识第四版配置；刷写成功不表示仍具有第四版开关与绑定语义。
@@ -179,10 +179,10 @@ python3 3.Software/4.GestureTrainer/main.py
 首次安装训练环境（需要互联网）：
 
 ```bash
-python3 3.Software/4.GestureTrainer/setup_env.py
+python3 3.Software/4.GestureTrainer/tools/setup_env.py
 ```
 
-桌面界面用系统 Python 启动，需要 Tkinter 和 Pillow。光绘和 F12 校准均由 Tk 原生显示图像，无需 `PIL.ImageTk` 或 PySide6。控制台心跳检测使用系统 Python 的 `websockets` 模块（本机验证 10.4），缺失时仅该项标记不可测。Linux 上使用 `ip`、`ping` 检查网关与地址。训练依赖安装在工具自己的 `.venv`，训练和试练模型在独立进程中执行。
+桌面界面用系统 Python 启动，需要 Tkinter 和 Pillow。光绘和 F12 校准均由 Tk 原生显示图像，无需 `PIL.ImageTk` 或 PySide6。控制台心跳检测使用系统 Python 的 `websockets` 模块（本机验证 10.4），缺失时仅该项标记不可测。Linux 上使用 `ip`、`ping` 检查网关与地址。训练依赖安装在 Console 自己的 `.venv`。源码训练调用配套主工程的 `3.Software/2.TensorFlow/train.py`，Windows ZIP 使用随包训练入口，两者均在独立 CPU 进程中运行。电脑试练也在独立进程中执行。
 
 默认新目录为 `my-gesture-data/train-v3-smooth`，避免覆盖已有 `train`、`train-v2` 或名为 `train-v3` 的第二版目录。
 
@@ -284,12 +284,10 @@ python3 3.Software/4.GestureTrainer/setup_env.py
     ├── v3/pending.json              # 未完成事务，阻止不完整状态进入训练
     ├── trials/                     # 独立试练记录
     ├── logs/                       # 界面及原始协议日志
-    ├── runs/                       # 配方、模型、评估和训练日志
-    ├── capture-support/            # 采集支持／保留模型的时长更新
-    ├── network-deployments/        # 保留现有模型、光绘与时长的 4.3 升级
-    ├── color-deployments/          # 个人模型与彩色内置图案联合升级
-    └── deployments/                # 个人模型隔离固件及编译日志
+    └── runs/                       # 配方、模型、评估和训练日志
 ```
+
+源码模式的「仅编译固件」把隔离固件、编译日志和清单写入 Console 配置目录下的 `.gesture-trainer/builds/<本次构建>/firmware/`。「模型与固件」扫描当前手势目录、默认数据根及配置目录的新旧构建位置。手势目录中原有的 `capture-support/`、`network-deployments/`、`color-deployments/` 和 `deployments/` 仍可扫描历史产物。
 
 运行测试：
 

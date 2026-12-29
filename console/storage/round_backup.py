@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 import tempfile
 
-from console.capture.capture import scan_dataset
-from console.storage import dataset_v2, dataset_v3
-from console.storage.io import atomic_write, sync_directory
+from console.storage.sample_csv import scan_dataset
+from console.storage import legacy_dataset as dataset_v2, gesture_dataset as dataset_v3
+from console.storage.io import atomic_write, json_document, sync_directory
 
 
 RECEIPT = ".muggleswand-backup.json"
@@ -122,7 +122,7 @@ def _publish_copy(source, destination, manifest, cancel, emit, *, keep_receipt):
         if _inventory(source, cancel) != inventory:
             raise ValueError("源目录在处理期间发生变化，请结束正在使用该轮次的任务后重试。")
         if keep_receipt:
-            atomic_write(stage / RECEIPT, dataset_v2._encode(manifest))
+            atomic_write(stage / RECEIPT, json_document(manifest, sort_keys=True))
         _checkpoint(cancel)
         if destination.exists():
             raise ValueError("目标目录已被占用，文件操作已停止。")

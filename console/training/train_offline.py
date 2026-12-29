@@ -13,7 +13,7 @@ import os
 import tempfile
 
 from console.models.model_package import compute_bundle_hash
-from console.storage.io import atomic_write
+from console.storage.io import atomic_json, atomic_write
 from console.training.training_recipe import assert_recipe_current, recipe_summary, validate_recipe
 
 
@@ -194,8 +194,7 @@ def train(args):
     result["model_bundle_sha256"] = compute_bundle_hash(result)
     print("[5/5] 保存模型和独立测试结果", flush=True)
     atomic_write(args.output_dir / result["model_file"], compressed)
-    atomic_write(args.output_dir / "training-result.json",
-                 (json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8"))
+    atomic_json(args.output_dir / "training-result.json", result)
 
 
 def main():

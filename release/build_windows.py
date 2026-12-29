@@ -31,9 +31,29 @@ RELEASE = ROOT / "release"
 ARCHIVE = "MugglesWand-Console-windows-x64.zip"
 SOFTWARE = Path("3.Software")
 CONSOLE = SOFTWARE / "4.GestureTrainer"
-PACKAGE_LAYOUT = "console-with-downloadable-training-v2"
-SOURCE_ONLY = {"pio_offline.py", "portable_site.py", "setup_env.py"}
+PACKAGE_LAYOUT = "console-with-downloadable-training-v3"
 DEFAULT_DATA = SOFTWARE / "1.OriginalData/13分类手势数据集"
+ASSET_FILES = frozenset({
+    "assets/fonts/DejaVuSans-Bold.ttf", "assets/fonts/LICENSE-DejaVu.txt",
+    "assets/pov-builtins.json", "assets/pov-builtins-mono.json", "assets/wand_lineart.png",
+})
+# Modules used by the embedded Python workers and by extracted-package smoke
+# checks. Desktop pages and build tools live in their respective entry points.
+SCRIPT_MODULES = (
+    "capture.gestures", "capture.raw_preprocessing", "capture.smooth_preprocessing", "capture.wire",
+    "device.console_text", "device.device_client", "device.identity",
+    "inference.model_runtime", "inference.worker",
+    "models.install_journal", "models.model_install", "models.model_package",
+    "platform.process_job", "platform.python_process",
+    "storage.gesture_dataset", "storage.io", "storage.legacy_dataset", "storage.paths", "storage.sample_csv",
+    "training.train_offline", "training.training_recipe", "training.training_runtime",
+)
+
+
+def script_members():
+    files = {"console/" + name.replace(".", "/") + ".py" for name in SCRIPT_MODULES}
+    packages = {parent.as_posix() for name in files for parent in PurePosixPath(name).parents if parent.parts}
+    return files | {package + "/__init__.py" for package in packages} | ASSET_FILES
 
 
 def sha(path):
@@ -61,24 +81,23 @@ def git(*command):
     return subprocess.check_output(["git", "-C", str(ROOT), *command]).decode("utf-8").strip()
 
 
-def source_paths():
+def fingerprint_sources():
     tracked = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"])
     return sorted(
         ROOT / name for name in tracked.decode("utf-8").split("\0") if name
-        and (Path(name).parent == Path(".") and name.endswith(".py") and name not in SOURCE_ONLY
-             or name.startswith("assets/")
+        and (name == "main.py" or name in ASSET_FILES
              or name.startswith("console/") and name.endswith(".py"))
     )
 
 
 def package_fingerprint():
     _, manual_images = render_manual(MANUAL_SOURCE)
-    paths = [*source_paths(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
+    paths = [*fingerprint_sources(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
+             *RELEASE.glob("windows-*-requirements.in"), RELEASE / "windows-requirements.in",
              RELEASE / "build_manual.py", MANUAL_SOURCE,
              *(MANUAL_SOURCE.parent / image for image in manual_images),
              RELEASE / "windows-inputs.json", Path(__file__).resolve(),
-             RELEASE / "console_launcher.c", RELEASE / "windows_native.py",
-             *sorted((RELEASE / "pyinstaller-hooks").glob("hook-*.py"))]
+             RELEASE / "console_launcher.c", RELEASE / "windows_native.py"]
     digest = sha256()
     for name in sorted(path.relative_to(ROOT).as_posix() for path in paths):
         blob = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:" + name])
@@ -220,15 +239,22 @@ def validate_package_members(names, *, training=False):
     allowed = {"python", "licenses", COMPONENT.lower()} if training else {
         "program", "project", "licenses", "bundle.json", MANIFEST.lower(), "muggleswand-console.exe",
     }
-    ota_helpers = PurePosixPath("project", CONSOLE.as_posix().lower(), "console/firmware")
+    project_files = set()
+    project_paths = set()
+    if not training:
+        _, images = render_manual(MANUAL_SOURCE)
+        console_files = script_members() | {GUIDE.as_posix(), *((GUIDE.parent / image).as_posix() for image in images)}
+        project_files = {PurePosixPath("project", CONSOLE, name).as_posix().lower() for name in console_files}
+        project_files.update({f"project/{DEFAULT_DATA.as_posix().lower()}/{label}.csv" for label in range(13)})
+        project_files.update({"project/license", f"project/{DEFAULT_DATA.as_posix().lower()}/手势图解.png"})
+        project_paths = project_files | {parent.as_posix() for name in project_files for parent in PurePosixPath(name).parents}
     for name in names:
         path = PurePosixPath(name.lower())
         parts = path.parts
-        if not training and (path == ota_helpers or path.parent == ota_helpers and path.suffix == ".py"):
-            # This exact namespace contains the Console's Python OTA client.
-            parts = (*parts[:len(ota_helpers.parts) - 1], *parts[len(ota_helpers.parts):])
         if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in allowed
                 or is_runtime(path.name)
+                or (not training and parts[0] == "project" and path.as_posix() not in project_paths)
+                or (not training and parts[0] == "program" and "assets" in parts)
                 or any(part in {"2.firmware", "firmware", "platformio", ".pio", "libdeps", "esptool"}
                        or part.startswith(("platformio-", "toolchain-xtensa", "toolchain-riscv",
                                            "framework-arduinoespressif", "tool-esptool", "tool-scons"))
@@ -327,10 +353,10 @@ def stage_training(inputs, work, commit, output):
 
 def stage_console_sources(scripts: Path) -> None:
     scripts.mkdir(parents=True)
-    for path in source_paths():
-        destination = scripts / path.relative_to(ROOT)
+    for member in sorted(script_members()):
+        destination = scripts / member
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
+        shutil.copy2(ROOT / member, destination)
 
     build_manual(scripts / GUIDE, copy_images=True)
 
@@ -338,8 +364,7 @@ def stage_console_sources(scripts: Path) -> None:
 def stage_console(inputs, work, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
     from dataclasses import asdict
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
-        "--name", "MugglesWand-Console", "--add-data", f"{ROOT / 'assets'}:assets",
-        "--additional-hooks-dir", RELEASE / "pyinstaller-hooks",
+        "--name", "MugglesWand-Console",
         "--workpath", work / "freeze", "--specpath", work,
         "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT,
         env=dict(os.environ, SOURCE_DATE_EPOCH=git("show", "-s", "--format=%ct", asset.console_commit),

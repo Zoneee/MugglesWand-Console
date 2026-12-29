@@ -8,8 +8,7 @@ import math
 from pathlib import Path
 
 
-def _canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+from console.storage.io import sorted_json_bytes
 
 
 def _finite(value):
@@ -26,7 +25,7 @@ def compute_bundle_hash(manifest):
         "input": manifest["input"], "output": manifest["output"],
         "trigger_threshold": float(manifest.get("trigger_threshold", 0.6)),
     }
-    return hashlib.sha256(_canonical(execution)).hexdigest()
+    return hashlib.sha256(sorted_json_bytes(execution, ascii_only=True)).hexdigest()
 
 
 def validate_model_package(result_path):
@@ -61,9 +60,9 @@ def validate_model_package(result_path):
         if version == "legacy100-v1" and manifest.get("dataset_version") not in (None, 1):
             raise ValueError("数据集版本与旧模型输入处理版本不一致")
         if version == "smooth100-v3":
-            from console.capture.preprocessing_v3 import PROFILE, PROFILE_HASH
+            from console.capture.smooth_preprocessing import PROFILE, PROFILE_HASH
         elif version == "resample100-v2":
-            from console.capture.preprocessing import PROFILE, PROFILE_HASH
+            from console.capture.raw_preprocessing import PROFILE, PROFILE_HASH
         elif version == "legacy100-v1":
             PROFILE, PROFILE_HASH = {}, "legacy100-v1"
         else:

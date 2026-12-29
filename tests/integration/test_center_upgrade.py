@@ -1,15 +1,17 @@
 """Explicit OTA boundaries. No network adapter or live device involved."""
 
-import sys
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from tests.gui.test_control_center import Sim44, ID
-from tests.integration.test_deployment import app_image
-import upgrade_flow as flow
+from tests.fixtures.device import Sim44, ID
+from tests.fixtures.firmware import FakeWand, app_image
+from console.bindings.pov_library import builtin_library, load_library, save_library
+from console.device.identity import DeviceChanged
+from console.firmware import upgrade_flow as flow
+from console.storage.io import atomic_json
 
 
 class UpgradeTests(unittest.TestCase):
@@ -26,6 +28,79 @@ class UpgradeTests(unittest.TestCase):
         self.bin.write_bytes(app_image(b"a" * 64 + b"f" * 64))
         self.job = flow.file_job(self.bin, self.target, self.root)
         self.cancel = threading.Event()
+
+    def test_network_build_and_install_pin_real_assets_policy_and_bindings(self):
+        package = {"model_sha256": "e" * 64, "model_bundle_sha256": "a" * 64}
+        library = builtin_library()
+        digest = library["pov_library_sha256"]
+        self.client.caps.update(capture_max_motion_ms=4000, pov_library_sha256=digest)
+        self.target = flow.capture_device(self.client, ID)
+
+        def compile_test(firmware, model_path, destination, cancel, emit, **options):
+            self.assertIsNone(model_path)
+            self.assertTrue(options["preserve_model"])
+            self.assertEqual(options["max_seconds"], 4)
+            self.assertEqual(options["pov_library"], library)
+            destination.mkdir()
+            save_library(destination / "pov-library.json", options["pov_library"])
+            image = destination / "firmware.bin"
+            image.write_bytes(self.bin.read_bytes())
+            atomic_json(destination / "firmware.json", {
+                **package, "firmware_sha256": flow.dep._sha256(image),
+                "max_motion_ms": 4000, "pov_library_sha256": library["pov_library_sha256"],
+            })
+            return image
+
+        with (patch.object(flow.dep, "preservation_model", return_value=None),
+              patch.object(flow.dep, "source_model_identity", return_value=package),
+              patch.object(flow.dep, "prepare_firmware", side_effect=compile_test),
+              patch.object(flow.dep, "upload_firmware") as send):
+            prepared = flow.build(self.target, "network", self.root, 1, self.root, None, None, self.cancel, None)
+            send.assert_not_called()
+        expected = prepared["expected"]
+        self.assertEqual((expected["capture"], expected["seconds"], expected["pov"]), (4, 1, digest))
+        image = Path(prepared["file"])
+        self.assertEqual(load_library(image.parent / "pov-library.json"), library)
+        with patch.multiple(flow, DATA_ROOT=self.root / "empty", FIRMWARE_DIR=self.root / "source"):
+            self.assertIn(str(image), [item["path"] for item in flow.inventory(self.root / "round", self.root)])
+        real_upload = flow.dep.upload_firmware
+        with FakeWand(mode="normal", device_id=ID, model_bundle=expected["bundle"], pov_library=digest,
+                      bindings_revision=8, attest_normal=True) as peer:
+            def upload(host, *args, **options):
+                self.assertEqual(host, "127.0.0.1")
+                self.assertEqual(options["expected_device_id"], ID)
+                self.assertEqual(options["expected_pov_library"], digest)
+                self.assertEqual(options["expected_bindings_revision"], 8)
+                return real_upload(host, *args, ota_host=host, **peer.ports, **options)
+
+            with patch.object(flow.dep, "upload_firmware", side_effect=upload) as send:
+                for values, key, replacement in (
+                    (self.client.caps, "capture_max_motion_ms", 3000),
+                    (self.client.current_bindings, "revision", 9),
+                    (self.client.caps, "device_id", "012345abcdef"),
+                ):
+                    with self.subTest(changed=key), patch.dict(values, {key: replacement}):
+                        with self.assertRaises((flow.Error, DeviceChanged)):
+                            flow.install(prepared, self.client, "127.0.0.1", self.pending,
+                                         self.cancel, lambda *a, **kw: None)
+                send.assert_not_called()
+                self.assertEqual(peer.requests, [])
+                self.assertEqual(peer.commands, [])
+                self.assertFalse(self.pending.exists())
+                result = flow.install(prepared, self.client, "127.0.0.1", self.pending,
+                                      self.cancel, lambda *a, **kw: None)
+                self.assertTrue(result["uploaded"] and result["reconnected"])
+                send.assert_called_once()
+        self.assertEqual(flow.read(self.pending)["stage"], "received")
+        self.assertIn(image.read_bytes(), peer.upload_body)
+
+    def test_new_round_before_write_rejects_previously_prepared_model(self):
+        job = dict(self.job, action="model", directory=str(self.root), model_path="old-run")
+        with (patch.object(flow, "current_model_v3", return_value=(self.root / "new-run", "")),
+              patch.object(flow.dep, "upload_firmware") as send,
+              self.assertRaisesRegex(flow.Error, "训练来源发生变化")):
+            self.run_job(job)
+        send.assert_not_called()
 
     def run_job(self, job, resume=False):
         return flow.install(
@@ -112,7 +187,7 @@ class UpgradeTests(unittest.TestCase):
             destination.mkdir(parents=True, exist_ok=True)
             target = destination / "firmware.bin"
             target.write_bytes(self.bin.read_bytes())
-            flow.atomic_json(
+            atomic_json(
                 destination / "firmware.json",
                 dict(
                     package,

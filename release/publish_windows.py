@@ -23,7 +23,7 @@ from merged_main import REPOSITORY, merged_pull_request, require_main_push
 WINDOWS_CHECKS = (
     "gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
     "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
-    "offline_restart", "offline_training", "offline_inference", "offline_manual", "model_protocol",
+    "offline_restart", "offline_training", "offline_inference", "gui_preview", "offline_manual", "model_protocol",
 )
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
@@ -47,10 +47,16 @@ def validated_candidate(folder, commit):
             raise ValueError(f"Windows ZIP size or digest does not match the receipt: {name}")
         assets[name] = {"bytes": size, "sha256": digest}
 
+    trial_finish = receipt.get("trial_finish")
     if (receipt.get("console_commit") != commit
             or receipt.get("package_fingerprint") != fingerprint
             or receipt.get("package_layout") != PACKAGE_LAYOUT
             or any(receipt.get(check) != "passed" for check in WINDOWS_CHECKS)
+            or not isinstance(trial_finish, dict)
+            or not is_digest(trial_finish.get("trial_id"), 32)
+            or not is_digest(trial_finish.get("session_id"), 16)
+            or type(trial_finish.get("request_id")) is not int
+            or not 0 < trial_finish["request_id"] <= 0xffffffff
             or receipt.get("protocol_evidence", {}).get("model_install_version") != 1
             or not is_digest(receipt.get("model_bundle_sha256"))):
         raise ValueError("Windows receipt failed release validation")

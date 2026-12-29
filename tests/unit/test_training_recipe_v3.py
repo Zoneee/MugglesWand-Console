@@ -1,9 +1,8 @@
 from __future__ import annotations
 
+from tests.fixtures.training import defaults, personal
 from collections import Counter
-import csv
 import importlib.util
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -13,29 +12,10 @@ from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path: sys.path.insert(0, str(TOOL))
-import dataset_v3
-from preprocessing_v3 import Filter
-import training_recipe as recipe
-from workflow import training_problem_v3
+from console.training import training_recipe as recipe
 from console.training.train_offline import training_statistics
 
 
-def defaults(root, count=3):
-    root.mkdir()
-    for label in range(13):
-        with (root / f'{label}.csv').open('w', newline='') as stream:
-            writer = csv.writer(stream)
-            for sample in range(count):
-                writer.writerow([label] + [0.2 * (label + 1) + 0.001 * sample + 0.0001 * i for i in range(200)])
-
-
-def personal(root, label=0, number=0, training_only=False, duration=0.8):
-    length = int(duration * 100) + 1
-    raw = [dict(stream_id=f'fixture-{label}-{number}', seq=i, t_us=i*10000,
-                gx=0.7+number*.02, gz=0.2+label*.01, flags=0, dropped=0) for i in range(length)]
-    return dataset_v3.save_attempt(root, label, {'mode':'manual', 'frames':raw,
-              'initial_state':Filter().state, 'max_seconds':3,
-              'training_only':training_only}, save_sample=True)
 
 
 class RecipeTests(unittest.TestCase):
@@ -171,6 +151,5 @@ class RecipeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'旧数据'):
             self.build()
         self.assertEqual((self.data/'0.csv').read_text(),'0,1,2\n')
-
 
 if __name__=='__main__':unittest.main()

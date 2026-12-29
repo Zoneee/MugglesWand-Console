@@ -13,20 +13,17 @@ import random
 import threading
 import struct
 
-from console.capture.preprocessing_v3 import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
+from console.capture.smooth_preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
 
+from console.storage.io import sorted_json_bytes
 from console.storage.paths import BUNDLE, DEFAULT_ORIGINAL_DIR
 RECIPE_VERSION = 1
 _RECIPE_CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 
 
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-
-
 def digest(value):
-    return hashlib.sha256(canonical(value)).hexdigest()
+    return hashlib.sha256(sorted_json_bytes(value)).hexdigest()
 
 
 def recipe_digest(recipe):
@@ -46,7 +43,7 @@ def _row_identity(values):
 def _personal(directory):
     marker = directory / ".gesture-trainer/v3/dataset.json"
     if marker.exists():
-        from console.storage.dataset_v3 import validate_dataset
+        from console.storage.gesture_dataset import validate_dataset
         # Every exposed feature has already been replayed from verified raw data.
         return validate_dataset(directory, require_complete=False)
     if (directory / ".gesture-trainer/v3/pending.json").exists():

@@ -10,14 +10,14 @@ from unittest.mock import patch
 
 TOOL=Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
-from tests.unit import test_model_package as fixtures
-import model_runtime
-from model_runtime import InferenceClient
+from tests.fixtures import model as fixtures
+from console.inference import model_runtime
+from console.inference.model_runtime import InferenceClient
 
 
 class RuntimeCancellationTests(unittest.TestCase):
     def setUp(self):
-        self.fixture=fixtures.PackageTests();self.fixture.setUp()
+        self.fixture=fixtures.PackageFixture();self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.root=self.fixture.root;self.path=self.fixture.path
         self.cancel=threading.Event()
@@ -33,7 +33,8 @@ class RuntimeCancellationTests(unittest.TestCase):
             source+=f'Path({str(self.request_path)!r}).write_text("received")\n'
         source+='while True: time.sleep(.1)\n'
         executable.write_text(source)
-        scripts = patch.object(model_runtime, 'CONSOLE_SCRIPTS', self.root)
+        scripts = patch.object(model_runtime, 'python_module',
+                               return_value=[sys.executable, str(executable)])
         scripts.start()
         self.addCleanup(scripts.stop)
         return Path(sys.executable)

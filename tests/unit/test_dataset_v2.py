@@ -3,13 +3,12 @@ import csv
 import hashlib
 import json
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-import dataset_v2 as data
+from console.storage import legacy_dataset as data
 
 
 def frames(count=40, strength=.04):

@@ -1,18 +1,17 @@
 """V3 capture keeps raw evidence and continuous filter seeds with local transport."""
 import copy
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from capture_v3 import CaptureSession
-import capture_v3
-from preprocessing_v3 import Filter, preprocess
-import dataset_v3 as data
-from tests.integration.test_capture_v2 import LocalV2Wand,frame
+from console.capture.session import CaptureSession
+from console.capture import session as capture_v3
+from console.capture.smooth_preprocessing import preprocess
+from console.storage import gesture_dataset as data
+from tests.fixtures.capture import LocalV2Wand,frame
 
 class CaptureV3Tests(unittest.TestCase):
     def setUp(self):

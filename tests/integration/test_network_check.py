@@ -1,15 +1,13 @@
 """Transport independence, identity and safe reads."""
-from pathlib import Path
 import json
 import socket
-import sys
 import unittest
 from unittest.mock import patch
-from device_client import DeviceClient, DeviceError
-import deployment
+from console.device.device_client import DeviceClient, DeviceError
+from console.firmware import deployment
 from console.device import probe
-from tests.integration.test_discovery import ID, OTHER, capability
-from tests.unit.test_device_client import MotionPeer
+from tests.fixtures.device import ID, OTHER, capability
+from tests.fixtures.device import MotionPeer
 
 
 class CheckTests(unittest.TestCase):
@@ -18,7 +16,7 @@ class CheckTests(unittest.TestCase):
              patch.object(probe, "get_capabilities", return_value=dict(capture_port=motion.port)), \
              patch.object(probe, "_root_mode", side_effect=socket.timeout()), \
              patch.object(probe, "_read_info", return_value="Build Time: local"):
-            report = deployment.check_wand("127.0.0.1")
+            report = probe.check_wand("127.0.0.1")
             self.assertTrue(report["capture"] and report["tcp"])
             self.assertFalse(report["web"])
             self.assertEqual(report["mode"],"normal")
@@ -26,14 +24,14 @@ class CheckTests(unittest.TestCase):
 
     def test_modern_stream_must_identify_same_device(self):
         with MotionPeer() as motion, self.assertRaisesRegex(deployment.DeploymentError,"身份"):
-            deployment._read_hello("127.0.0.1",dict(capture_port=motion.port,
+            probe._read_hello("127.0.0.1",dict(capture_port=motion.port,
                                   network_version=1,device_id="abcdef123456"))
 
     def test_only_transient_get_can_retry_once(self):
         client=DeviceClient("127.0.0.1")
         for method, expected in [("GET",2),("PUT",1),("POST",1)]:
             with patch.object(client, "_request_once", side_effect=DeviceError("busy",status=503)) as send, \
-                 patch("device_client.time.sleep") as pause:
+                 patch("console.device.device_client.time.sleep") as pause:
                 with self.assertRaises(DeviceError):
                     client.request(method, "/api/device/settings")
                 self.assertEqual(send.call_count,expected)

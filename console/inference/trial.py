@@ -12,10 +12,11 @@ import queue
 import threading
 import uuid
 
-from console.capture.capture_v3 import CaptureSession, ProtocolError
-from console.storage.dataset_v3 import _atomic, _encode, promote_trial
-from console.capture.preprocessing import Segmenter as V2Segmenter, preprocess as preprocess_v2, PROFILE_ID as V2_ID
-from console.capture.preprocessing_v3 import Filter, Segmenter, preprocess, PROFILE_ID, PROFILE_HASH, PROFILE, validate_seconds
+from console.capture.session import CaptureSession
+from console.capture.wire import ProtocolError
+from console.storage.io import atomic_write, json_document
+from console.capture.raw_preprocessing import Segmenter as V2Segmenter, preprocess as preprocess_v2, PROFILE_ID as V2_ID
+from console.capture.smooth_preprocessing import Segmenter, preprocess, PROFILE_ID
 
 
 def load_trials(directory):
@@ -41,7 +42,7 @@ def summarize_trials(directory, bundle_hash=None, max_seconds=None):
         if max_seconds is not None and model.get('max_seconds') != max_seconds:
             continue
         group_model = {key: model.get(key) for key in ('bundle_hash', 'model_sha256', 'preprocess_id', 'preprocess_hash', 'threshold', 'max_seconds')}
-        group_id = hashlib.sha256(_encode(group_model)).hexdigest()
+        group_id = hashlib.sha256(json_document(group_model, sort_keys=True)).hexdigest()
         group = groups.setdefault(group_id, {'id': group_id, 'model': group_model, 'counts':
                      {key: 0 for key in ('correct', 'wrong', 'rejected', 'no_segment', 'multiple', 'invalid', 'cancelled', 'pending')}})
         diagnostic = record.get('diagnostic_status', 'complete')
@@ -284,12 +285,12 @@ class TrialSession(CaptureSession):
             trial['initial_state'] = copy.deepcopy(plot[0]['v3_seed']) if plot else None
         else:
             trial.update(plot_frames=[], plot_filtered_frames=[], initial_state=None)
-        trial['input_sha256'] = hashlib.sha256(_encode({'intent': trial['intent'], 'model': trial['model'], 'candidates': trial['candidates']})).hexdigest()
+        trial['input_sha256'] = hashlib.sha256(json_document({'intent': trial['intent'], 'model': trial['model'], 'candidates': trial['candidates']}, sort_keys=True)).hexdigest()
         generation = self._generation
         self._intent, self._settle_at = None, None
         trial['diagnostic_status'] = 'pending'
         self._pending_trial = copy.deepcopy(trial)
-        _atomic(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", _encode(trial))
+        atomic_write(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", json_document(trial, sort_keys=True))
         self.state = 'preview'
         self.emit('manual_state',state='diagnosing')
         self._phase('正在电脑上诊断；不会触发魔杖绑定功能')
@@ -331,7 +332,7 @@ class TrialSession(CaptureSession):
             if not self._alive or generation != self._generation or (self._cancel is not None and self._cancel.is_set()):
                 return
             trial['diagnostic_status'] = 'error' if trial.get('diagnostic_error') else 'complete'
-            _atomic(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", _encode(trial))
+            atomic_write(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", json_document(trial, sort_keys=True))
             self._pending_trial = None
             self._published.append(trial['id'])
             self.emit('manual_state',state='preview')
@@ -342,7 +343,7 @@ class TrialSession(CaptureSession):
         if self._pending_trial is not None:
             trial = self._pending_trial
             trial['diagnostic_status'] = 'cancelled'
-            _atomic(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", _encode(trial))
+            atomic_write(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", json_document(trial, sort_keys=True))
             self._pending_trial = None
 
     def _interrupted(self, reason):
@@ -357,7 +358,7 @@ class TrialSession(CaptureSession):
             trial = self._base_result()
             trial['status'], trial['reason'] = 'cancelled' if self._cancel and self._cancel.is_set() else 'invalid', reason
             trial.update(plot_frames=list(trial['intent']['frames']), plot_filtered_frames=list(trial['intent']['filtered_frames']))
-            _atomic(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", _encode(trial))
+            atomic_write(self.directory / '.gesture-trainer/trials' / f"{trial['id']}.json", json_document(trial, sort_keys=True))
             self._intent = None
             self.emit('trial_result', result=trial)
 

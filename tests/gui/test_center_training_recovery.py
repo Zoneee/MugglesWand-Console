@@ -4,24 +4,25 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from tests.gui import test_control_center as fixtures
+from tests.fixtures import center as fixtures
+from tests.fixtures.device import ID
 from console.models import model_install
 from console.models.install_journal import InstallJournal
-from console.storage.dataset_v3 import save_attempt, validate_dataset
+from console.storage.gesture_dataset import save_attempt, validate_dataset
 from console.storage.round_backup import RECEIPT
-from tests.unit.test_dataset_v3 import attempt
+from tests.fixtures.training import attempt
 
 
 class TrainingRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = fixtures.AppTests()
+        self.fixture = fixtures.CenterFixture()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         self.app = self.fixture.app
 
     def test_resume_button_reads_only_and_blocks_conflicting_task_starts(self):
         device = self.fixture.fake
-        identity = fixtures.ID
+        identity = ID
         device.caps["model_install_version"] = 1
         self.fixture.read()
         self.app.go("手势训练")
@@ -71,15 +72,15 @@ class TrainingRecoveryTests(unittest.TestCase):
         self.app.go("手势训练")
         self.app.refresh()
         self.assertIn(str(source.resolve()), self.app.round_path.get())
-        with (patch("center_training.filedialog.askdirectory", return_value=str(self.fixture.tmp)),
-              patch("center_training.messagebox.askyesno", return_value=True)):
+        with (patch("console.ui.pages.training_tasks.filedialog.askdirectory", return_value=str(self.fixture.tmp)),
+              patch("console.ui.pages.training_tasks.messagebox.askyesno", return_value=True)):
             self.app.backup_round_button.invoke()
             self.fixture.pump(lambda: self.app.background is None)
         backups = list(self.fixture.tmp.glob("round-备份-*"))
         self.assertEqual(len(backups), 1)
         self.assertTrue((backups[0] / RECEIPT).is_file())
-        with (patch("center_training.filedialog.askdirectory", return_value=str(backups[0])),
-              patch("center_training.messagebox.askyesno", return_value=True)):
+        with (patch("console.ui.pages.training_tasks.filedialog.askdirectory", return_value=str(backups[0])),
+              patch("console.ui.pages.training_tasks.messagebox.askyesno", return_value=True)):
             self.app.restore_round_button.invoke()
             self.fixture.pump(lambda: self.app.background is None)
         restored = self.app.directory.get()

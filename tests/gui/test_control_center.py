@@ -1,88 +1,20 @@
 """4.4 product flows with a memory-only wand, temporary stores and real Tk."""
 
-import gc
-import sys
+from tests.fixtures.center import CenterFixture
+from tests.fixtures.device import Sim44
 from pathlib import Path
 from copy import deepcopy
+import json
 import tempfile
-import time
-import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from tests.gui.test_gui_v4 import FakeDevice
-from tests.integration.test_runtime43 import Simulated, ID
-import main, gui_v3
-import binding_drafts as bd
-from control_center import GestureApp, PAGES
-from device_client import DeviceError
-import center_device as dev
-import runtime_log
-
-
-class Sim44(FakeDevice):
-    def __init__(self):
-        super().__init__()
-        self.sim = Simulated()
-        self.sim.count = 2
-        self.current_state.update(
-            network=dict(boot_id=42, ip="192.168.4.1", mode="ap"), recognition_running=True
-        )
-        self.caps = dict(
-            device_id=ID,
-            runtime_version=1,
-            management_version=1,
-            model_bundle_sha256="a" * 64,
-            model_preprocess="smooth100-v3",
-            model_kind="personal",
-            inference_max_motion_ms=3000,
-            capture_max_motion_ms=3000,
-            pov_library_sha256="f" * 64,
-        )
-        self.cfg = dict(device_id=ID, boot_id=42, management_version=1, revision=3, ble="Studio")
-        self.telemetry = dict(
-            device_id=ID,
-            boot_id=42,
-            management_version=1,
-            ble=True,
-            battery=52,
-            espnow=False,
-            espnow_allowed=False,
-            next_action=1,
-        )
-        self.calls = []
-        self.failure_mode = None
-
-    def request(self, method, path, payload=None):
-        self.calls.append((method, path))
-        if path == "/api/capabilities":
-            return deepcopy(self.caps)
-        if path == "/api/device/telemetry":
-            return deepcopy(self.telemetry)
-        if path == "/api/device/config":
-            if method == "PUT":
-                assert payload["expected_revision"] == self.cfg["revision"]
-                self.cfg[payload["field"]] = payload["value"]
-                self.cfg["revision"] += 1
-            return deepcopy(self.cfg)
-        if path == "/api/device/actions":
-            assert payload["request_id"] == self.telemetry["next_action"]
-            self.telemetry[payload["action"]] = payload.get("enabled")
-            self.telemetry["next_action"] += 1
-            return dict(boot_id=42, device_id=ID, request_id=payload["request_id"], accepted=True)
-        result = self.sim.request(method, path, payload)
-        result["bindings_revision"] = self.current_bindings["revision"]
-        return result
-
-    def save_binding(self, body):
-        if self.failure_mode == "offline":
-            raise DeviceError("timeout")
-        ret = super().save_binding(body)
-        if self.failure_mode == "lost_ack":
-            raise DeviceError("timeout")
-        if self.failure_mode == "wrong_row":
-            ret["bindings"][0]["enabled"] = False
-        return ret
+from tests.fixtures.device import ID
+from console.bindings import binding_drafts as bd
+from console.ui.pages.control_center import PAGES
+from console.device.device_client import DeviceError
+from console.device import center_device as dev
+from console.diagnostics import runtime_log
 
 
 class EditorTests(unittest.TestCase):
@@ -207,59 +139,14 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(len(groups), 2)
         self.assertIn("部分成功", dev.describe_group(next(iter(groups.values())))[-1])
 
+class AppTests(CenterFixture):
 
-class AppTests(unittest.TestCase):
-    def setUp(self):
-        gc.collect()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.tmp = Path(temp.name)
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.errors = []
-        self.root.report_callback_exception = lambda *e: self.errors.append(e)
-        self.fake = Sim44()
-        with (
-            patch.object(main, "DEFAULT_DATA_DIR", self.tmp / "round"),
-            patch.object(gui_v3, "DEFAULT_DIRECTORY", self.tmp / "round"),
-        ):
-            self.app = GestureApp(
-                self.root,
-                storage=self.tmp / "cfg",
-                history_path=self.tmp / "history.json",
-                client_factory=lambda _: self.fake,
-            )
-        self.addCleanup(self.close)
-        self.root.geometry("1150x850+10000+10000")
-        self.root.deiconify()
-        self.pump()
-
-    def close(self):
-        self.app._destroy()
-        self.assertEqual(self.errors, [])
-        self.app = None
-        self.root = None
-        gc.collect()
-
-    def pump(self, ok=lambda: True):
-        deadline = time.monotonic() + 10
-        self.root.update()
-        while not ok() and time.monotonic() < deadline and not self.errors:
-            self.root.update()
-            time.sleep(0.02)
-        self.root.update()
-        self.assertEqual(self.errors, [])
-        self.assertTrue(ok(), self.app.effects_status.get())
-
-    def read(self):
-        self.app._read_bindings()
-        self.pump(lambda: not self.app._v4_busy and self.app.draft and self.app.runtime.info)
 
     def test_seven_pages_offline_no_requests(self):
         a = self.app
         self.assertEqual(a.page_name.get(), "魔杖总览")
         self.assertEqual(len(a.notebook.tabs()), 7)
-        with patch("center_upgrade.flow.inventory", return_value=[]):
+        with patch("console.ui.pages.upgrade.flow.inventory", return_value=[]):
             for page in PAGES:
                 a.go(page)
                 self.pump()
@@ -277,15 +164,15 @@ class AppTests(unittest.TestCase):
         changed = report_for("地址已更换", identity_changed=True)
         with patch("console.device.probe.check_wand", side_effect=[report, changed, changed]) as check:
             a._check()
-            self.pump(lambda: a.checked_session == session and not a._v4_busy)
+            self.pump(lambda: a.checked_session == session and not a._device_job_active)
             self.assertFalse(a.linked)
             self.assertEqual(a._motion_problem(), "")
             self.assertEqual(a.pinned_device_id, ID)
             a._check()
-            self.pump(lambda: a.checked_session == changed["session"] and not a._v4_busy)
+            self.pump(lambda: a.checked_session == changed["session"] and not a._device_job_active)
             self.assertIsNone(a.capabilities)
             a._check()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             self.assertEqual([call.kwargs["expected_id"] for call in check.call_args_list],
                              [None, ID, ID])
         a.host.set("192.0.2.42")
@@ -305,7 +192,7 @@ class AppTests(unittest.TestCase):
         a.binding_parameter.set("second")
         a.report = lambda *args, **kwargs: True
         a._save_bindings()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertEqual(self.fake.writes[0]["bindings"][0]["function"]["parameter"], "second")
         self.assertFalse(a.draft.edits)
         self.assertFalse(self.fake.sim.actions)
@@ -319,10 +206,10 @@ class AppTests(unittest.TestCase):
         self.assertTrue(a.play_saved.instate(["!disabled"]))
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.play_saved.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             a.binding_parameter.set("updated")
             a.preview_device.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertEqual(
             [p for p, _ in self.fake.sim.actions], ["/api/gestures/trigger", "/api/gestures/preview"]
         )
@@ -373,20 +260,72 @@ class AppTests(unittest.TestCase):
         self.assertFalse(a._wand_id)
         self.assertFalse(a._can_perform())
 
+    def test_same_address_replacement_blocks_actual_settings_and_binding_buttons(self):
+        a = self.app
+        for page, button in (("魔杖设置", a.recognition_switch), ("手势与效果", a.bindings_save_button)):
+            with self.subTest(page=page):
+                self.fake.caps["device_id"] = ID
+                a._read_device()
+                self.pump(lambda: a.linked and a.draft and not a._device_job_active)
+                a.go(page)
+                if page == "手势与效果":
+                    a.binding_parameter.set("unsent_event")
+                self.pump(lambda: button.instate(["!disabled"]))
+                original_address = a.host.get()
+                self.fake.caps["device_id"] = "012345abcdef"
+                self.fake.calls.clear()
+                with (patch.object(a, "report", return_value=True),
+                      patch.object(self.fake, "set_settings", wraps=self.fake.set_settings) as set_settings,
+                      patch.object(self.fake, "save_binding", wraps=self.fake.save_binding) as save):
+                    button.invoke()
+                    self.pump(lambda: not a._device_job_active)
+                set_settings.assert_not_called()
+                save.assert_not_called()
+                self.assertIn(("GET", "/api/capabilities"), self.fake.calls)
+                self.assertFalse(self.fake.writes)
+                self.assertEqual(a.host.get(), original_address)
+
+    def test_network_export_button_preserves_boot_and_filters_private_fields(self):
+        from tests.fixtures.device import history, network
+
+        a = self.app
+        a.go("运行日志")
+        a.log_tabs.select(2)
+        panel = a.network_panel
+        self.fake.caps.update(capture_port=8081, token="private-capability")
+        with (patch.object(self.fake, "network_status",
+                           side_effect=lambda: dict(network(), device_id=ID,
+                                                    wifi_password="private-password")),
+              patch.object(self.fake, "network_events",
+                           side_effect=lambda status, after: [
+                               dict(row, boot_id=status["boot_id"], secret="private-event")
+                               for row in history() if row["seq"] > after])):
+            panel.history_button.invoke()
+            self.pump(lambda: not a._device_job_active and len(panel.tree.get_children()) == 4)
+        destination = self.tmp / "network-export.json"
+        with patch("console.diagnostics.network_panel.filedialog.asksaveasfilename", return_value=destination):
+            panel.export_button.invoke()
+        content = destination.read_text(encoding="utf-8")
+        self.assertNotIn("private-", content)
+        result = json.loads(content)
+        self.assertEqual(result["device_id"], ID)
+        self.assertEqual(result["capabilities"]["capture_port"], 8081)
+        self.assertEqual([row["boot_id"] for row in result["events"]], [42] * 4)
+
     def test_management_read_and_diagnostics(self):
         a = self.app
         a._read_device()
-        self.pump(lambda: a.linked and not a._v4_busy and a.draft)
+        self.pump(lambda: a.linked and not a._device_job_active and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
-        with patch("gui_v4.run_network_check", return_value=None) as run:
+        with patch("console.ui.pages.device_interaction.run_network_check", return_value=None) as run:
             a._network_check("measure")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             run.assert_called_once()
         self.assertFalse(a.network_panel.running)
 
     def open_network(self):
-        from tests.unit.test_settings441 import configure
+        from tests.fixtures.device import configure
 
         configure(self.fake)
         a = self.app
@@ -394,11 +333,11 @@ class AppTests(unittest.TestCase):
         a.device_tabs.select(2)
         self.pump()
         a._read_device()
-        self.pump(lambda: a.linked and a.draft and not a._v4_busy)
+        self.pump(lambda: a.linked and a.draft and not a._device_job_active)
         return a
 
     def test_auto_read_reveal_hide_and_save_only_changes(self):
-        from tests.unit.test_settings441 import Console
+        from tests.fixtures.device import Console
 
         with patch.object(dev.socket, "create_connection") as connect:
             a = self.open_network()
@@ -412,7 +351,7 @@ class AppTests(unittest.TestCase):
             connect.return_value = Console()
             show = a.password_buttons["wifi-pass"]
             show.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             self.assertEqual(a.password_values["wifi-pass"].get(), ' 演示"test" ')
             self.assertEqual(a.fields["wifi-pass"].get(), "")
             show.invoke()
@@ -422,7 +361,7 @@ class AppTests(unittest.TestCase):
         a.field_values["mqtt-pass"].set("draft")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.save_fields(("wifi", "wifi-pass", "ap", "ap-pass"))
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertEqual(self.fake.cfg["wifi"], "new name")
         self.assertNotIn("wifi-pass", self.fake.cfg)
         self.assertEqual(a.fields["mqtt-pass"].get(), "draft")
@@ -434,7 +373,7 @@ class AppTests(unittest.TestCase):
         a.field_values["wifi-pass"].set("unsaved")
         self.fake.cfg.update(wifi="other", ap="fresh", revision=4)
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertEqual(a.fields["wifi"].get(), "local")
         self.assertEqual(a.fields["wifi-pass"].get(), "unsaved")
         self.assertEqual(a.fields["ap"].get(), "fresh")
@@ -448,11 +387,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual(a.fields["ap"].get(), "fresh")
         with patch.object(dev, "read_password", return_value="example"):
             a.show_password("wifi-pass")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         a.mark_offline("断线")
         self.assertFalse(a.password_values["wifi-pass"].get())
         a._read_device()
-        self.pump(lambda: a.linked and not a.want_bindings and not a._v4_busy)
+        self.pump(lambda: a.linked and not a.want_bindings and not a._device_job_active)
         self.assertEqual(a.fields["wifi-pass"].get(), "unsaved")
         a.discard_config(("wifi", "wifi-pass"))
         self.assertEqual(a.fields["wifi"].get(), "other")
@@ -469,19 +408,19 @@ class AppTests(unittest.TestCase):
         self.assertTrue(a.draft)
         self.assertIn("读取失败", a.management_note.get())
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         with patch.object(dev.socket, "create_connection", side_effect=TimeoutError):
             a.show_password("ap-pass")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertIn("8080", a.management_note.get())
         self.assertIn("已设置", a.password_states["ap-pass"].cget("text"))
         self.assertTrue(a.linked)
         self.assertTrue(a._config_current())
 
     def test_auto_check_finishes_existing_ota_once(self):
-        from tests.unit.test_settings441 import configure
+        from tests.fixtures.device import configure
 
-        import upgrade_flow as flow
+        from console.firmware import upgrade_flow as flow
 
         a = self.app
         configure(self.fake)
@@ -510,7 +449,7 @@ class AppTests(unittest.TestCase):
             patch.object(flow.dep, "upload_firmware") as send,
         ):
             a._check()
-            self.pump(lambda: a.pending and a.pending["stage"] == "verified" and not a._v4_busy)
+            self.pump(lambda: a.pending and a.pending["stage"] == "verified" and not a._device_job_active)
             saved = flow.read(a.pending_file)
             self.assertEqual(saved["verification"]["method"], "short")
             self.assertTrue(saved["verification"]["checked_at"])
@@ -519,7 +458,7 @@ class AppTests(unittest.TestCase):
             self.assertEqual(a.fields["ap"].get(), "my wand")
             self.assertEqual(self.fake.calls.count(("GET", "/api/device/config")), 1)
             a._check()
-            self.pump(lambda: not any((a._v4_busy, a.want_bindings, a.want_verify, a._check_state_pending)))
+            self.pump(lambda: not any((a._device_job_active, a.want_bindings, a.want_verify, a._check_state_pending)))
             verify.assert_called_once()
             send.assert_not_called()
             self.assertFalse([m for m, _ in self.fake.calls if m != "GET"])
@@ -532,14 +471,14 @@ class AppTests(unittest.TestCase):
         with patch.object(dev, "read_password", return_value="late"):
             a.show_password("wifi-pass")
             a.device_tabs.select(3)
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertIsNone(a.revealed_password)
         self.assertEqual(a.password_values["wifi-pass"].get(), "••••••••")
         a.field_values["mqtt-user"].set("local")
         self.fake.cfg.update(boot_id=45, revision=1, wifi="after reboot", wifi_password_set=False)
         self.fake.current_state["network"]["boot_id"] = self.fake.telemetry["boot_id"] = 45
         a.next_status = 0
-        self.pump(lambda: a.config_session == (ID, 45) and not a.want_bindings and not a._v4_busy)
+        self.pump(lambda: a.config_session == (ID, 45) and not a.want_bindings and not a._device_job_active)
         self.assertEqual(a.fields["wifi"].get(), "after reboot")
         self.assertEqual(a.password_states["wifi-pass"].cget("text"), "未设置")
         self.assertEqual(a.fields["mqtt-user"].get(), "local")
@@ -551,13 +490,13 @@ class AppTests(unittest.TestCase):
         a.field_values["wifi"].set("my edit")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.save_fields(("wifi", "wifi-pass"))
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertFalse(a._config_current())
         self.assertTrue(a.linked)
         self.assertEqual(a.fields["wifi"].get(), "my edit")
         self.assertFalse([m for m, _ in self.fake.calls if m != "GET"])
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertTrue(a._config_current())
         self.assertIn("wifi", a.config_conflicts)
 
@@ -566,12 +505,12 @@ class AppTests(unittest.TestCase):
         self.read()
         a.background = "训练"
         a.snapshot_ready = True
-        a._refresh_v4()
+        a._refresh_device_controls()
         self.assertTrue(a.home_play[2].instate(["!disabled"]))
         self.assertTrue(a.global_stop.instate(["!disabled"]))
         self.assertTrue(a.find_button.instate(["!disabled"]))
         a._device_state["actual_mode"] = "pov"
-        a._refresh_v4()
+        a._refresh_device_controls()
         self.assertTrue(a.home_play[2].instate(["disabled"]))
         self.assertTrue(a.global_stop.instate(["!disabled"]))
         a.background = None
@@ -610,7 +549,7 @@ class AppTests(unittest.TestCase):
     def test_visibility_and_local_only_assets(self):
         a = self.app
         self.read()
-        import pov_library as pov
+        from console.bindings import pov_library as pov
 
         item = pov.make_text_asset("ABC")
         a._save_local_library(pov.add_asset(a._pov_library, item), item["id"])

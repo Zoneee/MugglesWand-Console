@@ -1,11 +1,10 @@
 """Regression for real startup NOT_ALIGNED -> healthy data leaving a false alert."""
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-from capture_v3 import CaptureSession
-from preprocessing_v3 import Filter
+from console.capture.session import CaptureSession
+from console.capture.smooth_preprocessing import Filter
 
 
 def frame(seq, flags=0, **changes):

@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.integration.test_firmware_lights_v4 import STUBS as LED
-from tests.integration.test_device_control_firmware import STUBS as WEB
+from tests.fixtures.firmware_stubs import LIGHTS as LED
+from tests.fixtures.firmware_stubs import DEVICE_CONTROL as WEB
 
 SRC = Path(__file__).resolve().parents[4] / "2.Firmware/MugglesWand-src/src"
 JSON = SRC.parent / ".pio/libdeps/esp32-s3-fh4r2/ArduinoJson/src"

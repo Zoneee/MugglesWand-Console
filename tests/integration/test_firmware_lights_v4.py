@@ -1,4 +1,5 @@
 """Run the actual LED engine and illumination APP with a host queue/clock."""
+from tests.fixtures.firmware_stubs import LIGHTS as STUBS
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,63 +8,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "2.Firmware/MugglesWand-src/src"
-
-STUBS = {
-    "Arduino.h": r'''#pragma once
-#include <cstdint>
-#include <cstring>
-#include <mutex>
-#include <deque>
-#include <vector>
-using SemaphoreHandle_t=std::recursive_mutex*;
-using TaskHandle_t=void*;
-using TickType_t=uint32_t;
-constexpr int portMAX_DELAY=0,pdTRUE=1,pdPASS=1,INPUT=0,OUTPUT=1;
-inline uint32_t now_ms=0;
-inline uint32_t millis(){return now_ms;}
-inline unsigned random16(unsigned){return 1000;}
-inline unsigned random8(unsigned,unsigned){return 255;}
-inline void pinMode(int,int){} inline void digitalWrite(int,int){}
-inline SemaphoreHandle_t xSemaphoreCreateMutex(){return new std::recursive_mutex;}
-inline void xSemaphoreTake(SemaphoreHandle_t m,int){m->lock();}
-inline void xSemaphoreGive(SemaphoreHandle_t m){m->unlock();}
-struct Queue {size_t size,capacity; std::deque<std::vector<uint8_t>> entries;};
-using QueueHandle_t=Queue*;
-inline QueueHandle_t xQueueCreate(size_t n,size_t size){return new Queue{size,n,{}};}
-inline int xQueueSend(QueueHandle_t q,const void*p,int){if(q->entries.size()>=q->capacity)return 0;auto*b=(const uint8_t*)p;q->entries.emplace_back(b,b+q->size);return 1;}
-inline int xQueueReceive(QueueHandle_t q,void*p,int){if(q->entries.empty())return 0;memcpy(p,q->entries.front().data(),q->size);q->entries.pop_front();return 1;}
-inline void vQueueDelete(QueueHandle_t q){delete q;}
-inline TickType_t xTaskGetTickCount(){return now_ms;}
-inline TickType_t pdMS_TO_TICKS(unsigned n){return n;}
-struct FrameComplete{};
-inline void vTaskDelayUntil(TickType_t*,TickType_t){throw FrameComplete{};}
-inline void vTaskDelete(TaskHandle_t){}
-inline void xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,int,TaskHandle_t*out,int){if(out)*out=(void*)1;}
-''',
-    "FastLED.h": r'''#pragma once
-#include <cstdint>
-struct CRGB {
- enum {Black=0,White=0xFFFFFF,Blue=0x0000FF,Red=0xFF0000,Purple=0x800080,Green=0x008000};
- uint8_t r,g,b;
- CRGB(uint32_t c=0):r(c>>16),g(c>>8),b(c){}
- CRGB(uint8_t red,uint8_t green,uint8_t blue):r(red),g(green),b(blue){}
- void nscale8(uint8_t scale){r=unsigned(r)*scale/255;g=unsigned(g)*scale/255;b=unsigned(b)*scale/255;}
- CRGB&operator+=(const CRGB&c){r=unsigned(r)+c.r>255?255:r+c.r;g=unsigned(g)+c.g>255?255:g+c.g;b=unsigned(b)+c.b>255?255:b+c.b;return *this;}
-};
-inline uint8_t scale8(uint8_t a,uint8_t b){return unsigned(a)*b/255;}
-inline void fill_solid(CRGB*p,unsigned n,CRGB c){for(unsigned i=0;i<n;++i)p[i]=c;}
-struct WS2812{};constexpr int GRB=0;
-struct FastLEDClass {
- template<class T,int PIN,int ORDER>void addLeds(CRGB*,unsigned){}
- void setBrightness(unsigned){}void clear(){}void show(){}
-};inline FastLEDClass FastLED;
-''',
-    "Config.h": "#pragma once\n#define WS2812_LED_COUNT 41\n#define PIN_WS2812 1\n#define PIN_WS2812_EN 2\n",
-    "Service/DualPrint.h": "#pragma once\n",
-    "freertos/FreeRTOS.h": '#pragma once\n#include "Arduino.h"\n',
-    "freertos/task.h": '#pragma once\n#include "Arduino.h"\n',
-    "freertos/queue.h": '#pragma once\n#include "Arduino.h"\n',
-}
 
 HARNESS = r'''
 #include <cassert>
@@ -118,7 +62,6 @@ int main(){
 }
 '''
 
-
 class FirmwareLightsV4Tests(unittest.TestCase):
     def test_actual_engine_layer_priority_restoration_and_pov(self):
         compiler = shutil.which("g++")
@@ -138,7 +81,6 @@ class FirmwareLightsV4Tests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()
