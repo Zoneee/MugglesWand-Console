@@ -10,8 +10,6 @@ from tkinter import ttk, filedialog, messagebox
 from center_panels import btn, block, line, table
 from app_paths import BUNDLE, round_directory
 from workflow import atomic_json
-import model_install
-import wand_discovery
 import upgrade_flow as flow
 from preprocessing_v3 import validate_seconds
 
@@ -250,86 +248,19 @@ class Upgrade:
         )
 
     def _deploy(self, action):
+        pending_model = self._model_pending_file() if action == "model" else None
+        if action == "model" and (BUNDLE or self._direct_model_supported() or
+                                  (pending_model is not None and pending_model.is_file())):
+            self._upload_model()
+            return
         if BUNDLE:
-            if action == "model":
-                self._upload_model()
-            else:
-                self.go("模型与固件")
-                self.notice("此包从本地 .bin 安装基础固件。")
+            self.go("模型与固件")
+            self.notice("此包从本地 .bin 安装基础固件。")
             return
         self.go("模型与固件")
         self.job_action.set(flow.ACTIONS[{"color": "combo", "support": "seconds"}.get(action, action)])
         self._invalidate_job()
         self.job_detail.set("先点击「仅编译固件」准备并查看变更，确认后再安装。")
-
-    def _model_pending_file(self):
-        identity = self._wand_id
-        if isinstance(identity, str) and model_install.IDENTITY.fullmatch(identity):
-            return self.storage / "model-installs" / (identity + ".json")
-        return None
-
-    def _upload_model(self):
-        if self.background or self._runtime_blocked():
-            return
-        if not self.linked:
-            self.notice("请先通过局域网连接魔杖。")
-            return
-        if not model_install.supports(self.current_caps):
-            self.go("模型与固件")
-            self.job_detail.set(model_install.UPGRADE_MESSAGE)
-            self.notice(model_install.UPGRADE_MESSAGE)
-            return
-        identity, host = self._wand_id, self.host.get()
-        pending = self._model_pending_file()
-        try:
-            if pending is None:
-                raise ValueError("请先重新核对设备身份。")
-            retrying = pending.is_file()
-            if retrying:
-                record = flow.read(pending)
-            else:
-                if not self.result_path:
-                    raise ValueError("请先完成本轮训练。")
-                directory = round_directory(self.directory.get())
-                current, note = flow.current_model_v3(directory)
-                if current != self.result_path:
-                    raise ValueError(note)
-                record = {"result": str(current), "seconds": validate_seconds(self.seconds.get())}
-            payload = model_install.encode(record["result"], record["seconds"])
-            if retrying and record.get("digest") != payload.digest:
-                raise ValueError("上次安装的本机模型已变化，请保留记录并核对设备。")
-            record["digest"] = payload.digest
-        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-            self.notice(str(error))
-            return
-        if not messagebox.askyesno("上传个人模型",
-                                    f"目标魔杖 {identity}，模型 {payload.bundle_sha256[:12]}。"
-                                    "安装需要重启魔杖。继续？", parent=self.root):
-            return
-
-        def work(cancel, emit):
-            atomic_json(pending, record)
-            client = self.client_factory(host)
-            current_address = host
-
-            def find_client(expected, stopped):
-                nonlocal current_address
-                found = wand_discovery.discover(stopped, lambda *_: None, timeout=4)
-                wand = next((wand for wand in found.devices if wand.device_id == expected and wand.mode != "ota"), None)
-                if wand:
-                    current_address = wand.ip
-                    return self.client_factory(wand.ip)
-                return None
-
-            verified = model_install.install(
-                client, identity, payload, cancel, emit,
-                reconnect=lambda expected, data, stopped: model_install.await_activation(
-                    client, expected, data, stopped, find_client=find_client),
-            )
-            pending.unlink(missing_ok=True)
-            return {"status": verified, "host": current_address, "original_host": host, "device_id": identity}
-
-        self.start_background("模型上传", work)
 
     def _upload_pov(self):
         if self.page_name.get() == "手势与效果":
@@ -413,6 +344,11 @@ class Upgrade:
             self._device_job("核对离线构建目标", attach, self._prepared, verify_id=ident)
             return
         target = job["target"]
+        model_pending = self._model_pending_file()
+        if (self._wand_id == target["id"] and self._direct_model_supported()
+                and model_pending is not None and model_pending.is_file()):
+            self.notice("这支魔杖有待核验的个人模型安装，请先到「手势训练」处理。")
+            return
         if (
             not resume
             and self.return_to_gesture
@@ -583,16 +519,10 @@ class Upgrade:
                 self.job_log.append(msg)
             elif kind == "编译":
                 self._prepared(payload["value"])
-            elif kind == "模型上传":
-                result = payload["value"]
-                status = result["status"]
-                msg = "已回读个人模型激活 · " + status["active_model_bundle_sha256"][:14]
-                self.job_detail.set(msg)
-                self.training_note.set(msg)
-                self.notice(msg)
-                if self._wand_id == result["device_id"] and self.host.get() == result["original_host"]:
-                    self.host.set(result["host"])
-                    self.root.after(100, self._check)
+            elif kind in self.MODEL_JOBS:
+                self._model_background_result(kind, payload["value"])
+            elif kind in self.ROUND_FILE_JOBS:
+                self._round_file_result(kind, payload["value"])
             elif kind == "训练":
                 path = payload["value"]
                 current, note = flow.current_model_v3(path.parents[3])

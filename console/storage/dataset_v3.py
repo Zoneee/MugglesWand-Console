@@ -484,8 +484,8 @@ def migrate_v2(source, destination, max_seconds=3, *, cancel=None, emit=None):
         if message and emit is not None:
             emit('phase', message=message)
 
-    checkpoint('正在核验原始 V2 数据，原目录保持不变')
     source, destination = Path(source).expanduser().resolve(), Path(destination).expanduser().resolve()
+    checkpoint(f'正在核验原始 V2 数据：{source}\n迁移目标：{destination}')
     seconds = validate_seconds(max_seconds)
     if source == destination or source in destination.parents or destination.exists():
         raise DatasetError('迁移必须使用独立且尚不存在的新目录')
@@ -503,9 +503,13 @@ def migrate_v2(source, destination, max_seconds=3, *, cancel=None, emit=None):
             expected[key] = f
     seeds, matched, filters, known_context = {}, set(), {}, {}
     keys = ('stream_id','seq','t_us','gx','gz','flags','dropped')
-    for log in sorted((source / '.gesture-trainer/logs').glob('capture-v2-*.log')):
+    log_folder = source / '.gesture-trainer/logs'
+    log_hashes = {}
+    for log in sorted(log_folder.glob('capture-v2-*.log')):
         checkpoint('正在回放完整流以恢复连续滤波初态：' + log.name)
-        for line_number, line in enumerate(log.read_text().splitlines()):
+        content = log.read_bytes()
+        log_hashes[log] = _hash(content)
+        for line_number, line in enumerate(content.splitlines()):
             if line_number % 256 == 0:
                 checkpoint()
             packet = json.loads(line)
@@ -546,11 +550,20 @@ def migrate_v2(source, destination, max_seconds=3, *, cancel=None, emit=None):
             save_attempt(staging, record['gesture'], record, save_sample=True)
             if emit is not None:
                 emit('progress', value=30 + 65 * index / len(derived))
-        validate_dataset(staging)
+        migrated = validate_dataset(staging)
+        expected_samples = {(record['gesture'], record['id']) for record in derived}
+        if {(sample['gesture'], sample['id']) for sample in migrated['samples']} != expected_samples:
+            raise DatasetError('迁移后样本编号或标签不一致，新目录未发布')
         checkpoint('正在完成迁移前的一致性复核')
         current_source = validate_v2(source)
         if current_source['raw_snapshot'] != original['raw_snapshot'] or current_source['dataset_sha256'] != original['dataset_sha256']:
             raise DatasetError('迁移期间源数据发生变化，已停止发布新目录')
+        if set(log_folder.glob('capture-v2-*.log')) != log_hashes.keys():
+            raise DatasetError('迁移期间源日志集合发生变化，新目录未发布')
+        for log, expected in log_hashes.items():
+            checkpoint()
+            if _hash(log.read_bytes()) != expected:
+                raise DatasetError('迁移期间源日志内容发生变化，新目录未发布')
         if destination.exists():
             raise DatasetError('迁移目标在处理期间已被创建，停止覆盖')
         checkpoint()

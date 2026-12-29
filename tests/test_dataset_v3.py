@@ -181,6 +181,25 @@ class DatasetV3Tests(unittest.TestCase):
         self.assertFalse(destination.exists());self.assertEqual(list(self.root.glob('.new-migration-*')),[])
         self.assertEqual(before,{p.relative_to(source):p.read_bytes()for p in source.rglob('*')if p.is_file()})
 
+    def test_migration_source_log_change_stops_publication(self):
+        source = self.root / 'old'
+        destination = self.root / 'new'
+        stream = frames(0, 180)
+        dataset_v2.save_attempt(source, 2, {'mode': 'manual', 'status': 'preview', 'frames': stream[80:160]}, True)
+        log = source / '.gesture-trainer/logs/capture-v2-2-full.log'
+        log.parent.mkdir(parents=True)
+        content = ''.join(json.dumps({'type': 'sample', **f}) + '\n' for f in stream)
+        log.write_text(content)
+
+        def emit(event, **payload):
+            if event == 'progress':
+                log.write_text(content + json.dumps({'type': 'end'}) + '\n')
+
+        with self.assertRaisesRegex(data.DatasetError, '源日志内容发生变化'):
+            data.migrate_v2(source, destination, emit=emit)
+        self.assertFalse(destination.exists())
+        self.assertIn('"type": "end"', log.read_text())
+
     def test_repeated_retake_and_default_restore_never_select_an_empty_backup(self):
         saved=data.save_attempt(self.root,1,attempt(),True)
         first=data.archive_gesture(self.root,1);again=data.archive_gesture(self.root,1)
