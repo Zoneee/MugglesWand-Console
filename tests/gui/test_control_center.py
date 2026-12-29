@@ -163,15 +163,15 @@ class AppTests(CenterFixture):
         changed = report_for("地址已更换", identity_changed=True)
         with patch("console.device.probe.check_wand", side_effect=[report, changed, changed]) as check:
             a._check()
-            self.pump(lambda: a.checked_session == session and not a._v4_busy)
+            self.pump(lambda: a.checked_session == session and not a._device_job_active)
             self.assertFalse(a.linked)
             self.assertEqual(a._motion_problem(), "")
             self.assertEqual(a.pinned_device_id, ID)
             a._check()
-            self.pump(lambda: a.checked_session == changed["session"] and not a._v4_busy)
+            self.pump(lambda: a.checked_session == changed["session"] and not a._device_job_active)
             self.assertIsNone(a.capabilities)
             a._check()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             self.assertEqual([call.kwargs["expected_id"] for call in check.call_args_list],
                              [None, ID, ID])
         a.host.set("192.0.2.42")
@@ -191,7 +191,7 @@ class AppTests(CenterFixture):
         a.binding_parameter.set("second")
         a.report = lambda *args, **kwargs: True
         a._save_bindings()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertEqual(self.fake.writes[0]["bindings"][0]["function"]["parameter"], "second")
         self.assertFalse(a.draft.edits)
         self.assertFalse(self.fake.sim.actions)
@@ -205,10 +205,10 @@ class AppTests(CenterFixture):
         self.assertTrue(a.play_saved.instate(["!disabled"]))
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.play_saved.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             a.binding_parameter.set("updated")
             a.preview_device.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertEqual(
             [p for p, _ in self.fake.sim.actions], ["/api/gestures/trigger", "/api/gestures/preview"]
         )
@@ -262,12 +262,12 @@ class AppTests(CenterFixture):
     def test_management_read_and_diagnostics(self):
         a = self.app
         a._read_device()
-        self.pump(lambda: a.linked and not a._v4_busy and a.draft)
+        self.pump(lambda: a.linked and not a._device_job_active and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
         with patch("console.ui.pages.device_interaction.run_network_check", return_value=None) as run:
             a._network_check("measure")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             run.assert_called_once()
         self.assertFalse(a.network_panel.running)
 
@@ -280,7 +280,7 @@ class AppTests(CenterFixture):
         a.device_tabs.select(2)
         self.pump()
         a._read_device()
-        self.pump(lambda: a.linked and a.draft and not a._v4_busy)
+        self.pump(lambda: a.linked and a.draft and not a._device_job_active)
         return a
 
     def test_auto_read_reveal_hide_and_save_only_changes(self):
@@ -298,7 +298,7 @@ class AppTests(CenterFixture):
             connect.return_value = Console()
             show = a.password_buttons["wifi-pass"]
             show.invoke()
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
             self.assertEqual(a.password_values["wifi-pass"].get(), ' 演示"test" ')
             self.assertEqual(a.fields["wifi-pass"].get(), "")
             show.invoke()
@@ -308,7 +308,7 @@ class AppTests(CenterFixture):
         a.field_values["mqtt-pass"].set("draft")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.save_fields(("wifi", "wifi-pass", "ap", "ap-pass"))
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertEqual(self.fake.cfg["wifi"], "new name")
         self.assertNotIn("wifi-pass", self.fake.cfg)
         self.assertEqual(a.fields["mqtt-pass"].get(), "draft")
@@ -320,7 +320,7 @@ class AppTests(CenterFixture):
         a.field_values["wifi-pass"].set("unsaved")
         self.fake.cfg.update(wifi="other", ap="fresh", revision=4)
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertEqual(a.fields["wifi"].get(), "local")
         self.assertEqual(a.fields["wifi-pass"].get(), "unsaved")
         self.assertEqual(a.fields["ap"].get(), "fresh")
@@ -334,11 +334,11 @@ class AppTests(CenterFixture):
         self.assertEqual(a.fields["ap"].get(), "fresh")
         with patch.object(dev, "read_password", return_value="example"):
             a.show_password("wifi-pass")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         a.mark_offline("断线")
         self.assertFalse(a.password_values["wifi-pass"].get())
         a._read_device()
-        self.pump(lambda: a.linked and not a.want_bindings and not a._v4_busy)
+        self.pump(lambda: a.linked and not a.want_bindings and not a._device_job_active)
         self.assertEqual(a.fields["wifi-pass"].get(), "unsaved")
         a.discard_config(("wifi", "wifi-pass"))
         self.assertEqual(a.fields["wifi"].get(), "other")
@@ -355,10 +355,10 @@ class AppTests(CenterFixture):
         self.assertTrue(a.draft)
         self.assertIn("读取失败", a.management_note.get())
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         with patch.object(dev.socket, "create_connection", side_effect=TimeoutError):
             a.show_password("ap-pass")
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertIn("8080", a.management_note.get())
         self.assertIn("已设置", a.password_states["ap-pass"].cget("text"))
         self.assertTrue(a.linked)
@@ -396,7 +396,7 @@ class AppTests(CenterFixture):
             patch.object(flow.dep, "upload_firmware") as send,
         ):
             a._check()
-            self.pump(lambda: a.pending and a.pending["stage"] == "verified" and not a._v4_busy)
+            self.pump(lambda: a.pending and a.pending["stage"] == "verified" and not a._device_job_active)
             saved = flow.read(a.pending_file)
             self.assertEqual(saved["verification"]["method"], "short")
             self.assertTrue(saved["verification"]["checked_at"])
@@ -405,7 +405,7 @@ class AppTests(CenterFixture):
             self.assertEqual(a.fields["ap"].get(), "my wand")
             self.assertEqual(self.fake.calls.count(("GET", "/api/device/config")), 1)
             a._check()
-            self.pump(lambda: not any((a._v4_busy, a.want_bindings, a.want_verify, a._check_state_pending)))
+            self.pump(lambda: not any((a._device_job_active, a.want_bindings, a.want_verify, a._check_state_pending)))
             verify.assert_called_once()
             send.assert_not_called()
             self.assertFalse([m for m, _ in self.fake.calls if m != "GET"])
@@ -418,14 +418,14 @@ class AppTests(CenterFixture):
         with patch.object(dev, "read_password", return_value="late"):
             a.show_password("wifi-pass")
             a.device_tabs.select(3)
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertIsNone(a.revealed_password)
         self.assertEqual(a.password_values["wifi-pass"].get(), "••••••••")
         a.field_values["mqtt-user"].set("local")
         self.fake.cfg.update(boot_id=45, revision=1, wifi="after reboot", wifi_password_set=False)
         self.fake.current_state["network"]["boot_id"] = self.fake.telemetry["boot_id"] = 45
         a.next_status = 0
-        self.pump(lambda: a.config_session == (ID, 45) and not a.want_bindings and not a._v4_busy)
+        self.pump(lambda: a.config_session == (ID, 45) and not a.want_bindings and not a._device_job_active)
         self.assertEqual(a.fields["wifi"].get(), "after reboot")
         self.assertEqual(a.password_states["wifi-pass"].cget("text"), "未设置")
         self.assertEqual(a.fields["mqtt-user"].get(), "local")
@@ -437,13 +437,13 @@ class AppTests(CenterFixture):
         a.field_values["wifi"].set("my edit")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             a.save_fields(("wifi", "wifi-pass"))
-            self.pump(lambda: not a._v4_busy)
+            self.pump(lambda: not a._device_job_active)
         self.assertFalse(a._config_current())
         self.assertTrue(a.linked)
         self.assertEqual(a.fields["wifi"].get(), "my edit")
         self.assertFalse([m for m, _ in self.fake.calls if m != "GET"])
         a.read_fields()
-        self.pump(lambda: not a._v4_busy)
+        self.pump(lambda: not a._device_job_active)
         self.assertTrue(a._config_current())
         self.assertIn("wifi", a.config_conflicts)
 
@@ -452,12 +452,12 @@ class AppTests(CenterFixture):
         self.read()
         a.background = "训练"
         a.snapshot_ready = True
-        a._refresh_v4()
+        a._refresh_device_controls()
         self.assertTrue(a.home_play[2].instate(["!disabled"]))
         self.assertTrue(a.global_stop.instate(["!disabled"]))
         self.assertTrue(a.find_button.instate(["!disabled"]))
         a._device_state["actual_mode"] = "pov"
-        a._refresh_v4()
+        a._refresh_device_controls()
         self.assertTrue(a.home_play[2].instate(["disabled"]))
         self.assertTrue(a.global_stop.instate(["!disabled"]))
         a.background = None

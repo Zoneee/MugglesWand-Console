@@ -101,6 +101,17 @@ class TrainingCapture:
         self.training_shell = shell
         shell.columnconfigure(0, weight=1)
         shell.rowconfigure(2, weight=1)
+        self._layout_round_settings(shell)
+        body = ttk.Frame(shell)
+        self.training_body = body
+        body.grid(row=2, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+        self._layout_gesture_rows(body)
+        self._layout_training_trace(body)
+        self._layout_training_actions(shell)
+
+    def _layout_round_settings(self, shell):
         settings = ttk.Frame(shell)
         settings.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         settings.columnconfigure(1, weight=1)
@@ -127,11 +138,7 @@ class TrainingCapture:
         self.settings_controls = [self.dir_entry, self.browse_button, self.refresh_button, self.spin, self.mode_combo,
                                   self.seconds_entry, self.migrate_button]
 
-        body = ttk.Frame(shell)
-        self.training_body = body
-        body.grid(row=2, column=0, sticky="nsew")
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
+    def _layout_gesture_rows(self, body):
         left = ttk.Frame(body, padding=(10, 10), style="Card.TFrame")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         left.rowconfigure(1, weight=1)
@@ -193,6 +200,7 @@ class TrainingCapture:
         self.recover_button = ttk.Button(archive, text="恢复中断操作", command=self._recover)
         self.recover_button.pack(side="left", padx=(5, 0))
 
+    def _layout_training_trace(self, body):
         right = ttk.Frame(body, style="Card.TFrame", padding=(14, 12))
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
@@ -251,6 +259,7 @@ class TrainingCapture:
         ttk.Label(controls, textvariable=self.trial_info, style="CardMuted.TLabel",
                   wraplength=430).grid(row=1, column=2, columnspan=3, sticky="w", pady=(7, 0))
 
+    def _layout_training_actions(self, shell):
         bottom = ttk.Frame(shell)
         bottom.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         bottom.columnconfigure(2, weight=1)
@@ -896,7 +905,7 @@ class TrainingCapture:
         choose_directory(self.root, self.directory, "选择本轮手势目录")
 
     def _start(self, name, operation):
-        if self._finder or self._v4_busy or self._view_thread is not None:
+        if self._finder or self._device_job_active or self._view_thread is not None:
             self._error("请先完成设备操作或关闭“查看运动数据”。")
             return
         if self.busy:

@@ -44,5 +44,16 @@ class WorkflowV3Tests(unittest.TestCase):
     def test_runtime_duration_alone_does_not_invalidate_numeric_model(self):
         self.assertEqual(current_model_v3(self.data,max_seconds=4)[0],self.result)
 
+    def test_explicit_state_uses_its_run_even_if_a_newer_run_exists(self):
+        shutil.copytree(self.run, self.selected.with_name("99999999-other"))
+        self.assertEqual(current_model_v3(self.data)[0], self.result)
+
+    def test_broken_state_never_authorizes_upload_or_hides_historical_model(self):
+        for state in (b"{", b"[]", b'{"status":"complete","result":"../outside.json"}'):
+            with self.subTest(state=state):
+                self.state.write_bytes(state)
+                self.assertIsNone(current_model_v3(self.data)[0])
+                self.assertEqual(diagnostic_model(self.data)[0], self.result)
+
 
 if __name__=='__main__':unittest.main()

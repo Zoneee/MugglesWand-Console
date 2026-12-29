@@ -1,4 +1,4 @@
-"""Check eager local imports and dependency direction at Console boundaries."""
+"""Verify Console import boundaries, including imports inside functions."""
 from __future__ import annotations
 
 import ast
@@ -37,7 +37,7 @@ def module_path(path: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def eager_imports(syntax: ast.AST, package: str) -> Iterator[str]:
+def import_targets(syntax: ast.Import | ast.ImportFrom, package: str) -> Iterator[str]:
     if isinstance(syntax, ast.Import):
         yield from (alias.name for alias in syntax.names)
     elif isinstance(syntax, ast.ImportFrom):
@@ -47,9 +47,6 @@ def eager_imports(syntax: ast.AST, package: str) -> Iterator[str]:
         yield parent
         for alias in syntax.names:
             yield f"{parent}.{alias.name}"
-    elif not isinstance(syntax, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-        for child in ast.iter_child_nodes(syntax):
-            yield from eager_imports(child, package)
 
 
 def under(module: str, prefix: str) -> bool:
@@ -60,7 +57,7 @@ def retired_imports(syntax: ast.AST, package: str) -> Iterator[tuple[int, str]]:
     references = set()
     for node in ast.walk(syntax):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            references.update((node.lineno, name) for name in eager_imports(node, package))
+            references.update((node.lineno, name) for name in import_targets(node, package))
         elif isinstance(node, ast.Call):
             function = node.func
             name = getattr(function, "id", getattr(function, "attr", ""))
@@ -92,7 +89,10 @@ def graph() -> dict[str, set[str]]:
     for name, path in sources.items():
         syntax = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
-        imports[name] = set(eager_imports(syntax, package)).intersection(sources)
+        imports[name] = {
+            target for node in ast.walk(syntax) if isinstance(node, (ast.Import, ast.ImportFrom))
+            for target in import_targets(node, package)
+        }.intersection(sources)
     return imports
 
 
@@ -141,7 +141,7 @@ def main() -> int:
     if failures:
         print("\n".join(failures))
         return 1
-    print(f"Eager imports checked across {len(imports)} Console modules")
+    print(f"Import boundaries checked across {len(imports)} Console modules")
     return 0
 
 

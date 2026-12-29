@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
-import threading
+from console.app.tasks import start_worker
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -435,9 +435,9 @@ class BindingEditor:
                     asset = self._find_preview_asset(api, library, roots, *key)
                 except (OSError, ValueError, TypeError, KeyError):
                     asset = None
-                self._put_v4("binding_pixels", generation=device_generation,
+                self._queue_device_event("binding_pixels", generation=device_generation,
                              preview_generation=generation, key=key, asset=asset, params=params)
-            threading.Thread(target=resolve, daemon=True, name="wand-preview-backup").start()
+            start_worker("wand-preview-backup", resolve)
         except (ValueError, TypeError, StopIteration) as exc:
             self.binding_preview_status.set(str(exc))
             self.binding_pov_preview.set_asset(None, caption=str(exc))
@@ -551,7 +551,7 @@ class BindingEditor:
         )
 
     def _changed(self, *_):
-        if self.loading or not self.draft or not self._v4_ready:
+        if self.loading or not self.draft or not self._controls_ready:
             return
         n = int(self.binding_gesture.get())
         raw = {k: v.get() for k, v in self.form.items()}
@@ -610,7 +610,7 @@ class BindingEditor:
                 str(n), values=(status, FUNCTIONS[row["function"]["type"]], name, ""), tags=(tag,)
             )
         self._row_state(int(self.binding_gesture.get()))
-        self._refresh_v4()
+        self._refresh_device_controls()
 
     def _row_state(self, n):
         d = self.draft

@@ -50,4 +50,4 @@ class CenterFixture(unittest.TestCase):
 
     def read(self):
         self.app._read_bindings()
-        self.pump(lambda: not self.app._v4_busy and self.app.draft and self.app.runtime.info)
+        self.pump(lambda: not self.app._device_job_active and self.app.draft and self.app.runtime.info)

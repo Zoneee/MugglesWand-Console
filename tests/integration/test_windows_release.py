@@ -37,6 +37,17 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertTrue((scripts / name).is_file(), name)
         for name in ("main.py", "console/app/startup.py", "console/firmware/deployment.py"):
             self.assertFalse((scripts / name).exists(), name)
+        smoke_imports = (
+            "import sys; sys.path.insert(0,sys.argv[1]); "
+            "from console.device.device_client import DeviceClient; "
+            "from console.models.install_journal import InstallJournal; "
+            "from console.inference.model_runtime import InferenceClient; "
+            "from console.inference.worker import main; "
+            "from console.training.train_offline import main; "
+            "from console.training.training_runtime import prepare_training"
+        )
+        subprocess.run([sys.executable, "-I", "-B", "-c", smoke_imports, str(scripts)],
+                       cwd=self.folder, check=True, capture_output=True)
         manual = scripts / build.GUIDE
         html, images = build.render_manual(build.MANUAL_SOURCE)
         self.assertEqual(manual.read_text(encoding="utf-8"), html)
@@ -56,6 +67,8 @@ class ReleaseGateTests(unittest.TestCase):
         for member in (f"{helpers}/Config.h", f"{helpers}/image.bin", f"{helpers}/toolchain/esptool.exe",
                        "project/2.Firmware/src/Config.h", "python/Lib/site-packages/platformio/__init__.py",
                        "project/candidate.bin", "program/toolchain-xtensa/gcc.exe",
+                       f"project/{build.CONSOLE.as_posix()}/console/ui/pages/control_center.py",
+                       "program/_internal/assets/pov-builtins.json",
                        "program/_internal/VCRUNTIME140.dll", "program/_internal/msvcp140_1.dll"):
             with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unexpected"):
                 build.validate_package_members([member])

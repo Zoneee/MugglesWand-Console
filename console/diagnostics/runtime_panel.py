@@ -154,7 +154,7 @@ class RuntimePanel:
                 value=log.read_batch(self.app.client_factory(host),device,cursor)
             except Exception as exc:
                 value=exc
-            self.app._put_v4("runtime",token=token,value=value)
+            self.app._queue_device_event("runtime",token=token,value=value)
         threading.Thread(target=worker,name="runtime-reader",daemon=True).start()
 
     def accept(self,token,value):

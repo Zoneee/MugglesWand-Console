@@ -1,7 +1,7 @@
 """Shared local library, separate from the selected training directory."""
 
 from copy import deepcopy
-import threading
+from console.app.tasks import start_worker
 import uuid
 from tkinter import colorchooser, simpledialog
 import json
@@ -10,7 +10,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from console.storage.paths import BUNDLE
 from console.bindings.binding_drafts import asset_hash, asset_map
-from console.device.center_panels import btn, line
+from console.ui.components.controls import btn, line
 from console.capture.gestures import GESTURES
 from console.storage.io import atomic_json
 from console.bindings.effects import save_presets, load_presets, validate_params
@@ -27,7 +27,6 @@ class Library:
     def _initialize_library(self, root, pov_api):
         self.pov_api = pov_api
         self._pov_library = None
-        self._pov_directory = None
         self._personal_presets = []
         self._theme_rows = []
         self._theme_refresh_timer = None
@@ -115,7 +114,6 @@ class Library:
             legacy = api.is_mono_library(self._pov_library)
             if legacy:
                 self._pov_library = api.color_library(self._pov_library)
-            self._pov_directory = self.directory.get()
             self._render_pov()
             self.pov_status.set("已预览彩色版。保存本地修改时会备份旧库，杖上版本请到手势效果查看。" if legacy else
                                 "这里显示本地素材，杖上实际版本请到「手势效果」核对。")
@@ -125,14 +123,14 @@ class Library:
             self.pov_meta.set("")
             self.pov_status.set(str(exc))
             self.pov_preview.set_asset(None, caption=str(exc))
-        if self._v4_ready:
+        if self._controls_ready:
             if self.binding_light.get() == LIGHTS["pov"]:
                 self._schedule_binding_preview()
-            self._refresh_v4()
+            self._refresh_device_controls()
         self.asset_badge()
 
     def _schedule_pov_draft(self, source=None, *, immediate=False):
-        if not self._v4_ready or self._loading_pov_form:
+        if not self._controls_ready or self._loading_pov_form:
             return
         if source == "text" or self._draft_source is None:
             self._draft_source = ("text", None)
@@ -145,7 +143,7 @@ class Library:
         self._cancel_after("_draft_timer")
         self._draft_timer = self.root.after(0 if immediate else 250, self._generate_pov_draft)
         self.pov_status.set("正在准备内存草稿；尚未加入素材库。")
-        self._refresh_v4()
+        self._refresh_device_controls()
         if self._draft_source:
             self.asset_badge()
 
@@ -168,7 +166,7 @@ class Library:
             self._loading_pov_form = False
         self.pov_status.set("正在预览本地素材。镜像只改变内容，反向演示只改变挥动方向。")
         self._show_pov_asset(asset, draft=False)
-        self._refresh_v4()
+        self._refresh_device_controls()
         self.asset_badge()
 
     def asset_badge(self):
@@ -202,9 +200,8 @@ class Library:
             self.param_entries["asset_id"].configure(values=[self._asset_label(a) for a in self._assets()])
 
     def _save_local_library(self, library, selected_id=None):
-        self._pov_directory = self.directory.get()
-        if self._pov_directory != self.directory.get() or self._pov_library is None:
-            raise ValueError("目录已改变或素材库读取失败，请先重新读取本地库。")
+        if self._pov_library is None:
+            raise ValueError("素材库读取失败，请先重新读取本地库。")
         api = self._pov_api()
         path = self._pov_path()
         if path.is_file():
@@ -218,7 +215,7 @@ class Library:
         self._binding_pixel_cache.clear()
         self._render_pov(selected_id)
         self.pov_status.set("已保存本地素材库。魔杖未改变；确认预览后再上传光绘固件。")
-        self._refresh_v4()
+        self._refresh_device_controls()
         self.asset_badge()
 
     def _delete_pov(self):
@@ -552,13 +549,13 @@ class Library:
             self.pov_list.selection_clear(0, "end")
             self._show_pov_asset(self.draft_asset, draft=True)
             self.pov_status.set("已复制为草稿，点击「加入素材库」才保存。")
-            self._refresh_v4()
+            self._refresh_device_controls()
         except (ValueError, OSError) as exc:
             self.pov_status.set(str(exc))
 
     def _calibrate(self, _event=None):
         try:
-            if self._pov_directory != self.directory.get():
+            if self._pov_library is None:
                 self._load_local_pov()
             folder = self.directory.get()
             asset = self._pov_api().make_text_asset("F12", name="F12 方向校准", font_path=self.pov_font.get().strip() or None, **self._pov_options())
@@ -622,14 +619,14 @@ class Library:
             self._draft_pending = False
             self.pov_meta.set("")
             self.pov_status.set(str(exc)); self.pov_preview.set_asset(None, caption=str(exc))
-            self._refresh_v4(); return
+            self._refresh_device_controls(); return
         def generate():
             try:
                 asset = api.make_image_asset(source[1], **options) if source[0] == "image" else api.make_text_asset(text, font_path=font, **options)
-                self._put_v4("pov_draft", draft_generation=generation, directory=directory, asset=asset)
+                self._queue_device_event("pov_draft", draft_generation=generation, directory=directory, asset=asset)
             except Exception as exc:
-                self._put_v4("pov_draft", draft_generation=generation, directory=directory, error=str(exc))
-        threading.Thread(target=generate, daemon=True, name="wand-pov-draft").start()
+                self._queue_device_event("pov_draft", draft_generation=generation, directory=directory, error=str(exc))
+        start_worker("wand-pov-draft", generate)
 
     def _save_pov_draft(self):
         if self.draft_asset is None or self._draft_pending:
@@ -647,7 +644,7 @@ class Library:
             return
         self._render_pov()
         self.pov_status.set("已放弃内存草稿；素材库没有变化。")
-        self._refresh_v4()
+        self._refresh_device_controls()
 
     def _pick_color(self):
         color = self.pov_color.get()

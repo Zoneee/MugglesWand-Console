@@ -8,7 +8,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from console.device.center_panels import btn, block, line, table
+from console.ui.components.controls import btn, block, line, table
 from console.storage.paths import BUNDLE, round_directory
 from console.storage.io import atomic_json
 from console.firmware import upgrade_flow as flow
@@ -119,7 +119,7 @@ class Upgrade:
             if waiting == "waiting"
             and not self.background
             and not self.busy
-            and not self._v4_busy
+            and not self._device_job_active
             and not self._finder
             else "disabled"
         )
@@ -326,7 +326,7 @@ class Upgrade:
             or self.busy
             or self.critical
             or self._finder
-            or self._v4_busy
+            or self._device_job_active
             or self._view_thread
         ):
             return

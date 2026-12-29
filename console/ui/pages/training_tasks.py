@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from copy import deepcopy
 import datetime as dt
-import threading
+from console.app.tasks import start_worker
 import uuid
 
 from console.storage.paths import BUNDLE, DATA_ROOT, round_directory
@@ -14,7 +14,7 @@ from console.models import model_install
 from console.models.install_journal import InstallJournal
 from console.storage.round_backup import backup_round, restore_round
 from console.capture.gestures import GESTURES
-from console.device.center_panels import btn, line, table
+from console.ui.components.controls import btn, line, table
 from console.training.workflow import current_model_v3, inspect_round, train_dataset_v3
 from console.bindings.binding_drafts import row_text
 from console.device import wand_discovery
@@ -157,7 +157,7 @@ class Training(TrainingCapture):
         if self.round_result and self.round_result[0] == key:
             return deepcopy(self.round_result[1])
         note = "正在后台核对样本与模型…"
-        if self._v4_ready and not self.round_checking:
+        if self._controls_ready and not self.round_checking:
             self.round_checking = True
             mailbox = self.center_queue
 
@@ -168,7 +168,7 @@ class Training(TrainingCapture):
                     snapshot = Training._empty_round(str(exc))
                 mailbox.put(("round", key, snapshot))
 
-            threading.Thread(target=read, name="wand-dataset-check", daemon=True).start()
+            start_worker("wand-dataset-check", read)
         return self._empty_round(note)
 
     @staticmethod
@@ -228,7 +228,7 @@ class Training(TrainingCapture):
                 and str(w.cget("textvariable")) in (str(self.model), str(self.readiness))
             ):
                 self._show_field(w, not trial)
-        if self._v4_ready:
+        if self._controls_ready:
             self.refresh()
 
     def _train(self):
@@ -437,8 +437,8 @@ class Training(TrainingCapture):
 
     def refresh(self):
         self._refresh_training()
-        self._refresh_v4()
-        if not self._v4_ready:
+        self._refresh_device_controls()
+        if not self._controls_ready:
             return
         self.source_table.delete(*self.source_table.get_children())
         if self.round_checking and not self.busy:
@@ -484,7 +484,7 @@ class Training(TrainingCapture):
         self.refresh_jobs()
 
     def refresh_jobs(self):
-        if not self._v4_ready:
+        if not self._controls_ready:
             return
         pending = self._model_pending_file()
         try:

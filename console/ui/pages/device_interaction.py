@@ -36,12 +36,12 @@ class DeviceInteraction:
         self._runtime_supported = False
         self._trigger_pending = None
         self._recent_action = (None,"",0.)
-        self._v4_ready = False
-        self._v4_busy = False
-        self._v4_queue = queue.Queue(maxsize=256)
+        self._controls_ready = False
+        self._device_job_active = False
+        self._device_events = queue.Queue(maxsize=256)
         self.connection_epoch = ConnectionEpoch()
         self._device_state = self._device_settings = None
-        self._v4_supported = False
+        self._control_available = False
         self._check_state_pending = False
         self._state_poll_until = self._state_poll_next = 0.
         self._view_cancel, self._log_cancel = threading.Event(), threading.Event()
@@ -60,34 +60,34 @@ class DeviceInteraction:
         return self.connection_epoch.generation
 
     def _find_wand(self):
-        if (self._finder or self.busy or self._v4_busy or self._view_thread is not None or
+        if (self._finder or self.busy or self._device_job_active or self._view_thread is not None or
                 self.critical or self.closing or self.network_panel.running):
             return
         self._finder = FindWand(self.root, self._accept_wand, self._close_finder,
                                 check_revision=self._bindings is not None, cache_path=self._history_path)
-        self._refresh_v4()
+        self._refresh_device_controls()
 
-    def _put_v4(self, kind, **payload):
+    def _queue_device_event(self, kind, **payload):
         try:
-            self._v4_queue.put_nowait((kind, payload))
+            self._device_events.put_nowait((kind, payload))
         except queue.Full:
             if kind in ("log_line", "motion"):
                 return
-            self._v4_queue.put((kind, payload), timeout=5)
+            self._device_events.put((kind, payload), timeout=5)
 
     def _network_check(self, operation):
-        if self.busy or self._v4_busy or self._view_thread is not None:
+        if self.busy or self._device_job_active or self._view_thread is not None:
             return
         generation = self._device_generation
         caps = self.capabilities
         cancel, cursors = self.network_panel.begin(operation)
         def emit(action, data):
-            self._put_v4("network", generation=generation, action=action, data=data)
+            self._queue_device_event("network", generation=generation, action=action, data=data)
         session = getattr(self, "checked_session", None)
         self._device_job("网络诊断", lambda c: run_network_check(c, operation, cancel, cursors, caps, emit,
                                                                session=session),
                          self.network_panel.done)
-        if not self._v4_busy:
+        if not self._device_job_active:
             self.network_panel.done(self.device_status.get())
 
     def _resume(self):
@@ -100,7 +100,7 @@ class DeviceInteraction:
             self._view_cancel.set()
             self.device_status.set("正在结束查看，等待设备确认恢复偏好……")
             return
-        if self.busy or self._v4_busy or not self._v4_supported:
+        if self.busy or self._device_job_active or not self._control_available:
             self.view_enabled.set(False); return
         self.device_tabs.select(1)
         host, generation = self.host.get(), self._device_generation
@@ -111,7 +111,7 @@ class DeviceInteraction:
         self._motion_filter, self._motion_key = Filter(), None
         self.motion_trace.reset_view()
         def emit(kind, **value):
-            self._put_v4("motion" if kind == "frames" else "view_status", generation=generation, **value)
+            self._queue_device_event("motion" if kind == "frames" else "view_status", generation=generation, **value)
         expected_id = self._wand_id
         def work():
             error = None
@@ -119,9 +119,9 @@ class DeviceInteraction:
                 observe_motion(host, cancel, emit, port=port, **({"expected_id":expected_id} if expected_id else {}))
             except Exception as exc:
                 error = exc
-            self._put_v4("view_done", generation=generation, error=error)
+            self._queue_device_event("view_done", generation=generation, error=error)
         self._view_thread = threading.Thread(target=work, daemon=True, name="wand-view")
-        self._view_thread.start(); self._refresh_v4()
+        self._view_thread.start(); self._refresh_device_controls()
 
     def _append_device_log(self, message):
         self.device_log.configure(state="normal")
@@ -151,9 +151,9 @@ class DeviceInteraction:
             self._motion_key = key
         self.motion_trace.set_data(list(self._motion_frames), filtered_frames=list(self._motion_filtered), live=True)
 
-    def _poll_v4(self):
+    def _poll_device_events(self):
         latest = None
-        for kind, payload in pending(self._v4_queue, 100):
+        for kind, payload in pending(self._device_events, 100):
             if payload.get("generation", self._device_generation) != self._device_generation:
                 if kind == "view_done":
                     self._view_thread = None; self.view_enabled.set(False)
@@ -179,7 +179,7 @@ class DeviceInteraction:
                 self._runtime_supported=False
                 self.device_identity.set("固件正在更新，重新联网后请点击「查找魔杖」核对地址。")
                 self._device_state = self._device_settings = None
-                self._v4_supported = False
+                self._control_available = False
                 self.device_status.set("固件正在更新；重启后的识别、调试与运行状态尚未读取。")
             elif kind == "binding_pixels":
                 if payload["preview_generation"] == self._binding_preview_generation:
@@ -198,7 +198,7 @@ class DeviceInteraction:
                 else:
                     self._show_pov_asset(self.draft_asset, draft=True)
                     self.pov_status.set("未保存草稿 · 仅在电脑预览。点击“加入素材库”才保存；不会自动上传。")
-                self._refresh_v4()
+                self._refresh_device_controls()
             elif kind == "view_status":
                 self.device_status.set(payload.get("message", ""))
             elif kind == "view_done":
@@ -216,27 +216,27 @@ class DeviceInteraction:
                     self._append_device_log(str(payload["error"]))
         if latest:
             self._draw_motion(latest)
-        if self._check_state_pending and not self._finder and not self.busy and not self._v4_busy and self._view_thread is None:
+        if self._check_state_pending and not self._finder and not self.busy and not self._device_job_active and self._view_thread is None:
             self._check_state_pending = False
             self._read_device()
         now = time.monotonic()
         if self._state_poll_until > 0 and now >= self._state_poll_until:
             self._state_poll_until = -1.
-        elif not self._finder and self._state_poll_until > 0 and now >= self._state_poll_next and not self.busy and not self._v4_busy and self._view_thread is None:
+        elif not self._finder and self._state_poll_until > 0 and now >= self._state_poll_next and not self.busy and not self._device_job_active and self._view_thread is None:
             self._state_poll_next = now+.3
             self._device_job("正在核对模式切换", lambda c: {"state": c.state()}, self._apply_device)
-        if self.closing and not self.busy and not self._v4_busy and self._view_thread is None and self._log_thread is None:
+        if self.closing and not self.busy and not self._device_job_active and self._view_thread is None and self._log_thread is None:
             self._destroy(); return
         self.runtime.tick(self._runtime_read_blocked())
-        self._refresh_v4()
-        self.root.after(50, self._poll_v4)
+        self._refresh_device_controls()
+        self.root.after(50, self._poll_device_events)
 
     def _emit(self, event, **payload):
         if event == "device_session_released":
-            self._put_v4("session_released", generation=self._device_generation, **payload)
+            self._queue_device_event("session_released", generation=self._device_generation, **payload)
         else:
             if event == "critical" and payload.get("active"):
-                self._put_v4("device_restarting", generation=self._device_generation)
+                self._queue_device_event("device_restarting", generation=self._device_generation)
             if event == "critical":
                 self.critical = payload["active"]
             self.events.put((event, payload))
@@ -250,7 +250,7 @@ class DeviceInteraction:
             self._device_state = value
         if self._device_state is None:
             return
-        self._v4_supported = True
+        self._control_available = True
         state = self._device_state
         self.recognition_enabled.set(state["recognition_enabled"])
         self.debug_enabled.set(state["debug_enabled"])
@@ -310,7 +310,7 @@ class DeviceInteraction:
             self.device_status.set(value["details"])
             self._check_state_pending = False
             self._device_state = self._device_settings = None
-            self._v4_supported = False
+            self._control_available = False
         else:
             session = value.get("session")
             channels = (("web", "网页"), ("control", "控制"), ("capture", "采集"), ("model_install", "模型 v1"))
@@ -345,14 +345,14 @@ class DeviceInteraction:
     def _reset_device_for_host(self, keep_draft):
         self.connection_epoch.change_host()
         self._device_state = self._device_settings = None
-        self._v4_supported = self._check_state_pending = False
+        self._control_available = self._check_state_pending = False
         self._state_poll_until = 0.
         self._wand_id = ""
         self.device_identity.set("地址未核对 · 可查找魔杖或检查手动填写的地址")
         self.device_revision.set("")
         self.recognition_enabled.set(False)
         self.debug_enabled.set(False)
-        if self._v4_ready:
+        if self._controls_ready:
             self.runtime.reset()
             self._runtime_supported=False
             self._recent_action=(None,"",0.)
@@ -371,8 +371,8 @@ class DeviceInteraction:
         self.connection_mode = "unknown"
         self.connection.set("地址已改变，请重新检查")
         self._schedule_refresh()
-        if self._v4_ready:
-            self._refresh_v4()
+        if self._controls_ready:
+            self._refresh_device_controls()
 
     def _save_preferences(self):
         if not self._device_settings:
@@ -388,7 +388,7 @@ class DeviceInteraction:
                     and not self._bindings.get("config_error") and not self._runtime_blocked())
 
     def _device_busy(self):
-        return bool(self.busy or self._v4_busy or self._finder or self.critical or self.closing
+        return bool(self.busy or self._device_job_active or self._finder or self.critical or self.closing
                     or self._view_thread is not None or self.network_panel.running or self.connection_mode=="ota")
 
     def _execute_binding(self, operation, number=None):
@@ -444,7 +444,7 @@ class DeviceInteraction:
             self._finder.cancel()
         self._view_cancel.set(); self._log_cancel.set()
         self.network_panel.stop()
-        if self._v4_busy or self._view_thread or self._log_thread:
+        if self._device_job_active or self._view_thread or self._log_thread:
             self.closing = True
             if self.busy:
                 self._stop()

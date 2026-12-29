@@ -24,7 +24,7 @@ from tests.fixtures.device import state, settings
 
 
 
-class GuiV4Tests(unittest.TestCase):
+class LibraryAndBindingTests(unittest.TestCase):
     def setUp(self):
         # Reclaim the previous test's Tcl interpreter on its owning thread
         # before the simulated device allocates a large pixel library.
@@ -64,7 +64,7 @@ class GuiV4Tests(unittest.TestCase):
     def read_bindings(self):
         self.read()
         self.app._read_bindings()
-        self.pump(lambda: not self.app._v4_busy and self.app.draft is not None)
+        self.pump(lambda: not self.app._device_job_active and self.app.draft is not None)
 
     def show_page(self, name, subpage=None):
         self.root.geometry("1150x850+10000+10000")
@@ -105,14 +105,14 @@ class GuiV4Tests(unittest.TestCase):
             with patch.object(messagebox, "askyesno", return_value=True):
                 button.invoke()
                 button.invoke()
-            self.pump(lambda:not a._v4_busy)
+            self.pump(lambda:not a._device_job_active)
             self.assertEqual(len(sim.actions),i+1)
             self.assertEqual(sim.actions[-1][1]["gesture"],i)
             self.assertNotIn("binding",sim.actions[-1][1])
         a.binding_parameter.set("new_event")
         with patch.object(messagebox, "askyesno", return_value=True):
             a.preview_device.invoke()
-        self.pump(lambda:not a._v4_busy)
+        self.pump(lambda:not a._device_job_active)
         self.assertEqual(sim.actions[-1][0],"/api/gestures/preview")
         self.assertEqual(sim.actions[-1][1]["binding"]["function"]["parameter"],"new_event")
         self.assertEqual(a._saved_rows[0]["function"]["parameter"], "wand_0")
@@ -136,7 +136,7 @@ class GuiV4Tests(unittest.TestCase):
         a.runtime.shortcut("light")
         self.assertEqual(len(a.runtime.displayed),8)
         a.runtime.stop.invoke()
-        self.pump(lambda:not a._v4_busy)
+        self.pump(lambda:not a._device_job_active)
         self.assertEqual(sim.actions[-1][0],"/api/effects/stop")
         for ext in ["txt","json"]:
             dst=self.directory.parent/("log."+ext)
@@ -340,7 +340,7 @@ class GuiV4Tests(unittest.TestCase):
         a = self.app
         self.show_page("灯光与光绘", 1)
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
-        make, send = pov.make_text_asset, a._put_v4
+        make, send = pov.make_text_asset, a._queue_device_event
         def delayed(*args, **kwargs):
             entered.set()
             release.wait(5)
@@ -349,14 +349,14 @@ class GuiV4Tests(unittest.TestCase):
             send(kind, **kwargs)
             if kind == "pov_draft":
                 delivered.set()
-        with patch.object(pov, "make_text_asset", delayed), patch.object(a, "_put_v4", relay):
+        with patch.object(pov, "make_text_asset", delayed), patch.object(a, "_queue_device_event", relay):
             a.pov_text.set("ABC")
             self.pump(entered.is_set)
             a.pov_list.selection_set(3)
             a.pov_list.event_generate("<<ListboxSelect>>")
             self.root.update()
             release.set()
-            self.pump(lambda: delivered.is_set() and a._v4_queue.empty())
+            self.pump(lambda: delivered.is_set() and a._device_events.empty())
         self.assertEqual(a.pov_preview.asset["name"], "Lumos")
         self.assertIsNone(a.draft_asset)
         self.assertTrue(a.pov_add_button.instate(("disabled",)))
@@ -436,7 +436,7 @@ class GuiV4Tests(unittest.TestCase):
         self.assertEqual(row["function"]["type"],"none")
         with patch.object(self.app, "report", return_value=True):
             self.app._save_bindings()
-        self.pump(lambda:not self.app._v4_busy)
+        self.pump(lambda:not self.app._device_job_active)
         payload=self.device.writes[-1]
         self.assertEqual([r["id"] for r in payload["bindings"]],list(range(13)))
         self.assertEqual(payload["expected_revision"],8)
@@ -479,9 +479,9 @@ class GuiV4Tests(unittest.TestCase):
 
     def test_ota_invalidates_cached_device_state_until_readback(self):
         self.read()
-        self.assertTrue(self.app._v4_supported)
+        self.assertTrue(self.app._control_available)
         self.app._emit("critical",active=True)
-        self.pump(lambda:not self.app._v4_supported)
+        self.pump(lambda:not self.app._control_available)
         self.assertIsNone(self.app._device_state)
         self.assertTrue(self.app.recognition_switch.instate(("disabled",)))
         self.app._emit("critical",active=False)

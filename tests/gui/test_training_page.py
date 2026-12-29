@@ -21,7 +21,7 @@ from console.capture.smooth_preprocessing import PROFILE_ID as V3_ID, PROFILE_HA
 from tests.fixtures.capture import LocalV2Wand, frame
 
 
-class GuiV3Tests(unittest.TestCase):
+class TrainingPageTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -114,6 +114,26 @@ class GuiV3Tests(unittest.TestCase):
         self.pump(lambda: self.app.busy is None)
         self.assertEqual(data.scan_dataset_v3(self.directory)[0].count, 1)
         self.assertEqual(other, (self.directory/"1.csv").read_bytes())
+
+    def test_cancel_keeps_committed_sample_and_interrupted_trace(self):
+        data.save_attempt(self.directory, 8, attempt(), save_sample=True)
+        before = (self.directory / "8.csv").read_bytes()
+        with LocalV2Wand() as wand:
+            caps = self.caps(wand.port)
+            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+                self.app._capture(8)
+                self.pump(lambda: self.app.manual_state == "ready")
+                self.app.begin_button.invoke()
+                self.pump(lambda: self.app.manual_state == "recording")
+                wand.send_frames([frame(i, .4) for i in range(20)])
+                self.pump(lambda: len(self.app.session.recording) == 20)
+                self.app.stop_button.invoke()
+                self.pump(lambda: self.app.busy is None)
+        self.assertEqual((self.directory / "8.csv").read_bytes(), before)
+        history = data.load_attempts(self.directory, 8)
+        self.assertEqual([row["status"] for row in history], ["saved", "interrupted"])
+        self.app.trace_buttons[8].invoke()
+        self.assertEqual(self.app.trace.frames, history[-1]["frames"])
 
     def test_trial_outcome_is_explicit_and_not_overwritten_by_generic_phase(self):
         raw = [frame(i, .3) for i in range(30)]
