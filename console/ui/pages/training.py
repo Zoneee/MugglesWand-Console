@@ -21,7 +21,7 @@ import queue
 from urllib.parse import urlsplit
 
 from console.app.tasks import start_capture_job
-from console.storage.paths import DEFAULT_ORIGINAL_DIR
+from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
 from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from console.ui.components.sound import FeedbackSound
 from console.ui.dialogs.common import choose_directory
@@ -849,7 +849,7 @@ class TrainingCapture:
         value = self.directory.get().strip()
         if not value:
             raise ValueError("请选择本轮手势目录")
-        directory = self.sample_directory(value)
+        directory = self.session_path(value) if self.simulated else round_directory(value)
         target = int(self.target.get())
         if target < 1:
             raise ValueError("采集次数必须是正整数")
@@ -907,15 +907,7 @@ class TrainingCapture:
             self.root.geometry(f"{self.root.winfo_width()}x900")
 
     def _browse(self):
-        if not self.simulated:
-            choose_directory(self.root, self.directory, "选择本轮手势目录")
-            return
-        choice = filedialog.askdirectory(parent=self.root, title="选择模拟手势目录", initialdir=self.storage)
-        if choice:
-            try:
-                self.directory.set(str(self.session_path(choice)))
-            except ValueError as error:
-                self._error(str(error))
+        choose_directory(self.root, self.directory, "选择本轮手势目录")
 
     def _start(self, name, operation, *, with_events=False):
         if self._finder or self._device_job_active or self._view_thread is not None:

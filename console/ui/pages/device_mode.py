@@ -114,6 +114,9 @@ class DeviceMode:
         if self._finder:
             self._finder.cancel()
         self.pending_action = None
+        if hasattr(self, "capture_keys"):
+            self.begin_on_connect = False
+            self.capture_command_pending = self.next_capture_gesture = None
         self.busy = self.worker = self.session = None
         self.events = Queue()
         self.session_log = None

@@ -78,6 +78,7 @@ class Training(TrainingCapture):
         if self.busy or self.background or self.critical:
             return
         initial = self.directory.get()
+        round_directory = self.sample_directory
         try:
             if restore:
                 choice = filedialog.askdirectory(parent=self.root, title="选择 Console 手势备份文件夹")
@@ -85,12 +86,12 @@ class Training(TrainingCapture):
                     return
                 source = self.session_path(choice).resolve()
                 parent = self.storage if self.simulated else (
-                    DATA_ROOT if BUNDLE or not initial.strip() else self.sample_directory(initial.strip()).parent)
+                    DATA_ROOT if BUNDLE or not initial.strip() else round_directory(initial.strip()).parent)
                 action, label = restore_round, "恢复"
             else:
                 if not initial.strip():
                     raise ValueError("请先选择手势目录。")
-                source = self.sample_directory(initial.strip())
+                source = round_directory(initial.strip())
                 choice = filedialog.askdirectory(parent=self.root, title="选择备份要存放的位置")
                 if not choice:
                     return
@@ -99,7 +100,7 @@ class Training(TrainingCapture):
             suffix = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
             destination = parent / f"{source.name}-{label}-{suffix}"
             if restore:
-                destination = self.sample_directory(destination)
+                destination = round_directory(destination)
         except (OSError, ValueError) as error:
             self.notice(str(error))
             return

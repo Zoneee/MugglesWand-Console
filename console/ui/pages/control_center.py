@@ -2,7 +2,7 @@
 
 from console.app.background import BackgroundTasks
 from console.app.tasks import pending, submit_result
-from console.device.access import SimulationDeviceAccess
+from console.device import probe
 from console.device.identity import inspect_device
 from console.device.session import Features
 from console.storage.paths import USER_GUIDE, app_data
@@ -21,6 +21,7 @@ from console.ui.themes.base import install as install_theme
 from console.capture.gestures import GESTURES
 from console.bindings.effects import LIGHTS, FUNCTIONS
 from console.device.device_client import DeviceClient, DeviceError
+from console.device.access import SimulationDeviceAccess
 from console.bindings.center_bindings import BindingEditor
 from console.device.center_panels import Panels
 from console.ui.components.controls import btn, block, enable, line
@@ -676,6 +677,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.telemetry = dev.info43(value.get("info", ""))
         self.want_bindings = self._check_state_pending = self.want_verify = True
         state = checked_state if checked_state is not None else value.get("control_state")
+        if state is None:
+            state = probe.control_payload(value.get("state"))
         if state is not None:
             self._apply_device(dict(state, caps=self.current_caps))
         self.notice(self.device_identity.get())

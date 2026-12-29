@@ -79,6 +79,29 @@ class DeviceModeTests(CenterFixture):
         self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.fake.writes, [])
 
+    def test_runtime_export_and_training_directory_stay_in_simulation_profile(self):
+        app = self.app
+        personal = self.tmp / "existing.json"
+        personal.write_text("personal data", encoding="utf-8")
+        self.assertTrue(app._switch_device_mode())
+
+        with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=str(personal)):
+            app.runtime.export()
+        self.assertIn("导出失败", app.runtime.note.get())
+        self.assertEqual(personal.read_text(encoding="utf-8"), "personal data")
+
+        export = app.storage / "runtime.json"
+        with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=str(export)):
+            app.runtime.export()
+        self.assertTrue(export.is_file())
+
+        with patch("tkinter.filedialog.askdirectory", return_value=str(self.tmp)):
+            app._browse()
+        with self.assertRaisesRegex(ValueError, "模拟文件请选择"):
+            app._settings()
+        self.assertTrue(app._switch_device_mode())
+        self.assertEqual(app._settings()[0], self.tmp / "round")
+
     def test_delayed_connection_and_old_queued_work_do_not_update_new_session(self):
         app = self.app
         started, release, exited = Event(), Event(), Event()
