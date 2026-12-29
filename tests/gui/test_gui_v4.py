@@ -417,7 +417,7 @@ class GuiV4Tests(unittest.TestCase):
         self.assertTrue(self.app.recognition_switch.instate(("disabled",)))
 
     def discovered(self, wand, revision=None):
-        summary = dict(mode="normal", web=True, tcp=True, capture=True, details="checked",
+        summary = dict(mode="normal", web=True, tcp=True, control=True, capture=True, details="checked",
                        capabilities=dict(device_id=wand.device_id), capability_status="supported")
         return discovery.Checked(wand, summary, dict(state=state(),settings=settings()), revision)
 
@@ -550,8 +550,8 @@ class GuiV4Tests(unittest.TestCase):
         with patch.object(discovery,"discover",return_value=discovery.SearchResult((),"Avahi 暂不可用")):
             a.config_find_button.invoke()
             f=a._finder
-            self.pump(lambda:f.manual_button.winfo_ismapped())
-            self.assertIn("Avahi",f.detail.cget("text"))
+            self.pump(lambda: "Avahi" in f.detail.cget("text"))
+            self.assertTrue(f.manual_button.winfo_ismapped())
             f.manual_button.invoke()
             self.assertEqual(a.host.get(),before)
             self.assertTrue(a.config_host_entry.selection_present())
