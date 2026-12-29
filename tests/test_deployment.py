@@ -27,7 +27,7 @@ def app_image(payload=b"test-app"):
 
 
 class FakeWand:
-    def __init__(self, mode="ota", start_status=200, upload_status=200, drop_upload=False, on_start=None, device_id="a1b2c3d4e5f6", model_bundle="b"*64, pov_library="c"*64, bindings_revision=4):
+    def __init__(self, mode="ota", start_status=200, upload_status=200, drop_upload=False, on_start=None, device_id="a1b2c3d4e5f6", model_bundle="b"*64, pov_library="c"*64, bindings_revision=4, after_write_id=None, attest_normal=False):
         self.mode = mode
         self.start_status = start_status
         self.upload_status = upload_status
@@ -56,6 +56,10 @@ class FakeWand:
                 if self.path == "/":
                     body = b"ESP32 OTA Ready\nVisit /update" if owner.mode == "ota" else b"Muggles' Wand IMU /ws"
                     self.answer(200, body)
+                elif self.path == "/api/capabilities" and owner.mode == "normal" and attest_normal:
+                    self.answer(200, json.dumps({"device_id": owner.device_id,
+                         "model_bundle_sha256": owner.model_bundle,
+                         "pov_library_sha256": owner.pov_library}).encode())
                 elif self.path == "/api/ota/identity" and owner.mode == "ota":
                     self.answer(200, json.dumps({"device_id": owner.device_id,
                          "model_bundle_sha256": owner.model_bundle,
@@ -77,6 +81,7 @@ class FakeWand:
                     return
                 if owner.upload_status == 200:
                     owner.mode = "normal"
+                    owner.device_id = after_write_id or owner.device_id
                 self.answer(owner.upload_status, b"OK" if owner.upload_status == 200 else b"MD5 mismatch")
 
         class TCPHandler(socketserver.BaseRequestHandler):
@@ -316,10 +321,30 @@ class DeploymentTests(unittest.TestCase):
                 deployment.upload_firmware("127.0.0.1", self.firmware, self.cancel, self.emit,
                                            expected_device_id="f6e5d4c3b2a1", **wand.ports)
             self.assertFalse(any("/ota/start" in path or method == "POST" for method, path in wand.requests))
-        with FakeWand(device_id="a1b2c3d4e5f6") as wand:
+        with FakeWand(device_id="a1b2c3d4e5f6", attest_normal=True) as wand:
             result = deployment.upload_firmware("127.0.0.1", self.firmware, self.cancel, self.emit,
                                                 expected_device_id="a1b2c3d4e5f6", **wand.ports)
             self.assertTrue(result["uploaded"])
+
+    def test_reused_normal_address_cannot_receive_ota_command(self):
+        with FakeWand(mode="normal", attest_normal=True, device_id="f6e5d4c3b2a1") as wand:
+            with self.assertRaisesRegex(deployment.IdentityMismatch, "不对应所选魔杖"):
+                deployment.upload_firmware("127.0.0.1", self.firmware, self.cancel, self.emit,
+                                           expected_device_id="a1b2c3d4e5f6", **wand.ports)
+            self.assertFalse(wand.commands)
+            self.assertFalse(any(path.startswith("/ota/start") for _, path in wand.requests))
+
+    def test_wrong_device_after_write_is_not_counted_as_successful_reconnection(self):
+        with (
+            FakeWand(attest_normal=True, after_write_id="f6e5d4c3b2a1") as wand,
+            patch.object(deployment, "RECONNECT_SECONDS", 0.1),
+            patch.object(deployment, "POLL_SECONDS", 0.01),
+        ):
+            result = deployment.upload_firmware("127.0.0.1", self.firmware, self.cancel, self.emit,
+                                                expected_device_id="a1b2c3d4e5f6", **wand.ports)
+            self.assertTrue(result["uploaded"])
+            self.assertFalse(result["reconnected"])
+            self.assertFalse(wand.commands)
 
     def test_unrelated_ota_page_cannot_replace_selected_normal_device(self):
         with FakeWand(mode="normal") as wand:

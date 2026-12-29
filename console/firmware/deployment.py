@@ -35,7 +35,7 @@ def get_capabilities(host, http_port=80):
 
 FIRMWARE_ENV = "esp32-s3-fh4r2"
 OTA_PARTITION_BYTES = 0x1E0000
-PIO_EXECUTABLE = Path.home() / ".platformio/penv/bin/pio"
+PIO_EXECUTABLE = Path.home() / ".platformio" / "penv" / ("Scripts/pio.exe" if os.name == "nt" else "bin/pio")
 OTA_WAIT_SECONDS = 300.0
 RECONNECT_SECONDS = 60.0
 POLL_SECONDS = 1.0
@@ -174,7 +174,7 @@ def _validate_firmware_bytes(content):
 
 
 def local_pio_command():
-    pio = str(PIO_EXECUTABLE) if PIO_EXECUTABLE.is_file() else shutil.which("pio")
+    pio = str(PIO_EXECUTABLE) if PIO_EXECUTABLE.is_file() else shutil.which("pio") or shutil.which("platformio")
     if not pio:
         raise DeploymentError("未找到 PlatformIO，请先安装或配置 pio。")
     return [pio]
@@ -207,10 +207,11 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
         raise DeploymentError("构建目录必须在原固件工程之外。")
     if build_dir.exists():
         raise DeploymentError("构建目录已存在，请使用新的目录；不会复用旧固件。")
-    if not (firmware_dir / "platformio.ini").is_file():
-        raise DeploymentError("缺少兼容的固件源码及 platformio.ini。")
     if BUNDLE:
-        raise DeploymentError("Windows 便携包请使用本地基础固件 .bin，个人模型在训练页上传。")
+        raise DeploymentError("Windows 便携包请在「模型与固件」选择配套的本地基础固件 .bin。"
+                              "个人模型可在训练页上传至支持模型安装 v1 的魔杖。")
+    if not (firmware_dir / "platformio.ini").is_file():
+        raise DeploymentError(f"缺少兼容固件工程的 platformio.ini：{firmware_dir}")
     command = local_pio_command()
     before = _source_hashes(firmware_dir)
     build_dir.mkdir(parents=True, exist_ok=False)
@@ -408,6 +409,18 @@ def _post_firmware(host, port, firmware, emit):
         conn.close()
 
 
+def _normal_identity(host, port, expected_id):
+    try:
+        status, body = _get(host, "/api/capabilities", port)
+        value = json.loads(body) if status == 200 else {}
+        identity = value.get("device_id") if isinstance(value, dict) else None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise DeploymentError("未能核对正常模式下的魔杖身份。") from exc
+    if not isinstance(identity, str) or identity.lower() != expected_id.lower():
+        raise IdentityMismatch("当前地址不对应所选魔杖。")
+    return value
+
+
 def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.168.4.1", http_port=80, tcp_port=8080, *, preflight=None, expected_firmware_sha256=None, expected_device_id=None, expected_model_bundle=None, expected_pov_library=None, expected_bindings_revision=None, resume_ota_only=False):
     """Upload once.  Cancellation cannot interrupt the flash-critical section."""
     _cancelled(cancel)
@@ -417,6 +430,10 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
     _validate_firmware_bytes(firmware)
     if expected_firmware_sha256 is not None and hashlib.sha256(firmware).hexdigest() != expected_firmware_sha256:
         raise DeploymentError("待上传固件与本次构建记录不一致；未连接或更新魔杖。请重新制作固件。")
+    if expected_device_id is not None and (
+        not isinstance(expected_device_id, str) or not re.fullmatch(r"[0-9a-fA-F]{12}", expected_device_id)
+    ):
+        raise DeploymentError("待更新魔杖的设备身份格式无效；未开始写入。")
     if preflight is not None and not callable(preflight):
         raise DeploymentError("上传前检查必须是可调用函数。")
     _emit(emit, "phase", message="正在检查魔杖并进入 OTA 模式……")
@@ -430,6 +447,12 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
     if mode != "ota":
         if mode != "normal":
             raise DeploymentError("未识别到所选魔杖的正常控制台或 OTA 页面；未发送升级命令。")
+        if expected_device_id is not None:
+            current = _normal_identity(host, http_port, expected_device_id)
+            if expected_model_bundle is not None and current.get("model_bundle_sha256") != expected_model_bundle:
+                raise DeploymentError("设备当前模型已变化，未发送升级命令。")
+            if expected_pov_library is not None and current.get("pov_library_sha256") != expected_pov_library:
+                raise DeploymentError("设备当前光绘库已变化，未发送升级命令。")
         # An unrelated device may already expose an OTA page at ota_host.
         # Always command the selected normal device into OTA first.
         _cancelled(cancel)
@@ -453,14 +476,13 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
     if preflight is not None:
         preflight()
     if expected_device_id is not None:
-        if not isinstance(expected_device_id, str) or not re.fullmatch(r"[0-9a-fA-F]{12}", expected_device_id):
-            raise DeploymentError("待更新魔杖的设备身份格式无效；未开始写入。")
         try:
             identity_status, identity_body = _get(ready_host, "/api/ota/identity", http_port)
             identity = json.loads(identity_body) if identity_status == 200 else None
         except (OSError, http.client.HTTPException, ValueError) as exc:
             raise DeploymentError("无法在 OTA 模式确认同一支魔杖，已停止写入。") from exc
-        if not isinstance(identity, dict) or identity.get("device_id", "").lower() != expected_device_id.lower():
+        returned_id = identity.get("device_id") if isinstance(identity, dict) else None
+        if not isinstance(returned_id, str) or returned_id.lower() != expected_device_id.lower():
             raise DeploymentError("OTA 页面不属于刚才检查的魔杖，已停止写入。")
         if expected_model_bundle is not None and identity.get("model_bundle_sha256") != expected_model_bundle:
             raise DeploymentError("OTA 设备当前模型已变化，停止写入。")
@@ -493,6 +515,8 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
         for candidate in dict.fromkeys((host, ready_host)):
             try:
                 if _root_mode(candidate, http_port) == "normal":
+                    if expected_device_id is not None:
+                        _normal_identity(candidate, http_port, expected_device_id)
                     info = _read_info(candidate, tcp_port)
                     if "Build Time:" in info:
                         return {"uploaded": True, "reconnected": True, "info": info}

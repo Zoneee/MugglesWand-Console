@@ -12,7 +12,7 @@ from model_package import validate_model_package, validate_recipe_current
 from app_paths import DATA_ROOT
 from workflow import PROJECT_ROOT, FIRMWARE_DIR, current_model_v3, atomic_json, make_run_dir
 from pov_library import validate_library, load_library
-from console.device.identity import inspect_device
+from console.device.identity import inspect_device, state_boot, verify_boot
 from console.device.center_device import managed_read
 from effects import validate_bindings
 
@@ -163,11 +163,15 @@ def capture_device(client, ident, *, verification=False):
     if bindings.get("config_error"):
         raise Error("请先恢复损坏的绑定")
     settings = client.settings()
+    boot = state_boot(state)
+    if boot is None:
+        raise Error("未取得设备启动标识，请重新检查魔杖。")
+    verify_boot(client, boot)
     if inspect_device(client, ident) != caps:
         raise Error("核对期间设备身份或模型发生变化")
     return dict(
         id=caps["device_id"],
-        boot=state["network"]["boot_id"],
+        boot=boot,
         caps=caps,
         bindings=bindings,
         settings=settings,
