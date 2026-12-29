@@ -133,8 +133,8 @@ class CaptureSession:
             self._phase("轨迹已保留；数据不完整，不能保存为训练样本")
             self.emit("feedback", kind="error", message=attempt["reason"])
         else:
-            self._phase("请查看轨迹，选择保存本次或重试")
-            message = f"已到 {self.max_seconds:g} 秒上限，请预览后决定是否保存。" if reason else "本次已录完；只有点击保存才计数。"
+            self._phase("请查看轨迹，采纳、放弃或重录本次")
+            message = f"已到 {self.max_seconds:g} 秒上限，请预览后决定是否采纳。" if reason else "本次已录完；只有采纳后才计数。"
             if attempt.get("weak_signal"):
                 message += " 此段运动信号较弱，请确认是否符合你的动作意图。"
             self.emit("feedback", kind="info", message=message)
@@ -551,7 +551,7 @@ class CaptureSession:
                             self._finish_manual("连续 3 秒未收到运动帧，片段已中断", interrupted=True)
                     if now - last_received > TIMEOUT_SECONDS:
                         raise TimeoutError("V2 数据流已超时；当前轨迹会保留，但不会计为样本。")
-                    if now - last_ping >= PING_SECONDS:
+                    if self.started and now - last_ping >= PING_SECONDS:
                         send({"type": "ping"})
                         last_ping = now
                     try:

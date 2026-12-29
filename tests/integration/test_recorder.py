@@ -239,7 +239,7 @@ class RecorderTests(unittest.TestCase):
     def test_local_protocol_ping_manual_commands_save_and_stop(self):
         errors = []
         cancel = threading.Event()
-        with LocalV2Wand() as server, patch.object(recorder, "PING_SECONDS", .04):
+        with LocalV2Wand(hello_delay=.2) as server, patch.object(recorder, "PING_SECONDS", .04):
             session = recorder.CaptureSession("127.0.0.1", self.root, 8, 1, "manual", self.emit, port=server.port)
             def run():
                 try:
