@@ -28,6 +28,20 @@ class ReleaseGateTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
+    def test_staged_scripts_keep_the_package_and_offline_guide(self):
+        scripts = self.folder / "解包 Console" / build.CONSOLE
+        build.stage_console_sources(scripts)
+        for name in ("main.py", "train_offline.py", "model_runtime.py",
+                     "console/app/startup.py", "console/storage/paths.py"):
+            self.assertTrue((scripts / name).is_file(), name)
+        manual = scripts / build.GUIDE
+        html, images = build.render_manual(build.MANUAL_SOURCE)
+        self.assertEqual(manual.read_text(encoding="utf-8"), html)
+        self.assertGreaterEqual(len(images), 1)
+        for image in images:
+            self.assertEqual((manual.parent / image).read_bytes(), (build.MANUAL_SOURCE.parent / image).read_bytes())
+        self.assertIn('<html lang="zh-CN">', html)
+
     def test_program_inputs_and_archive_exclude_firmware_tools(self):
         with self.assertRaisesRegex(ValueError, "embedded Python"):
             build.check_inputs({"default_data": {"repository": "test/test"}})

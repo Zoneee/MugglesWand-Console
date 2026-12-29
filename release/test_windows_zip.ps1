@@ -11,6 +11,11 @@ $Receipt = [System.IO.Path]::GetFullPath($Receipt)
 $MissingLauncher = (Resolve-Path -LiteralPath $MissingLauncher).Path
 $Python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $PowerShell = (Get-Process -Id $PID).Path
+$Browser = @(
+    (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')
+    (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $Browser) { throw 'Chrome or Edge is required to open the bundled guide' }
 $Sandbox = Join-Path $env:RUNNER_TEMP ('离线验收 路径 ' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $Bundle = Join-Path $Sandbox '应用 program'
 $Group = "Console ZIP test $([guid]::NewGuid())"
@@ -28,7 +33,7 @@ try {
     $Asset = Get-Content -Raw -LiteralPath (Join-Path $Bundle 'training-component.json') | ConvertFrom-Json
     $Trainer = Join-Path $env:LOCALAPPDATA "MugglesWand\training\$($Asset.sha256)\python\python.exe"
     $Programs = @(Get-ChildItem -LiteralPath $Bundle -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
-    $Programs += @($Trainer, $MissingLauncher)
+    $Programs += @($Trainer, $MissingLauncher, $Browser)
     foreach ($Program in $Programs) {
         New-NetFirewallRule -DisplayName "$Group $([IO.Path]::GetFileName($Program))" -Group $Group -Direction Outbound -Program $Program -Action Block -Profile Any -RemoteAddress Internet | Out-Null
     }
@@ -40,7 +45,7 @@ try {
     }
     Write-Host "outbound_block_rules=$($Rules.Count); scope=Internet; local_release=127.0.0.1; isolated_windows_zip=$Bundle"
     $SmokeResult = Join-Path $Sandbox 'smoke.json'
-    & $Python -X utf8 (Join-Path $PSScriptRoot 'smoke_windows.py') $Bundle $Training $MissingLauncher $PowerShell $SmokeResult
+    & $Python -X utf8 (Join-Path $PSScriptRoot 'smoke_windows.py') $Bundle $Training $MissingLauncher $PowerShell $SmokeResult $Browser
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $SmokeResult)) {
         throw 'The Windows candidate pair did not pass its acceptance'
     }

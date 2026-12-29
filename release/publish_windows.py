@@ -23,7 +23,7 @@ from merged_main import REPOSITORY, merged_pull_request, require_main_push
 WINDOWS_CHECKS = (
     "gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
     "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
-    "offline_restart", "offline_training", "model_protocol",
+    "offline_restart", "offline_training", "offline_inference", "offline_manual", "model_protocol",
 )
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
