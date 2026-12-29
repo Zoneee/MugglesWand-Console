@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from zipfile import ZIP_STORED, ZipFile
 
 from dataclasses import asdict
-from training_runtime import TrainingAsset
+from console.training.training_runtime import TrainingAsset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import build_windows as build
@@ -32,7 +32,7 @@ class ReleaseGateTests(unittest.TestCase):
         bundle = self.folder / "解包 Console"
         scripts = bundle / "project" / build.CONSOLE
         build.stage_console_sources(scripts)
-        for name in ("main.py", "train_offline.py", "model_runtime.py",
+        for name in ("main.py", "console/training/train_offline.py", "console/inference/model_runtime.py",
                      "console/app/startup.py", "console/storage/paths.py", "console/firmware/deployment.py"):
             self.assertTrue((scripts / name).is_file(), name)
         manual = scripts / build.GUIDE

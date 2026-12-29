@@ -11,10 +11,10 @@ from console.firmware.deployment_v4 import preservation_pov_library, referenced_
 from console.models.model_package import validate_model_package, validate_recipe_current
 from console.storage.paths import DATA_ROOT
 from console.training.workflow import PROJECT_ROOT, FIRMWARE_DIR, current_model_v3, atomic_json, make_run_dir
-from pov_library import validate_library, load_library
+from console.bindings.pov_library import validate_library, load_library
 from console.device.identity import inspect_device, state_boot, verify_boot
 from console.device.center_device import managed_read
-from effects import validate_bindings
+from console.bindings.effects import validate_bindings
 
 Error = dep.DeploymentError
 ACTIONS = {

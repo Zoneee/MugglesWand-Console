@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from console.capture.service import prepare_capture
 from console.inference.service import prepare_trial
-from console.storage.dataset_v3 import load_archived_attempts, save_attempt, scan_dataset_v3
+from console.storage.gesture_dataset import load_archived_attempts, save_attempt, scan_dataset_v3
 from tests.unit.test_dataset_v3 import attempt
 from tests.unit import test_model_package as fixtures
 

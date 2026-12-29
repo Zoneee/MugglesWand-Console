@@ -11,7 +11,7 @@ from console.device.center_panels import btn, block, line, table
 from console.storage.paths import BUNDLE, round_directory
 from console.training.workflow import atomic_json
 from console.firmware import upgrade_flow as flow
-from console.capture.preprocessing_v3 import validate_seconds
+from console.capture.smooth_preprocessing import validate_seconds
 
 
 class Upgrade:

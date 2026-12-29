@@ -17,8 +17,8 @@ import threading
 import uuid
 
 from console.capture.capture import _validate_rows
-from console.storage.dataset_v2 import _encode
-from console.capture.preprocessing_v3 import Filter, PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, validate_seconds
+from console.storage.legacy_dataset import _encode
+from console.capture.smooth_preprocessing import Filter, PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, validate_seconds
 from console.storage.io import atomic_write as _atomic, file_lock, sync_directory
 
 BASE_REL = Path('.gesture-trainer/v3')
@@ -477,7 +477,7 @@ def restore_gesture(directory, gesture, archive_id=None):
 
 
 def migrate_v2(source, destination, max_seconds=3, *, cancel=None, emit=None):
-    from console.storage.dataset_v2 import validate_dataset as validate_v2
+    from console.storage.legacy_dataset import validate_dataset as validate_v2
     def checkpoint(message=None):
         if cancel is not None and cancel.is_set():
             raise DatasetError('迁移已停止，原始目录未改变，新目录未发布')

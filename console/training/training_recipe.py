@@ -13,7 +13,7 @@ import random
 import threading
 import struct
 
-from console.capture.preprocessing_v3 import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
+from console.capture.smooth_preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID, preprocess, preprocess_legacy_window, validate_seconds, policy
 
 from console.storage.paths import BUNDLE, DEFAULT_ORIGINAL_DIR
 RECIPE_VERSION = 1
@@ -46,7 +46,7 @@ def _row_identity(values):
 def _personal(directory):
     marker = directory / ".gesture-trainer/v3/dataset.json"
     if marker.exists():
-        from console.storage.dataset_v3 import validate_dataset
+        from console.storage.gesture_dataset import validate_dataset
         # Every exposed feature has already been replayed from verified raw data.
         return validate_dataset(directory, require_complete=False)
     if (directory / ".gesture-trainer/v3/pending.json").exists():

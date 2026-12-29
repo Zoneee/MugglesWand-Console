@@ -10,9 +10,9 @@ import unittest
 from unittest.mock import patch
 from PIL import Image, ImageChops, ImageOps
 
-import pov_library as pov
-import deployment_v4 as deploy
-import deployment
+from console.bindings import pov_library as pov
+from console.firmware import deployment_v4 as deploy
+from console.firmware import deployment
 from tests.integration.test_deployment import app_image
 from tests.integration import test_deployment as deployment_fixtures
 

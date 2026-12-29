@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tests.gui.test_control_center import Sim44, ID
 from tests.integration.test_deployment import app_image
-import upgrade_flow as flow
+from console.firmware import upgrade_flow as flow
 
 
 class UpgradeTests(unittest.TestCase):

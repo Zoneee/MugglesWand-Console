@@ -8,8 +8,8 @@ import threading
 import time
 import unittest
 
-from device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion, observe_logs
-from preprocessing_v3 import PROFILE_ID, PROFILE_HASH
+from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, observe_motion, observe_logs
+from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
 
 
 def settings(revision=2, enabled=True):

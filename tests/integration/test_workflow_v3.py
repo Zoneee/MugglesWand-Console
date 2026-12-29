@@ -9,7 +9,7 @@ TOOL=Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:sys.path.insert(0,str(TOOL))
 from tests.unit import test_model_package as fixtures
 from tests.unit.test_training_recipe_v3 import personal
-from workflow import atomic_json,current_model_v3,diagnostic_model
+from console.training.workflow import atomic_json,current_model_v3,diagnostic_model
 
 
 class WorkflowV3Tests(unittest.TestCase):

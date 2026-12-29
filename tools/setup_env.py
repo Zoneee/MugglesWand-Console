@@ -8,7 +8,7 @@ import sys
 
 
 def main():
-    folder = Path(__file__).resolve().parent
+    folder = Path(__file__).resolve().parents[1]
     environment = folder / ".venv"
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     requirements = folder.parent / "2.TensorFlow/requirements.txt"

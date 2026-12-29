@@ -12,12 +12,13 @@ from unittest.mock import patch
 
 from tests.gui.test_gui_v4 import FakeDevice
 from tests.integration.test_runtime43 import Simulated, ID
-import main, gui_v3
-import binding_drafts as bd
-from control_center import GestureApp, PAGES
-from device_client import DeviceError
-import center_device as dev
-import runtime_log
+from console.ui.pages import capture as main
+from console.ui.pages import training as gui_v3
+from console.bindings import binding_drafts as bd
+from console.ui.pages.control_center import GestureApp, PAGES
+from console.device.device_client import DeviceError
+from console.device import center_device as dev
+from console.diagnostics import runtime_log
 
 
 class Sim44(FakeDevice):
@@ -259,7 +260,7 @@ class AppTests(unittest.TestCase):
         a = self.app
         self.assertEqual(a.page_name.get(), "魔杖总览")
         self.assertEqual(len(a.notebook.tabs()), 7)
-        with patch("center_upgrade.flow.inventory", return_value=[]):
+        with patch("console.ui.pages.upgrade.flow.inventory", return_value=[]):
             for page in PAGES:
                 a.go(page)
                 self.pump()
@@ -379,7 +380,7 @@ class AppTests(unittest.TestCase):
         self.pump(lambda: a.linked and not a._v4_busy and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
-        with patch("gui_v4.run_network_check", return_value=None) as run:
+        with patch("console.ui.pages.workspace.run_network_check", return_value=None) as run:
             a._network_check("measure")
             self.pump(lambda: not a._v4_busy)
             run.assert_called_once()
@@ -481,7 +482,7 @@ class AppTests(unittest.TestCase):
     def test_auto_check_finishes_existing_ota_once(self):
         from tests.unit.test_settings441 import configure
 
-        import upgrade_flow as flow
+        from console.firmware import upgrade_flow as flow
 
         a = self.app
         configure(self.fake)
@@ -610,7 +611,7 @@ class AppTests(unittest.TestCase):
     def test_visibility_and_local_only_assets(self):
         a = self.app
         self.read()
-        import pov_library as pov
+        from console.bindings import pov_library as pov
 
         item = pov.make_text_asset("ABC")
         a._save_local_library(pov.add_asset(a._pov_library, item), item["id"])

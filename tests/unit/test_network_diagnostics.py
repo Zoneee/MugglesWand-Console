@@ -5,8 +5,8 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
-import network_diagnostics as diag
-from device_client import DeviceError
+from console.diagnostics import network_diagnostics as diag
+from console.device.device_client import DeviceError
 
 
 def network(mode="sta"):

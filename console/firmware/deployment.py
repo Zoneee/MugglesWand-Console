@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 import uuid
 
 from console.storage.paths import BUNDLE
-from process_job import tool_process
+from console.platform.process_job import tool_process
 from console.device.probe import (
     NETWORK_TIMEOUT, DeploymentError, IdentityMismatch, LegacyFirmwareError,
     _get, _read_hello, _read_info, _root_mode, _target, check_wand, parse_capabilities,
@@ -128,8 +128,8 @@ def validate_training_result(result_path: Path, data_dir: Path):
             if not dataset.is_file() or hashes.get(filename) != _sha256(dataset):
                 raise DeploymentError(f"{filename} 与训练时不一致；请重新训练后上传。")
         if manifest.get("dataset_version") == 2:
-            from console.storage.dataset_v2 import validate_dataset
-            from console.capture.preprocessing import PROFILE_HASH, PROFILE_ID, PROFILE
+            from console.storage.legacy_dataset import validate_dataset
+            from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID, PROFILE
             current = validate_dataset(data_dir, require_complete=True)
             if (manifest.get("capture_protocol") != 2 or manifest.get("preprocess_id") != PROFILE_ID
                     or manifest.get("preprocess_hash") != PROFILE_HASH
@@ -199,7 +199,7 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
         else:
             manifest = validate_training_result(result_path, dataset_dir)
     if max_seconds is not None:
-        from console.capture.preprocessing_v3 import validate_seconds
+        from console.capture.smooth_preprocessing import validate_seconds
         max_seconds = validate_seconds(max_seconds)
     if type(build_jobs) is not int or not 1 <= build_jobs <= 4:
         raise DeploymentError("固件编译并行数须为 1～4")
@@ -230,7 +230,7 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
     pov_identity = None
     source_pov = snapshot / "src/APP/pov-library.json"
     if pov_library is not None or source_pov.exists():
-        from pov_library import load_library, save_library, validate_library, write_firmware_catalog
+        from console.bindings.pov_library import load_library, save_library, validate_library, write_firmware_catalog
         selected_pov = validate_library(pov_library) if pov_library is not None else load_library(source_pov)
         pov_identity = write_firmware_catalog(snapshot, selected_pov)
         save_library(build_dir / "pov-library.json", selected_pov)
@@ -262,13 +262,13 @@ def prepare_firmware(firmware_dir: Path, result_path: Path | None, build_dir: Pa
         inference.write_text(source, encoding="utf-8")
         profile_header = snapshot / "src/Model/gesture_model_profile.h"
         if manifest.get("dataset_version") == 3:
-            from console.capture.preprocessing_v3 import PROFILE_ID, PROFILE_HASH
+            from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
             profile_header.write_text(
                 '#pragma once\n#define GESTURE_MODEL_PREPROCESS_VERSION 3\n'
                 + '#define GESTURE_MODEL_PREPROCESS_NAME "' + PROFILE_ID + '"\n'
                 + '#define GESTURE_MODEL_PREPROCESS_HASH "' + PROFILE_HASH + '"\n', encoding="utf-8")
         elif manifest.get("preprocess_id") == "resample100-v2":
-            from console.capture.preprocessing import PROFILE_ID, PROFILE_HASH
+            from console.capture.raw_preprocessing import PROFILE_ID, PROFILE_HASH
             if not profile_header.exists():
                 raise DeploymentError("固件源码不支持第二版预处理，请先更新源码")
             profile_header.write_text(

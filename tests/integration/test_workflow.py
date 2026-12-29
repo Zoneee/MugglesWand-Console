@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import workflow
+from console.training import workflow
 
 
 class WorkflowTests(unittest.TestCase):

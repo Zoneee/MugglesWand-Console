@@ -6,7 +6,7 @@ import threading
 import unittest
 
 from console.models.model_package import validate_model_package
-from console.storage import dataset_v3
+from console.storage import gesture_dataset as dataset_v3
 from console.storage.round_backup import RECEIPT, backup_round, restore_round
 from console.training.workflow import atomic_json, current_model_v3, diagnostic_model
 from tests.unit.test_dataset_v3 import attempt

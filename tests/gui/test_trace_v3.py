@@ -4,7 +4,7 @@ import sys
 import tkinter as tk
 import unittest
 
-from trace_v3 import StableTraceView
+from console.ui.components.trace_v3 import StableTraceView
 
 
 def frames(begin, end, amplitude=.01):

@@ -12,12 +12,12 @@ import tempfile
 import threading
 import uuid
 
-from console.storage.paths import (BUNDLE, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT,
-                       python_environment, python_script)
+from console.storage.paths import BUNDLE, CONSOLE_SCRIPTS, DATA_ROOT, FIRMWARE_DIR, PROJECT_ROOT, TOOL_DIR, TRAIN_SCRIPT
+from console.platform.python_process import python_environment, python_module, python_script
 from console.capture.capture import scan_dataset
-from compiler_paths import compiler_workspace
+from console.platform.compiler_paths import compiler_workspace
 from console.firmware.deployment import validate_training_result
-from process_job import tool_process
+from console.platform.process_job import tool_process
 from console.training.training_runtime import CancelledError, installed_python, prepare_training
 
 DEFAULT_DATA_DIR = DATA_ROOT / "train-v2"
@@ -54,7 +54,7 @@ def training_problem(data_dir: Path, target: int, require_v2: bool = False, stat
         return "手势目录必须是文件夹"
     if statuses is None:
         if require_v2:
-            from console.storage.dataset_v2 import scan_dataset_v2
+            from console.storage.legacy_dataset import scan_dataset_v2
             statuses = scan_dataset_v2(data_dir)
         else:
             statuses = scan_dataset(data_dir)
@@ -96,7 +96,7 @@ def training_python() -> Path:
         if result.returncode == 0:
             return python
     raise RuntimeError("训练依赖尚未准备好。请在有互联网连接时运行：\n"
-                       f"python3 {TOOL_DIR / 'setup_env.py'}\n"
+                       f"python3 {TOOL_DIR / 'tools/setup_env.py'}\n"
                        "检查魔杖和采集功能仍可使用。")
 
 
@@ -175,7 +175,7 @@ def train_dataset(data_dir: Path, target: int, cancel: threading.Event, emit, re
     if problem:
         raise ValueError(problem)
     if require_v2:
-        from console.storage.dataset_v2 import validate_dataset
+        from console.storage.legacy_dataset import validate_dataset
         validate_dataset(data_dir, require_complete=True)
     if BUNDLE:
         if not TRAIN_SCRIPT.is_file():
@@ -225,7 +225,7 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
     data_dir = Path(data_dir).expanduser().resolve()
     recipe = build_recipe(data_dir, target, max_seconds)
     if BUNDLE:
-        if not TRAIN_SCRIPT.is_file():
+        if not (CONSOLE_SCRIPTS / "console/training/train_offline.py").is_file():
             raise RuntimeError("训练脚本缺失。请重新解压 Windows Console ZIP。")
         python = prepare_training(cancel, emit)
     run = make_run_dir(data_dir)
@@ -246,7 +246,9 @@ def train_dataset_v3(data_dir: Path, target: int, cancel: threading.Event, emit,
             emit("frozen",message="快照已固定，可以继续采集。新增样本将在下一轮训练中使用。")
         count_personal = sum(value["source"] == "personal" for value in recipe["class_sources"].values())
         emit("phase", message=f"本轮 {count_personal} 类个人数据、{13-count_personal} 类默认数据；正在训练并评估触发结果")
-        command = [*python_script(python, TRAIN_SCRIPT), "--data-dir", str(data_dir),
+        entry = (python_module(python, "console.training.train_offline") if BUNDLE
+                 else python_script(python, TRAIN_SCRIPT))
+        command = [*entry, "--data-dir", str(data_dir),
                    "--output-dir", str(run), "--classes", "13", "--seed", "42",
                    "--epochs", str(epochs), "--recipe", str(recipe_path), *snapshot]
         with ExitStack() as stack:
@@ -327,6 +329,6 @@ def diagnostic_model(data_dir: Path) -> tuple[Path | None, str]:
 
 def inspect_round(directory, target, seconds):
     """Return sample readiness and independent upload and diagnostic selections."""
-    from console.storage.dataset_v3 import scan_dataset_v3
+    from console.storage.gesture_dataset import scan_dataset_v3
     return (scan_dataset_v3(directory), training_problem_v3(directory, target, seconds),
             current_model_v3(directory, target, seconds), diagnostic_model(directory))

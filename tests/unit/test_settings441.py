@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from tests.gui.test_control_center import ID, Sim44
 
-import center_device as dev
-from device_client import DeviceError
+from console.device import center_device as dev
+from console.device.device_client import DeviceError
 
 
 def configure(client):

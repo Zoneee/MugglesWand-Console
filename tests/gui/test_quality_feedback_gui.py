@@ -7,10 +7,10 @@ import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-import gui_v3
-import main
-from capture_v3 import CaptureSession
-from preprocessing_v3 import PROFILE_ID, PROFILE_HASH
+from console.ui.pages import training as gui_v3
+from console.ui.pages import capture as main
+from console.capture.session import CaptureSession
+from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
 
 
 class QualityFeedbackGuiTests(unittest.TestCase):

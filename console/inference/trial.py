@@ -12,10 +12,10 @@ import queue
 import threading
 import uuid
 
-from console.capture.capture_v3 import CaptureSession, ProtocolError
-from console.storage.dataset_v3 import _atomic, _encode, promote_trial
-from console.capture.preprocessing import Segmenter as V2Segmenter, preprocess as preprocess_v2, PROFILE_ID as V2_ID
-from console.capture.preprocessing_v3 import Filter, Segmenter, preprocess, PROFILE_ID, PROFILE_HASH, PROFILE, validate_seconds
+from console.capture.session import CaptureSession, ProtocolError
+from console.storage.gesture_dataset import _atomic, _encode, promote_trial
+from console.capture.raw_preprocessing import Segmenter as V2Segmenter, preprocess as preprocess_v2, PROFILE_ID as V2_ID
+from console.capture.smooth_preprocessing import Filter, Segmenter, preprocess, PROFILE_ID, PROFILE_HASH, PROFILE, validate_seconds
 
 
 def load_trials(directory):

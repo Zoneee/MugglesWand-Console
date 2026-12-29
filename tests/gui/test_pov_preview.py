@@ -12,8 +12,8 @@ import unittest
 
 MODULE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(MODULE))
-import pov_library
-from pov_preview import PovPreview, FRAME_MS, PREPARE_MS, HOLD_MS, motion_direction, playback_state
+from console.bindings import pov_library
+from console.ui.components.pov_preview import PovPreview, FRAME_MS, PREPARE_MS, HOLD_MS, motion_direction, playback_state
 
 
 def asset(rows=128, direction="v_left_right", mirror=False):
@@ -199,8 +199,8 @@ class NoImageTk(importlib.abc.MetaPathFinder):
         if fullname == 'PIL.ImageTk':
             raise ImportError('System ImageTk is intentionally unavailable')
 sys.meta_path.insert(0,NoImageTk())
-from pov_preview import PovPreview
-from pov_library import builtin_library
+from console.ui.components.pov_preview import PovPreview
+from console.bindings.pov_library import builtin_library
 root=tk.Tk();root.withdraw()
 preview=PovPreview(root,compact=True);preview.pack();preview.set_asset(builtin_library()['assets'][-1])
 assert isinstance(preview._final_photo,tk.PhotoImage)

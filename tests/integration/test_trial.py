@@ -8,11 +8,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from trial import TrialSession,load_trials,summarize_trials
-from preprocessing_v3 import PROFILE_ID,PROFILE_HASH,preprocess
-from preprocessing import PROFILE_ID as V2_ID,PROFILE_HASH as V2_HASH
-import dataset_v3 as data
-import capture_v3
+from console.inference.trial import TrialSession,load_trials,summarize_trials
+from console.capture.smooth_preprocessing import PROFILE_ID,PROFILE_HASH,preprocess
+from console.capture.raw_preprocessing import PROFILE_ID as V2_ID,PROFILE_HASH as V2_HASH
+from console.storage import gesture_dataset as data
+from console.capture import session as capture_v3
 from tests.integration.test_capture_v2 import frame,LocalV2Wand
 
 class FakeClient:

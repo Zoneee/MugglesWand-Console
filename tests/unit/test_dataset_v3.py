@@ -10,9 +10,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import dataset_v3 as data
-import dataset_v2
-from preprocessing_v3 import Filter, preprocess
+from console.storage import gesture_dataset as data
+from console.storage import legacy_dataset as dataset_v2
+from console.capture.smooth_preprocessing import Filter, preprocess
 
 
 def frames(start=0, count=80, stream='s', strength=.4):

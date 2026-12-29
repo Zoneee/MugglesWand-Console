@@ -1,6 +1,6 @@
 """Set up an identity-pinned capture with optional, verified class retake."""
-from console.capture.capture_v3 import CaptureSession
-from console.storage.dataset_v3 import archive_gesture
+from console.capture.session import CaptureSession
+from console.storage.gesture_dataset import archive_gesture
 
 
 def prepare_capture(host, hostname, directory, gesture, target, mode, seconds, expected_id,

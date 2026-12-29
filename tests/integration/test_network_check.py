@@ -5,8 +5,8 @@ import socket
 import sys
 import unittest
 from unittest.mock import patch
-from device_client import DeviceClient, DeviceError
-import deployment
+from console.device.device_client import DeviceClient, DeviceError
+from console.firmware import deployment
 from console.device import probe
 from tests.integration.test_discovery import ID, OTHER, capability
 from tests.unit.test_device_client import MotionPeer
@@ -33,7 +33,7 @@ class CheckTests(unittest.TestCase):
         client=DeviceClient("127.0.0.1")
         for method, expected in [("GET",2),("PUT",1),("POST",1)]:
             with patch.object(client, "_request_once", side_effect=DeviceError("busy",status=503)) as send, \
-                 patch("device_client.time.sleep") as pause:
+                 patch("console.device.device_client.time.sleep") as pause:
                 with self.assertRaises(DeviceError):
                     client.request(method, "/api/device/settings")
                 self.assertEqual(send.call_count,expected)

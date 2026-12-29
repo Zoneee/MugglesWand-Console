@@ -19,13 +19,13 @@ from console.app.tasks import ConnectionEpoch, pending
 from console.ui.pages.training import GestureApp as V3App
 from console.capture.capture import GESTURES
 from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, address, observe_logs, observe_motion
-from effects import (FUNCTIONS, LIGHTS, THEME_IDS, combination, edit_binding, color_bindings,
+from console.bindings.effects import (FUNCTIONS, LIGHTS, THEME_IDS, combination, edit_binding, color_bindings,
                      validate_bindings, validate_params, load_presets, save_presets,
                      DIRECTIONS, effect_directions, brightness_percent, brightness_wire, default_params, editable_params)
-from trace_v3 import StableTraceView
-from console.capture.preprocessing_v3 import Filter
-from pov_preview import PovPreview, GUIDANCE
-from theme_preview import ThemePreview
+from console.ui.components.trace_v3 import StableTraceView
+from console.capture.smooth_preprocessing import Filter
+from console.ui.components.pov_preview import PovPreview, GUIDANCE
+from console.ui.components.theme_preview import ThemePreview
 from console.diagnostics.network_panel import NetworkPanel, run_network_check
 from console.diagnostics.network_diagnostics import select_fields, STATUS_FIELDS, stamp
 from console.device import wand_discovery as discovery
@@ -1269,7 +1269,7 @@ class GestureApp(V3App):
 
     def _pov_api(self):
         if self.pov_api is None:
-            import pov_library
+            from console.bindings import pov_library
             self.pov_api = pov_library
         return self.pov_api
 

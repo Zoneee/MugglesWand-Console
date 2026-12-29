@@ -16,8 +16,9 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 from zipfile import ZipFile
 
-from console.storage.paths import BUNDLE, app_data, python_environment
-from process_job import tool_process
+from console.platform.python_process import python_environment
+from console.storage.paths import BUNDLE, app_data
+from console.platform.process_job import tool_process
 
 ASSET = "MugglesWand-Training-windows-x64.zip"
 MANIFEST = "training-component.json"

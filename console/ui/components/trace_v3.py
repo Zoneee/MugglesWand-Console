@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import math
-from trace_view import TraceView, trace_segments
+from console.ui.components.trace_view import TraceView, trace_segments
 
 
 class StableTraceView(TraceView):
@@ -44,7 +44,7 @@ class StableTraceView(TraceView):
         elif estimated:
             self.filtered_frames = list(frames)
         else:
-            from preprocessing_v3 import Filter
+            from console.capture.smooth_preprocessing import Filter
             smoother = Filter(initial_state)
             self.filtered_frames = []
             for frame in frames:

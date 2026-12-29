@@ -9,19 +9,17 @@ import copy
 import hashlib
 import json
 import os
-from app_paths import app_data
+from console.storage.paths import ASSETS, FIRMWARE_DIR, app_data
 from pathlib import Path
 import re
 import uuid
 
-from storage_io import atomic_write
+from console.storage.io import atomic_write
 
-ROOT = Path(__file__).resolve().parent
-PROJECT = ROOT.parents[1]
-FIRMWARE = PROJECT / '2.Firmware/MugglesWand-src'
-FONT = ROOT / 'assets/fonts/DejaVuSans-Bold.ttf'
-BUILTIN_FILE = ROOT / 'assets/pov-builtins.json'
-MONO_FILE = ROOT / 'assets/pov-builtins-mono.json'
+FIRMWARE = FIRMWARE_DIR
+FONT = ASSETS / 'fonts/DejaVuSans-Bold.ttf'
+BUILTIN_FILE = ASSETS / 'pov-builtins.json'
+MONO_FILE = ASSETS / 'pov-builtins-mono.json'
 MONO_HASH = 'b7878c5c0bdd8464aae9f6174b0100131cba3e50ba4a8c93068254378eb310bb'
 PALETTES = {
     'builtin.lumos': ('#AE0001', '#FFBE29'),

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from effects import (combination, edit_binding, validate_bindings, save_presets, load_presets,
+from console.bindings.effects import (combination, edit_binding, validate_bindings, save_presets, load_presets,
                      brightness_percent, brightness_wire, default_params, render_effect)
 
 

@@ -13,10 +13,10 @@ import threading
 import time
 import uuid
 
-from console.storage.dataset_v3 import ensure_dataset, save_attempt, validate_dataset
-from console.capture.preprocessing_v3 import PROFILE_HASH, PROFILE_ID, Filter, Segmenter, preprocess, validate_frames, validate_seconds
-from console.capture.preprocessing import PROFILE_ID as V2_PROFILE_ID, PROFILE_HASH as V2_PROFILE_HASH
-from console.capture.preprocessing import _pair
+from console.storage.gesture_dataset import ensure_dataset, save_attempt, validate_dataset
+from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID, Filter, Segmenter, preprocess, validate_frames, validate_seconds
+from console.capture.raw_preprocessing import PROFILE_ID as V2_PROFILE_ID, PROFILE_HASH as V2_PROFILE_HASH
+from console.capture.raw_preprocessing import _pair
 
 MAX_LINE_BYTES = 512
 PING_SECONDS = 2.0
@@ -367,7 +367,7 @@ class CaptureSession:
             except ValueError as error:
                 # A preprocessing refusal is retained as evidence. Store/commit
                 # failures still propagate rather than pretending they are motion errors.
-                from console.storage.dataset_v3 import DatasetError
+                from console.storage.gesture_dataset import DatasetError
                 if isinstance(error, DatasetError):
                     raise
                 attempt["status"], attempt["reason"] = "rejected", str(error)

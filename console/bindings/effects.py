@@ -154,7 +154,7 @@ def color_bindings(document, catalog, assets):
     installed = {a["id"]: a for a in assets}
     choices = list(COLOR_BINDINGS)
     if not all(key in installed for key in choices[1:3]):
-        from pov_library import private_releases
+        from console.bindings.pov_library import private_releases
         for release in private_releases().values():
             if all(a["id"] in installed and a["sha256"] == (
                     installed[a["id"]].get("sha256") or installed[a["id"]].get("hash")

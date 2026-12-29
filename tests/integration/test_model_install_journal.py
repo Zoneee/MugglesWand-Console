@@ -9,7 +9,7 @@ import unittest
 
 from console.models import model_install as protocol
 from console.models.install_journal import InstallJournal
-from device_client import DeviceError
+from console.device.device_client import DeviceError
 from tests.unit import test_model_package as fixtures
 
 

@@ -12,16 +12,16 @@ import unittest
 from unittest.mock import patch
 
 
-import gui_v3
-import training_recipe
+from console.ui.pages import training as gui_v3
+from console.training import training_recipe
 from tests.unit.test_training_recipe_v3 import defaults
-import gui_v4
-import wand_discovery as discovery
-import main
-import deployment
-import pov_library as pov
-from device_client import DeviceError, UnsupportedDevice
-from effects import LIGHTS, default_params, editable_params
+from console.ui.pages import workspace as gui_v4
+from console.device import wand_discovery as discovery
+from console.ui.pages import capture as main
+from console.firmware import deployment
+from console.bindings import pov_library as pov
+from console.device.device_client import DeviceError, UnsupportedDevice
+from console.bindings.effects import LIGHTS, default_params, editable_params
 from tests.unit.test_effects import bindings
 from tests.unit.test_device_client import state, settings
 from tests.unit.test_network_diagnostics import network, history
@@ -184,7 +184,7 @@ class GuiV4Tests(unittest.TestCase):
         self.assertEqual(sim.actions[-1][0],"/api/effects/stop")
         for ext in ["txt","json"]:
             dst=self.directory.parent/("log."+ext)
-            with patch("runtime_panel.filedialog.asksaveasfilename",return_value=str(dst)):
+            with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename",return_value=str(dst)):
                 a.runtime.export()
             self.assertIn("Nox",dst.read_text())
             self.assertNotIn("private",dst.read_text())

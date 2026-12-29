@@ -15,12 +15,12 @@ from urllib.parse import urlsplit
 from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
 from console.capture.capture import GESTURES, GestureStatus
 from console.capture.capture_v2 import CaptureSession
-from console.storage.dataset_v2 import is_v2, load_attempts, scan_dataset_v2
+from console.storage.legacy_dataset import is_v2, load_attempts, scan_dataset_v2
 from console.firmware.deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_capture_firmware,
                         prepare_firmware, upload_firmware, validate_training_result)
-from gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
-from sound import FeedbackSound
-from trace_view import TraceView, legacy_attempts
+from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
+from console.ui.components.sound import FeedbackSound
+from console.ui.components.trace_view import TraceView, legacy_attempts
 from console.app.tasks import pending, start_capture_job
 from console.ui.themes.base import install as install_theme
 from console.ui.dialogs.common import choose_directory

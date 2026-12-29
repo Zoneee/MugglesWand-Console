@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 import unittest
 import sys
-import runtime_log as log
-from device_client import DeviceError, UnsupportedDevice
+from console.diagnostics import runtime_log as log
+from console.device.device_client import DeviceError, UnsupportedDevice
 
 SRC = Path(__file__).resolve().parents[4] / '2.Firmware/MugglesWand-src/src'
 

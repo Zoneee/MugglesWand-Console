@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 
 def seed_samples(directory, count=5):
-    from console.storage.dataset_v3 import save_attempt, validate_dataset
-    from console.capture.preprocessing_v3 import Filter
+    from console.storage.gesture_dataset import save_attempt, validate_dataset
+    from console.capture.smooth_preprocessing import Filter
 
     directory.mkdir(parents=True)
     for label in range(13):

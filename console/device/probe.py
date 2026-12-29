@@ -308,7 +308,7 @@ def _other_capabilities(message, value):
 
 
 def parse_capabilities(status, body):
-    from console.capture.preprocessing import PROFILE_HASH, PROFILE_ID
+    from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
     if status == 404:
         raise LegacyFirmwareError("魔杖尚未提供第二版采集能力接口")
     if status != 200:
@@ -322,7 +322,7 @@ def parse_capabilities(status, body):
     if (type(value.get("capture_protocol")) is not int or value["capture_protocol"] != 2
             or not isinstance(value.get("supported_preprocess"), list)):
         raise _other_capabilities("采集协议暂不兼容。", value)
-    from console.capture.preprocessing_v3 import PROFILE_HASH as V3_HASH, PROFILE_ID as V3_ID
+    from console.capture.smooth_preprocessing import PROFILE_HASH as V3_HASH, PROFILE_ID as V3_ID
     capture_hash = value.get("capture_preprocess_hash", value.get("preprocess_hash"))
     maximum = value.get("capture_max_motion_ms", value.get("max_motion_ms"))
     known_v2 = capture_hash == PROFILE_HASH and maximum == 3000 and PROFILE_ID in value.get("supported_preprocess", [])

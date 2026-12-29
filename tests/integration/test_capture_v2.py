@@ -10,10 +10,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-import capture
-import capture_v2 as v2
-import dataset_v2 as data
-from preprocessing import PROFILE_HASH, PROFILE_ID
+from console.capture import capture
+from console.capture import capture_v2 as v2
+from console.storage import legacy_dataset as data
+from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
 
 
 def frame(seq, strength=.04, **changes):

@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 
-from console.capture.preprocessing import _f32, _one, _pair, validate_frames
+from console.capture.raw_preprocessing import _f32, _one, _pair, validate_frames
 
 PROFILE_ID = "smooth100-v3"
 PROFILE = {

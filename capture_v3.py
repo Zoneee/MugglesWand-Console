@@ -1,6 +1,0 @@
-"""Compatibility entry for :mod:`console.capture.capture_v3`."""
-import sys
-
-from console.capture import capture_v3 as _implementation
-
-sys.modules[__name__] = _implementation

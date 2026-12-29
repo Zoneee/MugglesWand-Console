@@ -10,11 +10,11 @@ import threading
 from console.firmware.deployment import (DeploymentError, LegacyFirmwareError, _get, _root_mode, get_capabilities, prepare_firmware,
                         preservation_model, source_model_identity, upload_firmware, verify_built_identity)
 from console.models.model_package import validate_model_package, validate_recipe_current
-from pov_library import (MONO_HASH, builtin_library, mono_library, color_library, private_releases,
+from console.bindings.pov_library import (MONO_HASH, builtin_library, mono_library, color_library, private_releases,
                          load_library, validate_library)
 from console.storage.paths import DATA_ROOT
 from console.training.workflow import FIRMWARE_DIR, make_run_dir, current_model_v3
-from console.capture.preprocessing_v3 import validate_seconds
+from console.capture.smooth_preprocessing import validate_seconds
 
 
 def preservation_pov_library(capabilities, search_roots):

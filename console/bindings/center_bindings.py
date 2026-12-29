@@ -6,8 +6,8 @@ from tkinter import ttk, messagebox
 
 from console.storage.paths import BUNDLE
 from console.bindings import binding_drafts as bd
-from effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
-from gesture_reference import GUIDE_REGIONS
+from console.bindings.effects import FUNCTIONS, LIGHTS, brightness_percent, brightness_wire, color_bindings
+from console.ui.components.gesture_reference import GUIDE_REGIONS
 from console.device.device_client import DeviceError
 
 

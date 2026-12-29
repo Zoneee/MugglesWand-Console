@@ -15,7 +15,7 @@ from tkinter import ttk, messagebox
 
 from console.ui.pages.workspace import GestureApp as V4, MODE_NAMES
 from console.capture.capture import GESTURES
-from effects import LIGHTS, FUNCTIONS
+from console.bindings.effects import LIGHTS, FUNCTIONS
 from console.device.device_client import DeviceClient, DeviceError
 from console.bindings.center_bindings import BindingEditor
 from console.device.center_panels import Panels

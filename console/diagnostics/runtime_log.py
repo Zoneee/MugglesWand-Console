@@ -5,7 +5,7 @@ import secrets
 
 from console.capture.capture import GESTURES
 from console.device.device_client import DeviceError, UnsupportedDevice
-from effects import FUNCTIONS, LIGHTS
+from console.bindings.effects import FUNCTIONS, LIGHTS
 
 HISTORY_LIMIT = 2000
 UPGRADE = "实机触发和运行日志需 4.3 起提供的运行接口。可继续使用魔杖自带网页，升级入口在「模型与固件」。"

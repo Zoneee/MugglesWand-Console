@@ -15,7 +15,8 @@ from tkinter import ttk
 
 from PIL import Image
 
-from pov_library import asset_image
+from console.bindings.pov_library import asset_image
+from console.storage.paths import ASSETS
 
 FRAME_MS = 10
 PREPARE_MS = 600
@@ -25,7 +26,7 @@ BACKGROUND = "#101923"
 GUIDANCE = ("① 做绑定手势，看到紫色提示后进入光绘模式。\n"
             "② 沿箭头匀速直线平扫，不用杖尖描字。\n"
             "4.3 固件请先停稳，10 秒内挥动。播完自动退出，单击可取消。")
-ART_PATH = Path(__file__).resolve().parent / "assets/wand_lineart.png"
+ART_PATH = ASSETS / "wand_lineart.png"
 
 
 def motion_direction(asset, reverse=False):

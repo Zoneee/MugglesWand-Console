@@ -9,9 +9,9 @@ from unittest.mock import patch
 import uuid
 
 
-import deployment
-from dataset_v2 import save_attempt, validate_dataset
-from preprocessing import PROFILE_HASH, PROFILE_ID
+from console.firmware import deployment
+from console.storage.legacy_dataset import save_attempt, validate_dataset
+from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
 from tests.integration import test_deployment as fixtures
 
 

@@ -13,11 +13,11 @@ import unittest
 from unittest.mock import patch
 
 
-import capture_v2
-import dataset_v2 as data
-import main
-import workflow
-from preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID
+from console.capture import capture_v2
+from console.storage import legacy_dataset as data
+from console.ui.pages import capture as main
+from console.training import workflow
+from console.capture.raw_preprocessing import PROFILE, PROFILE_HASH, PROFILE_ID
 from tests.integration.test_capture_v2 import LocalV2Wand, frame
 
 

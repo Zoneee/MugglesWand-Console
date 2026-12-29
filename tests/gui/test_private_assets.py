@@ -9,11 +9,11 @@ import unittest
 from unittest.mock import patch
 
 
-import deployment_v4 as deploy
-import effects
-import pov_library as pov
-import upgrade_flow
-from gui_v4 import GestureApp
+from console.firmware import deployment_v4 as deploy
+from console.bindings import effects
+from console.bindings import pov_library as pov
+from console.firmware import upgrade_flow
+from console.ui.pages.workspace import GestureApp
 from tests.unit.test_effects import bindings
 from tests.integration.test_deployment import app_image
 

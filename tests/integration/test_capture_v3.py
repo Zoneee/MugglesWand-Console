@@ -8,10 +8,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from capture_v3 import CaptureSession
-import capture_v3
-from preprocessing_v3 import Filter, preprocess
-import dataset_v3 as data
+from console.capture.session import CaptureSession
+from console.capture import session as capture_v3
+from console.capture.smooth_preprocessing import Filter, preprocess
+from console.storage import gesture_dataset as data
 from tests.integration.test_capture_v2 import LocalV2Wand,frame
 
 class CaptureV3Tests(unittest.TestCase):

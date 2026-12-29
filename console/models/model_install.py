@@ -10,7 +10,7 @@ import time
 from console.bindings.binding_drafts import inspect_device
 from console.device.device_client import DeviceError, UnsupportedDevice
 from console.models.model_package import validate_model_package
-from console.capture.preprocessing_v3 import PROFILE_ID, PROFILE_HASH, validate_seconds
+from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH, validate_seconds
 
 
 VERSION = 1

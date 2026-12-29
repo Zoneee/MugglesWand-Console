@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import wand_discovery as wd
-import deployment
-import deployment_v4
+from console.device import wand_discovery as wd
+from console.firmware import deployment
+from console.firmware import deployment_v4
 from console.device import probe as connection
 from console.platform.network import Interface
-from preprocessing_v3 import PROFILE_HASH, PROFILE_ID
+from console.capture.smooth_preprocessing import PROFILE_HASH, PROFILE_ID
 
 ID = "abcdef123456"
 OTHER = "123456abcdef"

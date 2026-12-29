@@ -8,8 +8,8 @@ import threading
 import time
 import unittest
 
-from capture_v3 import CaptureSession
-from preprocessing_v3 import PROFILE_ID, PROFILE_HASH
+from console.capture.session import CaptureSession
+from console.capture.smooth_preprocessing import PROFILE_ID, PROFILE_HASH
 
 
 class Peer:

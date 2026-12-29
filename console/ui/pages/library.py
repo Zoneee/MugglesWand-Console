@@ -10,7 +10,7 @@ from console.bindings.binding_drafts import asset_hash, asset_map
 from console.device.center_panels import btn, line
 from console.capture.capture import GESTURES
 from console.training.workflow import atomic_json
-from effects import save_presets, load_presets, validate_params
+from console.bindings.effects import save_presets, load_presets, validate_params
 from pathlib import Path
 
 
@@ -120,7 +120,7 @@ class Library:
         if not path:
             return
         try:
-            import effects
+            from console.bindings import effects
 
             api = self._pov_api()
             src = Path(path)

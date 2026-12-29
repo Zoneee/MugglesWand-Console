@@ -8,7 +8,7 @@ import webbrowser
 
 from console.diagnostics.runtime_panel import RuntimePanel
 from console.diagnostics.network_panel import NetworkPanel
-from trace_v3 import StableTraceView
+from console.ui.components.trace_v3 import StableTraceView
 from console.device.device_client import address
 from console.diagnostics.runtime_log import fields
 from console.device import center_device as dev

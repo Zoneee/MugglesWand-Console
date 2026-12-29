@@ -14,15 +14,15 @@ from console.capture.service import prepare_capture
 from console.inference.service import prepare_trial
 from console.ui.pages.capture import GestureApp as LegacyApp
 from console.capture.capture import GESTURES
-from console.capture.capture_v3 import CaptureSession
-from console.storage import dataset_v3 as data
-from console.storage.dataset_v2 import is_v2, load_attempts as load_v2_attempts
+from console.capture.session import CaptureSession
+from console.storage import gesture_dataset as data
+from console.storage.legacy_dataset import is_v2, load_attempts as load_v2_attempts
 from console.firmware.deployment import (LegacyFirmwareError, check_wand, get_capabilities, prepare_firmware,
                         preservation_model, source_model_identity, upload_firmware, verify_built_identity)
 from console.models.model_package import validate_model_package, validate_recipe_current
-from console.capture.preprocessing_v3 import PROFILE_ID, preprocess, validate_seconds
-from trace_v3 import StableTraceView
-from trace_view import legacy_attempts
+from console.capture.smooth_preprocessing import PROFILE_ID, preprocess, validate_seconds
+from console.ui.components.trace_v3 import StableTraceView
+from console.ui.components.trace_view import legacy_attempts
 from console.inference.trial import TrialSession
 from console.storage.paths import BUNDLE, DATA_ROOT
 from console.training.workflow import (FIRMWARE_DIR, make_run_dir, current_model_v3,

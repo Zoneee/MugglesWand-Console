@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from console.capture.capture import scan_dataset
-from console.storage import dataset_v2, dataset_v3
+from console.storage import legacy_dataset as dataset_v2, gesture_dataset as dataset_v3
 from console.storage.io import atomic_write, sync_directory
 
 

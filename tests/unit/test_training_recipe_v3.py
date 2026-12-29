@@ -13,10 +13,10 @@ from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path: sys.path.insert(0, str(TOOL))
-import dataset_v3
-from preprocessing_v3 import Filter
-import training_recipe as recipe
-from workflow import training_problem_v3
+from console.storage import gesture_dataset as dataset_v3
+from console.capture.smooth_preprocessing import Filter
+from console.training import training_recipe as recipe
+from console.training.workflow import training_problem_v3
 from console.training.train_offline import training_statistics
 
 

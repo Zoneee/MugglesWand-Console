@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-import deployment
+from console.firmware import deployment
 
 
 def app_image(payload=b"test-app"):

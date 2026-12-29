@@ -13,7 +13,7 @@ import unittest
 TOOL = Path(__file__).resolve().parents[2]
 if str(TOOL) not in sys.path:
     sys.path.insert(0, str(TOOL))
-import preprocessing_v3 as p
+from console.capture import smooth_preprocessing as p
 
 
 def frames(values, intervals=(10000,), begin=0):

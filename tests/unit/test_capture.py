@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import capture
+from console.capture import capture
 
 
 def sample(gesture: int = 8, number: float = 1.25) -> bytes:

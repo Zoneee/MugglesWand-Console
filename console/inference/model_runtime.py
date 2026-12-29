@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from console.storage.paths import CONSOLE_SCRIPTS, python_environment, python_script
+from console.platform.python_process import python_environment, python_module
 from console.models.model_package import validate_model_package
 
 
@@ -24,7 +24,6 @@ class InferenceClient:
             raise RuntimeError("模型推理已取消")
         self.manifest = validate_model_package(result_path)
         self.bundle_hash = self.manifest["model_bundle_sha256"]
-        self._closed = False
         self._lock = threading.Lock()
         self._messages = queue.Queue()
         self._stderr = deque(maxlen=60)
@@ -33,9 +32,8 @@ class InferenceClient:
             from console.training.workflow import training_python
             python = training_python()
         env = python_environment()
-        env.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", CUDA_VISIBLE_DEVICES="-1",
-                   TF_CPP_MIN_LOG_LEVEL="3", TF_NUM_INTRAOP_THREADS="1", TF_NUM_INTEROP_THREADS="1")
-        self.process = subprocess.Popen([*python_script(python, CONSOLE_SCRIPTS / "model_runtime.py"),
+        env.update(TF_CPP_MIN_LOG_LEVEL="3", TF_NUM_INTRAOP_THREADS="1", TF_NUM_INTEROP_THREADS="1")
+        self.process = subprocess.Popen([*python_module(python, "console.inference.model_runtime"),
                                          "--worker", str(Path(result_path).resolve())],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
