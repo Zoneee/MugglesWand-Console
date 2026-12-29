@@ -323,3 +323,10 @@ def diagnostic_model(data_dir: Path) -> tuple[Path | None, str]:
         except (OSError, ValueError):
             continue
     return None, "没有可用于电脑诊断的完整 V2/V3 模型包"
+
+
+def inspect_round(directory, target, seconds):
+    """Return sample readiness and independent upload and diagnostic selections."""
+    from console.storage.dataset_v3 import scan_dataset_v3
+    return (scan_dataset_v3(directory), training_problem_v3(directory, target, seconds),
+            current_model_v3(directory, target, seconds), diagnostic_model(directory))
