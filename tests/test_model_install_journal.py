@@ -139,6 +139,22 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.continue_install(check)["active_model_install_sha256"], self.payload.digest)
         self.assertEqual(self.wand.writes, [protocol.PATH, "/api/device/actions"])
 
+    def test_success_receipt_alone_cannot_settle_the_journal(self):
+        def stale_receipt(*_):
+            self.wand.calls.append(("POST", protocol.PATH))
+            state = self.wand.status.copy()
+            return 200, state | {
+                "active_model_kind": "personal", "active_model_install_sha256": self.payload.digest,
+                "active_model_sha256": self.payload.model_sha256,
+                "active_model_bundle_sha256": self.payload.bundle_sha256,
+            }
+
+        self.wand.post_model = stale_receipt
+        with self.assertRaisesRegex(DeviceError, "独立回读不一致"):
+            self.start()
+        self.assertEqual(self.wand.writes, [protocol.PATH])
+        self.assertTrue(self.journal.path.is_file())
+
     def test_unknown_upload_without_receipt_is_never_replayed(self):
         self.wand.persist_upload = False
         self.wand.lose_upload = True

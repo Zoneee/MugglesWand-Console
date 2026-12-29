@@ -57,9 +57,12 @@ class InstallJournal:
         if not isinstance(value, dict) or not _valid_digest(value.get("digest")):
             raise ValueError("模型安装记录的负载摘要异常")
         if value.keys() == {"digest", "result", "seconds"}:
+            if not isinstance(value["result"], str) or not value["result"]:
+                raise ValueError("旧版模型安装记录的来源异常")
             # The old per-device filename is its device binding. The firmware's
             # active install digest covers the entire payload and its model bytes.
-            return Target(self.identity, value["digest"], "", "", "", 0, "legacy")
+            return Target(self.identity, value["digest"], "", "", value["result"],
+                          validate_seconds(value["seconds"]), "legacy")
         if value.get("device_id") not in (None, self.identity):
             raise DeviceError("安装记录属于另一支魔杖。请核对设备身份。")
         if (type(value.get("version")) is not int or value["version"] != 1

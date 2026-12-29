@@ -134,7 +134,10 @@ def install(client, identity, payload, cancel, emit, *, reconnect,
         else:
             state = validate_status(value, identity)
             if status == 200 and active(state, payload):
-                return state
+                independently_read = read_status(client, identity)
+                if active(independently_read, payload):
+                    return independently_read
+                raise DeviceError("设备上传回执与独立回读不一致，请重新核验。")
             if status != 202 or state["pending_model_install_sha256"] != payload.digest:
                 raise DeviceError("设备未确认待激活的模型摘要。请回读后再重试。")
 
