@@ -93,6 +93,11 @@ class DeviceMode:
         self.refresh()
 
 
+    def _cleanup_simulation(self):
+        if self._simulation_area is not None:
+            self._simulation_area.cleanup()
+            self._simulation_area = None
+
     def _mode_switch_problem(self):
         if self.critical or self.connection_epoch.lifetime.writing:
             return "实体设备操作正在写入或核对回执，请等当前阶段结束后切换。" if not self.simulated else (
@@ -112,7 +117,7 @@ class DeviceMode:
                 access = self._simulation_factory()
                 if access.mode != "simulation":
                     raise ValueError("模拟魔杖需要使用模拟设备接口。")
-                self._simulation_area = TemporaryDirectory(prefix="MugglesWand-Simulation-")
+                self._simulation_area = TemporaryDirectory(prefix="MugglesWand-Simulation-", ignore_cleanup_errors=True)
                 self._simulation_access = access
             except (OSError, ValueError) as error:
                 self.notice(str(error))

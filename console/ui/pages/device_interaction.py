@@ -485,4 +485,5 @@ class DeviceInteraction:
         for callback in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             self.root.tk.call("after", "cancel", callback)
         self.sound.close()
+        self._cleanup_simulation()
         self.root.destroy()
