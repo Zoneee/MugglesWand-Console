@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import wand_discovery as wd
 import deployment
 import deployment_v4
+from console.device import probe as connection
+from console.platform.network import Interface
 from preprocessing_v3 import PROFILE_HASH, PROFILE_ID
 
 ID = "abcdef123456"
@@ -46,16 +48,25 @@ class DiscoveryTests(unittest.TestCase):
         self.api = {IP: capability()}
         self.probes = []
         self.cancel = threading.Event()
-        for target, value in (("local_networks", lambda:self.networks), ("_command",self.command),
+        self.boot = 20
+        for target, value in (("local_interfaces", self.interfaces), ("_command", self.command),
                               ("_get", self.http)):
             p = patch.object(wd,target,value)
             p.start()
             self.addCleanup(p.stop)
         p = patch.object(wd.DeviceClient, "network_status",
                          lambda client:dict(mode="ap" if client.host==wd.AP_IP else "sta",
-                                            last_rssi=-60,device_id=self.api[client.host]["device_id"]))
+                                            last_rssi=-60, device_id=self.api[client.host]["device_id"],
+                                            boot_id=self.boot))
         p.start()
         self.addCleanup(p.stop)
+        p = patch.object(wd.mdns, "browse", return_value=())
+        self.browse = p.start()
+        self.addCleanup(p.stop)
+
+    def interfaces(self, **_):
+        return [Interface(ipaddress.ip_interface(f"{next(net.hosts())}/{net.prefixlen}"))
+                for net in self.networks]
 
     def command(self, args, timeout):
         self.commands.append(args)
@@ -167,9 +178,9 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_cross_device_motion_handshake_aborts_selection(self):
         found,=self.find().devices
-        with patch.object(deployment,"get_capabilities",return_value=capability()), \
-             patch.object(deployment,"_read_hello",side_effect=deployment.IdentityMismatch("changed")), \
-             patch.object(deployment,"_read_info") as read, self.assertRaises(wd.DiscoveryError):
+        with patch.object(connection, "get_capabilities", return_value=capability()), \
+             patch.object(connection, "_read_hello", side_effect=deployment.IdentityMismatch("changed")), \
+             patch.object(connection, "_read_info") as read, self.assertRaises(wd.DiscoveryError):
             wd.verify(found,self.cancel,self.progress.append)
         read.assert_not_called()
 
@@ -188,3 +199,53 @@ class DiscoveryTests(unittest.TestCase):
             self.assertLess(time.monotonic()-start,1)
         finally:
             release.set()
+
+
+    def test_windows_finds_a_first_home_network_device_without_linux_tools(self):
+        self.browse.return_value = [(IP, NAME), ("192.168.5.15", NAME), ("127.0.0.1", NAME)]
+        with patch.object(wd.sys, "platform", "win32"):
+            wand, = self.find().devices
+            self.assertEqual((wand.ip, wand.device_id, wand.boot_id), (IP, ID, 20))
+            self.assertEqual(self.commands, [])
+            self.browse.assert_called_once()
+            self.assertEqual(self.browse.call_args.args[:2], ({"192.168.3.1"}, ""))
+            self.assertEqual(self.probes, [(IP, "/api/capabilities")])
+
+    def test_windows_reconnect_follows_verified_name_and_rejects_reused_ipv4(self):
+        wd.remember(wd.Wand(OLD, NAME, ID), self.path)
+        self.browse.return_value = [(IP, NAME)]
+        self.api[OLD] = capability(OTHER)
+        with patch.object(wd.sys, "platform", "win32"):
+            result = wd.find_reconnected(ID, self.cancel, path=self.path)
+        self.assertEqual((result.ip, result.device_id), (IP, ID))
+        self.assertEqual(wd.load_last(self.path).ip, OLD)
+
+    def test_explicit_hotspot_and_manual_ip_need_no_interface_inventory(self):
+        self.api[wd.AP_IP] = capability()
+        with patch.object(wd, "local_interfaces", return_value=None):
+            hotspot, = wd.find_at(wd.AP_IP, self.cancel, self.progress.append, path=self.path).devices
+            self.assertEqual(hotspot.mode, "ap")
+            manual, = wd.find_at(IP, self.cancel, self.progress.append, path=self.path).devices
+            self.assertEqual(manual.device_id, ID)
+            with self.assertRaisesRegex(wd.DiscoveryError, "IPv4"):
+                wd.find_at("example.invalid", self.cancel, self.progress.append, path=self.path)
+            wd.remember(wd.Wand(IP, NAME, OTHER), self.path)
+            self.assertFalse(wd.find_at(IP, self.cancel, self.progress.append, path=self.path).devices)
+
+    def test_boot_change_rejects_a_selected_address_before_adoption(self):
+        wand, = self.find().devices
+        self.boot += 1
+        with patch.object(wd, "check_wand") as check, self.assertRaisesRegex(wd.DiscoveryError, "启动周期"):
+            wd.verify(wand, self.cancel, self.progress.append)
+        check.assert_not_called()
+
+    def test_cancelled_probe_does_not_return_its_late_reply(self):
+        wand = wd.Wand(IP, NAME, ID)
+
+        def late(*args):
+            self.cancel.set()
+            return wand
+
+        with patch.object(wd, "_inspect", side_effect=late):
+            self.assertEqual(self.find().devices, ())
+        self.assertFalse(self.path.exists())
