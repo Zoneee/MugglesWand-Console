@@ -498,7 +498,7 @@ class Panels:
                 status = outcomes["reset"]
             if status is None:
                 status = outcomes.get("clear-" + key.split("-")[0])
-            label.configure(text=dev._SAVE_STATES.get(status, ""))
+            label.configure(text=("上次" + dev._SAVE_STATES[status]) if status else "")
 
     def _apply_config_save_error(self, error):
         confirmed = self._committed_config_fields(
