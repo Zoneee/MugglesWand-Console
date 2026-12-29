@@ -353,5 +353,5 @@ def validate_source_snapshot(summary, directory, target=None, max_seconds=None):
     if target is not None or max_seconds is not None:
         source_overview(directory, summary["target_count"] if target is None else target,
                         summary["runtime_policy"]["max_seconds"] if max_seconds is None else max_seconds,
-                        defaults["path"])
+                        original)
     return personal

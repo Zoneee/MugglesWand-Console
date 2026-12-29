@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from shutil import move
+from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[1]
 if str(TOOL) not in sys.path: sys.path.insert(0, str(TOOL))
@@ -148,6 +150,15 @@ class RecipeTests(unittest.TestCase):
         with (self.default/'1.csv').open('a') as stream:stream.write('\n')
         with self.assertRaisesRegex(ValueError,'默认数据'):
             recipe.validate_source_snapshot(summary,self.data)
+
+    def test_relocated_windows_console_uses_identical_bundled_defaults(self):
+        summary = recipe.recipe_summary(self.build())
+        moved = self.base / "relocated-defaults"
+        move(self.default, moved)
+        with (patch.object(recipe, "BUNDLE", self.base),
+              patch.object(recipe, "DEFAULT_ORIGINAL_DIR", moved)):
+            recipe.validate_source_snapshot(summary, self.data, target=5, max_seconds=3)
+        self.assertEqual(Path(summary["sources"]["default"]["path"]), self.default)
 
     def test_shorter_policy_checks_actual_filtered_movement_not_old_button_limit(self):
         for index in range(5):personal(self.data,number=index,duration=1.6)

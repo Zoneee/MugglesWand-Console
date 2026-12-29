@@ -27,6 +27,7 @@ MAX_BYTES = 2 * 1024**3
 CHUNK = 1024 * 1024
 REPOSITORY = "Zoneee/MugglesWand-Console"
 VERSION = "3.12.10"
+MICROSOFT_X64_RUNTIME = "https://aka.ms/vc14/vc_redist.x64.exe"
 
 
 class CancelledError(RuntimeError):
@@ -275,7 +276,8 @@ def verify_runtime(python, cancel, log):
             with log.open("rb") as source:
                 source.seek(max(0, log.stat().st_size - 4096))
                 details = source.read().decode("utf-8", "replace").strip()
-            raise RuntimeError(f"训练组件 CPU 自检失败（{process.returncode}）。请确认已安装微软 x64 Visual C++ 运行库。\n{details}")
+            raise RuntimeError(f"训练组件 CPU 自检失败（{process.returncode}）。"
+                               f"若缺少微软 x64 Visual C++ 运行库，请从此处安装：{MICROSOFT_X64_RUNTIME}\n{details}")
 
 
 def storage_path(path):
@@ -305,6 +307,7 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
     cache = cache if cache is not None else app_data() / "training"
     check_cancel(cancel)
     final = component_root(asset, cache)
+    cached_probe_failed = False
     try:
         final.parent.mkdir(parents=True, exist_ok=True)
         emit("phase", message="正在检查本机训练组件…")
@@ -318,6 +321,7 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
                     except CancelledError:
                         raise
                     except (OSError, RuntimeError) as error:
+                        cached_probe_failed = True
                         emit("log", message=str(error))
                         emit("phase", message="缓存的训练组件未通过自检，正在重新准备同版本组件…")
                     else:
@@ -356,4 +360,7 @@ def prepare_training(cancel, emit, *, asset=None, cache=None):
         raise
     except Exception as error:
         check_cancel(cancel)
-        raise RuntimeError(f"训练组件准备失败：{error}\n已保存的采集样本保留。可点击「开始训练」重试。") from error
+        guidance = (f"\n若缓存自检提示运行库缺失，请安装微软 x64 Visual C++ 运行库：{MICROSOFT_X64_RUNTIME}"
+                    if cached_probe_failed else "")
+        raise RuntimeError(f"训练组件准备失败：{error}{guidance}\n"
+                           "已保存的采集样本保留。可点击「开始训练」重试。") from error
