@@ -344,7 +344,9 @@ class TrainingPageTests(unittest.TestCase):
 
     def test_interrupted_write_retains_preview_and_recovery_preserves_prior_sample(self):
         data.save_attempt(self.directory, 0, attempt(), save_sample=True)
-        csv_path = self.directory / "0.csv"
+        # Match the store's resolved path even when the runner's temp
+        # directory uses a Windows short-name alias.
+        csv_path = (self.directory / "0.csv").resolve()
         original = csv_path.read_bytes()
         self.show_capture_window()
         with LocalV2Wand() as wand:
@@ -370,6 +372,7 @@ class TrainingPageTests(unittest.TestCase):
                     self.pump(lambda: not self.app.critical)
                 self.assertEqual(self.app.manual_state, "preview")
                 self.assertEqual(self.app.preview, pending)
+                self.assertIn("test write interrupted after journaling", self.app.feedback.get())
                 self.assertTrue((self.directory / data.PENDING_REL).exists())
                 self.app.stop_button.invoke()
                 self.pump(lambda: self.app.busy is None)
