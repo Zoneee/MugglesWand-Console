@@ -243,6 +243,7 @@ class FeedbackGui(CenterFixture):
         key = "MQTT-PRIVATE-KEY-964"
         path = "/home/private-user/personal-gesture-007.csv"
         device_id = "abcdeabcdeab"
+        self.assertTrue(device_id)
         frames = "0.12345,8.42031,3.70123,4.00081,9.10098"
         self.app.password_values["wifi-pass"].set(password)
         self.app.host.set("10.117.234.251")
@@ -260,6 +261,7 @@ class FeedbackGui(CenterFixture):
             seq=2, ms=16, source="system", code="connect_failed", category="network", level="error",
             function=key, arbitrary_password=password, device_id=device_id, a=123456,
         ))
+        self.assertEqual(self.app.runtime.feed.rows[-1]["device_id"], device_id)
         public = _public_regions(self.root, self.feedback.pages)
         x = self.app.global_host.winfo_rootx() - self.root.winfo_rootx() + 2
         y = self.app.global_host.winfo_rooty() - self.root.winfo_rooty() + 2
@@ -304,8 +306,9 @@ class FeedbackGui(CenterFixture):
             for name in archive.namelist():
                 for value in secret_values:
                     self.assertNotIn(value.encode(), archive.read(name))
-        for value in secret_values:
-            self.assertNotIn(value.encode(), self.store._path(row["id"]).read_bytes())
+        for local_record in self.store.directory.glob("*.json"):
+            for value in secret_values:
+                self.assertNotIn(value.encode(), local_record.read_bytes())
 
     def test_reopen_edit_delete_and_export_selected(self):
         with patch("console.ui.pages.feedback.screenshot", return_value=None):
