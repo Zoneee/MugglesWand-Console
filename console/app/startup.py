@@ -30,8 +30,8 @@ def _watch_trial_finish(session):
 
 
 def _observe_windows_acceptance(app):
-    # The hosted test drives the real widgets with Tk pointer events. Message
-    # injection at Win32 level would depend on the runner's physical mouse state.
+    # Use Tk button activation in hosted acceptance. Modal windows belonging
+    # to the runner can otherwise interrupt a synthetic press/release pair.
     import os
 
     from console.storage.io import atomic_json
@@ -75,9 +75,7 @@ def _observe_windows_acceptance(app):
                 if app.busy == "试练":
                     widget = {"begin-trial": app.begin_button, "end-trial": app.end_button}.get(name, widget)
             if widget and widget.winfo_ismapped():
-                x, y = widget.winfo_width() // 2, widget.winfo_height() // 2
-                for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
-                    widget.event_generate(event, x=x, y=y, when="tail")
+                widget.invoke()
             if alpha_feedback and name == "record-alpha-feedback":
                 app.root.focus_force()
                 app.root.event_generate("<KeyPress-F8>", when="tail")
