@@ -4,13 +4,12 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
-import webbrowser
 
 from console.diagnostics.runtime_panel import RuntimePanel
 from console.diagnostics.network_panel import NetworkPanel
 from console.ui.components.controls import block, btn, line, table, tabs
 from console.ui.components.trace_view import StableTraceView
-from console.device.device_client import address
+from console.device.device_client import DeviceError
 from console.diagnostics.runtime_log import fields
 from console.device import center_device as dev
 from console.device.console_text import contains_password
@@ -24,7 +23,7 @@ class Panels:
         )
         self.runtime = RuntimePanel(self, all_events)
         self.log_tabs.bind("<<NotebookTabChanged>>", self._page_changed)
-        self.network_panel = NetworkPanel(network, self._network_check)
+        self.network_panel = NetworkPanel(network, self._network_check, export_path=self.session_path)
         self.network_panel.pack(fill="both", expand=True)
         self.timeline_key = None
         self.groups = {}
@@ -152,18 +151,22 @@ class Panels:
         boot = self.boot()
         commands = self.log_commands = queue.Queue(maxsize=8)
         cancel = self._log_cancel = threading.Event()
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
 
         def receive():
             error = None
             try:
-                client = self.client_factory(host)
+                lifetime.check()
+                client = access.client(host, lifetime=lifetime)
                 inspect_device(client, ident)
                 verify_boot(client, boot)
-                dev.terminal(
+                lifetime.check()
+                access.terminal(
                     host,
                     cancel,
                     commands,
                     lambda text: self._queue_device_event("log_line", generation=gen, message=text),
+                    lifetime=lifetime,
                 )
             except Exception as exc:
                 error = exc
@@ -419,7 +422,8 @@ class Panels:
             self.password_buttons[key].configure(text="隐藏")
             self._config_note()
 
-        self._device_job("查看密码", lambda c: dev.read_password(c, cfg, key), apply)
+        access = self.device_access
+        self._device_job("查看密码", lambda c: access.read_password(c, cfg, key), apply)
 
     def reset_config(self, *, clear=False, reason="尚未读取"):
         self.config_session = None
@@ -606,9 +610,8 @@ class Panels:
 
     def open_web(self):
         try:
-            host, port = address(self.host.get())
-            webbrowser.open("http://" + ("[" + host + "]" if ":" in host else host) + f":{port}/")
-        except ValueError as error:
+            self.device_access.open_web(self.host.get())
+        except (ValueError, DeviceError) as error:
             self.notice(str(error))
 
     def open_terminal(self):

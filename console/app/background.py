@@ -1,4 +1,5 @@
 """Worker rounds, cancellation and main-thread updates for Console jobs."""
+from contextlib import ExitStack
 from threading import Event
 
 from console.app.tasks import start_worker
@@ -21,16 +22,23 @@ class BackgroundTasks:
         self.notice(kind + "中…")
         self.refresh()
 
+        lifetime = self.connection_epoch.lifetime
+        write = ExitStack()
+
         def emit(event, **kwargs):
             if event == "critical":
-                self.critical = kwargs["active"]
+                if kwargs["active"]:
+                    write.enter_context(lifetime.write())
+                else:
+                    write.close()
             self.center_queue.put(("background", cancel, event, kwargs))
 
         def execute():
-            try:
-                emit("result", value=work(cancel, emit))
-            except Exception as exc:
-                emit("error", error=str(exc))
+            with write:
+                try:
+                    emit("result", value=work(cancel, emit))
+                except Exception as exc:
+                    emit("error", error=str(exc))
 
         start_worker("wand-local-" + kind, execute)
 
@@ -52,6 +60,7 @@ class BackgroundTasks:
                 else:
                     self.job_detail.set(msg)
         elif event == "critical":
+            self.critical = payload["active"]
             if self.critical:
                 self.linked = False
                 self.runtime.reset()
@@ -93,13 +102,13 @@ class BackgroundTasks:
                 self.job_detail.set("已接收固件 · 切回原网络后检查，地址变化请点击查找魔杖。")
                 self.notice(self.job_detail.get())
                 if payload["value"].get("reconnected"):
-                    self.root.after(100, self._check)
+                    self._after_device(100, self._check)
             self.refresh()
             if self.page_name.get() == "模型与固件":
                 self.scan_library()
 
     def cancel_task(self):
-        if self.critical:
+        if self.critical or self.connection_epoch.lifetime.writing:
             return
         if self.busy:
             self._stop()

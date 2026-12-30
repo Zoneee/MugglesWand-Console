@@ -6,6 +6,7 @@ callers read the current state before offering another change.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import nullcontext
 import http.client
 import json
 import socket
@@ -71,6 +72,7 @@ class DeviceClient:
         self.retry_reads = retry_reads
         self.host, self.port = address(host)
         self.timeout = timeout
+        self.lifetime = None
 
     def request(self, method, path, payload=None):
         try:
@@ -95,6 +97,12 @@ class DeviceClient:
         })
 
     def _exchange(self, method, path, body, headers):
+        if self.lifetime:
+            self.lifetime.check()
+        with self.lifetime.write() if self.lifetime and method != "GET" else nullcontext():
+            return self._http_exchange(method, path, body, headers)
+
+    def _http_exchange(self, method, path, body, headers):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
         try:
             conn.request(method, path, body, headers)
@@ -228,7 +236,7 @@ def observe_logs(host, cancel: threading.Event, emit, *, port=8080):
                 emit("log", message=line)
 
 
-def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_timeout=3., finish_timeout=3., expected_id=None):
+def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_timeout=3., finish_timeout=3., expected_id=None, lifetime=None):
     """V4 purpose=view lease. User stop finishes; broken connections do not resume."""
     hostname, _ = address(host)
     frames = deque(maxlen=600)
@@ -239,10 +247,13 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
     session_id = stream_id = None
     failure = None
     started = False
+    if lifetime:
+        lifetime.check()
     with socket.create_connection((hostname, port), timeout=4) as connection:
         connection.settimeout(.2)
         def send(value):
-            connection.sendall((json.dumps(value, separators=(",", ":"))+"\n").encode())
+            with lifetime.write() if lifetime else nullcontext():
+                connection.sendall((json.dumps(value, separators=(",", ":"))+"\n").encode())
         def end_session(normal):
             operation = "finish" if normal else "abort"
             request_id = secrets.randbits(32) or 1
@@ -319,7 +330,7 @@ def observe_motion(host, cancel: threading.Event, emit, *, port=8081, sample_tim
             failure = exc
             raise
         finally:
-            if started:
+            if started and not (lifetime and lifetime.cancel.is_set()):
                 if failure is None and cancel.is_set():
                     end_session(True)
                 elif failure is not None:

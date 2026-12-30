@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from console.ui.components.controls import btn, block, line, table
-from console.storage.paths import BUNDLE, round_directory
+from console.storage.paths import BUNDLE
 from console.storage.io import atomic_json
 from console.firmware import upgrade_flow as flow
 from console.capture.smooth_preprocessing import validate_seconds
@@ -132,15 +132,20 @@ class Upgrade:
             self.action_box.configure(state="readonly")
 
     def scan_library(self):
-        directory = Path(self.directory.get()).expanduser()
+        try:
+            directory = self.session_path(self.directory.get())
+        except ValueError as error:
+            self.notice(str(error))
+            return
         self.upgrade_hint.set("正在核对本地模型和固件摘要…")
         self._scan_ticket += 1
         ticket = self._scan_ticket
         storage, mailbox = self.storage, self.center_queue
+        simulated = self.simulated
 
         def scan():
             try:
-                result = flow.inventory(directory, storage)
+                result = flow.inventory(directory, storage, include_history=not simulated)
             except Exception as exc:
                 result = exc
             mailbox.put(("scan", ticket, result))
@@ -236,15 +241,20 @@ class Upgrade:
             self._select_image(Path(path), known)
 
     def _select_image(self, path, known):
+        try:
+            path = self.session_path(path)
+        except ValueError as error:
+            self.notice(str(error))
+            return
         if not self.linked or self._runtime_blocked():
             self.notice("安装前先检查魔杖，处于 OTA 时使用继续上次升级")
             return
         self.job_action.set(flow.ACTIONS["file"])
         self._invalidate_job()
-        identity = self._wand_id
+        identity, storage = self._wand_id, self.storage
         self._device_job(
             "核对已有镜像",
-            lambda c: flow.file_job(path, flow.capture_device(c, identity), self.storage, known),
+            lambda c: flow.file_job(path, flow.capture_device(c, identity), storage, known),
             self._prepared,
         )
 
@@ -278,7 +288,7 @@ class Upgrade:
         action = next(k for k, v in flow.ACTIONS.items() if v == self.job_action.get())
         try:
             seconds = validate_seconds(self.seconds.get())
-            directory = round_directory(self.directory.get())
+            directory = self.sample_directory(self.directory.get())
             model = self.chosen if action == "history" else self.result_path
             assets = deepcopy(self._pov_library)
             ident = self._wand_id if self.linked else ""
@@ -294,9 +304,13 @@ class Upgrade:
             return
         self._invalidate_job()
 
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
+        storage = self.storage
+
         def work(cancel, emit):
-            target = flow.capture_device(self.client_factory(host), ident) if ident else None
-            return flow.build(target, action, directory, seconds, self.storage, assets, model, cancel, emit)
+            lifetime.check()
+            target = flow.capture_device(access.client(host, lifetime=lifetime), ident) if ident else None
+            return access.build_firmware(target, action, directory, seconds, storage, assets, model, cancel, emit)
 
         self.start_background("编译", work)
 
@@ -334,11 +348,11 @@ class Upgrade:
         if not job:
             return
         if not job.get("target"):
-            ident = self._wand_id
+            ident, storage = self._wand_id, self.storage
 
             def attach(c):
                 target = flow.capture_device(c, ident)
-                flow.file_job(job["file"], target, self.storage)
+                flow.file_job(job["file"], target, storage)
                 flow.preflight(job)
                 return dict(job, target=target)
 
@@ -365,12 +379,15 @@ class Upgrade:
         if not messagebox.askyesno("继续上次升级" if resume else "安装固件", message, parent=self.root):
             return
         host = self.host.get()
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
+        pending_file = self.pending_file
         self._log_cancel.set()
         self.wizard_running = True
         self.start_background(
             "安装",
-            lambda cancel, emit: flow.install(
-                job, self.client_factory(host), host, self.pending_file, cancel, emit, resume=resume
+            lambda cancel, emit: access.install_firmware(
+                job, access.client(host, lifetime=lifetime), host, pending_file, cancel, emit,
+                resume=resume, lifetime=lifetime,
             ),
         )
 

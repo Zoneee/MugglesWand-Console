@@ -5,6 +5,7 @@ proxies; no function changes the computer's Wi-Fi configuration.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import http.client
 import json
@@ -414,7 +415,7 @@ def _normal_identity(host, port, expected_id):
     return value
 
 
-def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.168.4.1", http_port=80, tcp_port=8080, *, preflight=None, expected_firmware_sha256=None, expected_device_id=None, expected_model_bundle=None, expected_pov_library=None, expected_bindings_revision=None, resume_ota_only=False):
+def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.168.4.1", http_port=80, tcp_port=8080, *, preflight=None, expected_firmware_sha256=None, expected_device_id=None, expected_model_bundle=None, expected_pov_library=None, expected_bindings_revision=None, resume_ota_only=False, write_guard=None):
     """Upload once.  Cancellation cannot interrupt the flash-critical section."""
     _cancelled(cancel)
     firmware_path = Path(firmware_path)
@@ -451,7 +452,9 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
         _cancelled(cancel)
         hostname, _ = _target(host, http_port)
         with socket.create_connection((hostname, tcp_port), timeout=NETWORK_TIMEOUT) as conn:
-            conn.sendall(b"ota\n")
+            with write_guard() if write_guard else nullcontext():
+                _cancelled(cancel)
+                conn.sendall(b"ota\n")
     _emit(emit, "phase", message="请将电脑连接到魔杖热点；程序正在等待 OTA 页面（可取消）……")
     deadline = time.monotonic() + OTA_WAIT_SECONDS
     while True:
@@ -506,6 +509,8 @@ def upload_firmware(host: str, firmware_path: Path, cancel, emit, ota_host="192.
     deadline = time.monotonic() + RECONNECT_SECONDS
     while time.monotonic() < deadline and not cancel.is_set():
         for candidate in dict.fromkeys((host, ready_host)):
+            if cancel.is_set():
+                break
             try:
                 if _root_mode(candidate, http_port) == "normal":
                     if expected_device_id is not None:

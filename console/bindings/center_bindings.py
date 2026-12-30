@@ -429,7 +429,9 @@ class BindingEditor:
             api = self._pov_api()
             library = self._pov_library
             device_generation = self._device_generation
-            roots = [Path(self.directory.get()).expanduser().resolve()/".gesture-trainer", DATA_ROOT]
+            roots = [self.session_path(self.directory.get()).resolve() / ".gesture-trainer"]
+            if not self.simulated:
+                roots.append(DATA_ROOT)
             def resolve():
                 try:
                     asset = self._find_preview_asset(api, library, roots, *key)
