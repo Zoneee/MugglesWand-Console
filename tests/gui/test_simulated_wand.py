@@ -7,6 +7,7 @@ from threading import Event
 from unittest.mock import patch
 
 from console.bindings.effects import FUNCTIONS
+from console.build_info import BuildInfo, VERSION
 from console.simulation.scenarios import FAULTS, SCENARIOS
 from tests.fixtures.center import CenterFixture
 
@@ -122,17 +123,19 @@ class SimulatedWandGUI(CenterFixture):
         self.assertTrue(app.runtime.tree.get_children())
         self.assertTrue(all(row["source"] == "simulation" for row in app.runtime.displayed.values()))
         exported = app.storage / "runtime.json"
-        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(exported)):
-            button(app.runtime.page, "导出日志…").invoke()
+        text_export = app.storage / "runtime.txt"
+        build = BuildInfo(VERSION, "2026-12-30", "a" * 40)
+        export = button(app.runtime.page, "导出日志…")
+        with patch("console.diagnostics.runtime_panel.get_build_info", return_value=build):
+            for path in (exported, text_export, real_file):
+                with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+                    export.invoke()
         data = json.loads(exported.read_text(encoding="utf-8"))
+        self.assertEqual(data["console_build"], build.as_dict())
         self.assertEqual(data["device_mode"], "simulation")
         self.assertTrue(any(row["code"] == "device_config" for row in data["events"]))
-        text_export = app.storage / "runtime.txt"
-        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(text_export)):
-            button(app.runtime.page, "导出日志…").invoke()
-        self.assertIn("模拟魔杖", text_export.read_text(encoding="utf-8").splitlines()[:3])
-        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(real_file)):
-            button(app.runtime.page, "导出日志…").invoke()
+        self.assertEqual(text_export.read_text(encoding="utf-8").splitlines()[:3],
+                         [f"Console：{build.display}", f"Console 提交：{build.commit}", "模拟魔杖"])
         self.assertIn("导出失败", app.runtime.note.get())
         self.assertEqual(real_file.read_text(encoding="utf-8"), "personal")
         panel.fault.set(FAULTS["network_loss"])
@@ -191,16 +194,10 @@ class SimulatedWandGUI(CenterFixture):
         self.assertTrue(app.save_button.instate(("disabled",)))
         self.assertEqual(app.preview["status"], "rejected")
         panel.recover_button.invoke()
-        retake_starts_recording = hasattr(app, "discard_button")
         app.retry_button.invoke()
-        if retake_starts_recording:
-            self.pump(lambda: app.manual_state == "recording")
-            self.assertTrue(app.begin_button.instate(("disabled",)))
-            self.assertTrue(app.end_button.instate(("!disabled",)))
-        else:
-            self.pump(lambda: app.manual_state == "ready")
-            self.assertTrue(app.begin_button.instate(("!disabled",)))
-            app.begin_button.invoke()
+        self.pump(lambda: app.manual_state == "recording")
+        self.assertTrue(app.begin_button.instate(("disabled",)))
+        self.assertTrue(app.end_button.instate(("!disabled",)))
         self.assertEqual(app.statuses[0].count, 0)
         self.pump(lambda: app.session and len(app.session.recording) >= 45)
         app.end_button.invoke()
