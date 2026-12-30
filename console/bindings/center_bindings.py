@@ -70,7 +70,7 @@ class BindingEditor:
         scroll.grid(row=0, column=1, sticky="ns")
         self.trigger_buttons = []
         for n in range(13):
-            button = tk.Button(self.binding_tree,text="▶ 触发",command=lambda i=n:self._perform("trigger",i),
+            button = tk.Button(self.binding_tree,text="▶ 触发",command=lambda i=n:self._perform("trigger",i,origin="row"),
                                bd=0,highlightthickness=0,relief="flat",fg="#1558ac",bg="#e4efff",
                                activebackground="#c3dbff",cursor="hand2",pady=0,padx=0)
             self.trigger_buttons.append(button)
@@ -214,11 +214,11 @@ class BindingEditor:
         self.play_saved = ttk.Button(
             foot,
             text="试播杖上手势",
-            command=lambda: self._perform("trigger", int(self.binding_gesture.get())),
+            command=lambda: self._perform("trigger", int(self.binding_gesture.get()), origin="bottom"),
         )
         self.play_saved.pack(side="left", padx=4)
         self.preview_device = ttk.Button(
-            foot, text="试播当前编辑", style="Primary.TButton", command=lambda: self._perform("preview")
+            foot, text="试播当前编辑", style="Primary.TButton", command=lambda: self._perform("preview", origin="bottom")
         )
         self.preview_device.pack(side="left", padx=4)
         ttk.Button(foot, text="查看本次执行日志", command=self.open_trigger).pack(side="right")

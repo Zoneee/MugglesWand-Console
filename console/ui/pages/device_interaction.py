@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 
 from console.diagnostics import runtime_log as runtime_log
+from console.diagnostics.hang_dialog import opening, stage
 from console.app.tasks import ConnectionEpoch, pending
 from console.device.device_client import address
 from console.bindings.effects import (FUNCTIONS, LIGHTS)
@@ -407,7 +408,7 @@ class DeviceInteraction:
         return bool(self.busy or self._device_job_active or self._finder or self.critical or self.closing
                     or self._view_thread is not None or self.network_panel.running or self.connection_mode=="ota")
 
-    def _execute_binding(self, operation, number=None):
+    def _execute_binding(self, operation, number=None, *, trace=None):
         if self._runtime_blocked():
             return
         info=self.runtime.info
@@ -427,16 +428,24 @@ class DeviceInteraction:
             if operation=="trigger" and self._bindings["bindings"][number]!=self._saved_rows[number]:
                 row=self._saved_rows[number]
                 title=FUNCTIONS[row["function"]["type"]]+" · "+LIGHTS[row["light"]["type"]]
-                if not messagebox.askyesno("执行杖上绑定",f"此行有尚未保存的修改。触发将执行杖上已保存的 {title}，继续吗？",parent=self.root):
-                    return
+                with opening(self.root, trace):
+                    if not messagebox.askyesno("执行杖上绑定",f"此行有尚未保存的修改。触发将执行杖上已保存的 {title}，继续吗？",parent=self.root):
+                        return
         except (ValueError,TypeError) as exc:
             self.effects_status.set(str(exc))
             return
         self._trigger_pending=number
         self.effects_status.set("正在核对设备、绑定版本并请求执行…")
+        if trace is not None:
+            trace.mark("device.queued")
         def work(client):
-            return runtime_log.execute(client,device,revision,operation,number,draft)
+            return runtime_log.execute(client,device,revision,operation,number,draft,trace=trace)
         def apply(reply):
+            with stage(trace, "device.apply"):
+                show_reply(reply)
+            if trace is not None:
+                trace.mark("trial.result")
+        def show_reply(reply):
             trigger=reply["trigger_id"]
             outcome=reply["outcome"]
             message=runtime_log.CODES.get(outcome,outcome)

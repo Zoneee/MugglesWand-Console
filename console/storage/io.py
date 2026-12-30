@@ -12,16 +12,17 @@ else:
 
 
 @contextmanager
-def file_lock(path: Path, *, exclusive: bool):
+def file_lock(path: Path, *, exclusive: bool, blocking: bool = True):
     with path.open("a+b" if exclusive else "rb") as handle:
         descriptor = handle.fileno()
         if os.name == "nt":
             # The CRT uses an exclusive byte lock for both readers and writers.
             # Lock byte zero even for existing empty round.lock files.
             handle.seek(0)
-            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
         else:
-            fcntl.flock(descriptor, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(descriptor, operation if blocking else operation | fcntl.LOCK_NB)
         try:
             yield
         finally:

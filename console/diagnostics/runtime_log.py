@@ -1,5 +1,6 @@
 """4.3 device protocol, history and display vocabulary. No implicit writes."""
 from collections import deque
+from contextlib import nullcontext
 import re
 import secrets
 
@@ -112,11 +113,12 @@ def status(client, expected=""):
     return result
 
 
-def execute(client, device, revision, operation, number=None, draft=None):
+def execute(client, device, revision, operation, number=None, draft=None, *, trace=None):
     """Consume a per-boot ticket exactly once. A lost reply is read back by nonce."""
     if not device or operation not in PATHS:
         raise DeviceError("请先核对魔杖身份")
-    before = status(client, device)
+    with trace.span("device.preflight") if trace else nullcontext():
+        before = status(client, device)
     if before["bindings_revision"] != revision:
         raise DeviceError(ERRORS["revision_conflict"])
     body = dict(device_id=device, boot_id=before["boot_id"], expected_revision=revision,
@@ -135,19 +137,27 @@ def execute(client, device, revision, operation, number=None, draft=None):
                 and isinstance(result.get("outcome"), str) and type(result.get("trigger_id")) is int)
 
     try:
-        reply = client.request("POST", PATHS[operation], body)
+        with trace.span("device.request", request_id=body["request_id"]) if trace else nullcontext():
+            reply = client.request("POST", PATHS[operation], body)
         if matches(reply) and reply.get("device_id") == device and reply.get("boot_id") == body["boot_id"]:
+            if trace:
+                trace.mark("device.receipt")
             return reply
     except DeviceError as exc:
         if exc.status and 400 <= exc.status < 500:
             reason = (exc.payload or {}).get("error")
             raise DeviceError(ERRORS.get(reason, str(exc))) from exc
     try:
-        after = status(client, device)
+        with trace.span("device.readback") if trace else nullcontext():
+            after = status(client, device)
         if after["boot_id"] == body["boot_id"] and matches(after.get("receipt")):
+            if trace:
+                trace.mark("device.readback_matched")
             return dict(after["receipt"], boot_id=after["boot_id"], device_id=device)
     except DeviceError:
         pass
+    if trace:
+        trace.mark("device.readback_unconfirmed")
     raise DeviceError("未确认实机操作结果，未重发。请查看运行日志，核对后再操作。")
 
 

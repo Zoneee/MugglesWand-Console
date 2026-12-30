@@ -58,6 +58,14 @@ try {
             $Alpha.package_fingerprint -ne $Manifest.package_fingerprint) {
             throw 'The simulator receipt does not match the accepted Windows build'
         }
+        $Hang = $Alpha.simulation.automatic_hang
+        if ($Hang.build -ne $Manifest.console_build.build_id -or
+            $Hang.no_f8_wait -ne 'passed' -or $Hang.f8_before -ne 'passed' -or
+            $Hang.f8_in_dialog -ne 'passed' -or $Hang.switch_focus -ne 'passed' -or
+            $Hang.blocked_before_input -ne 'passed' -or $Hang.tk_frames -lt 1 -or
+            $Hang.heartbeat_age_ms -lt 3000) {
+            throw 'Missing native Windows automatic hang evidence for the accepted build'
+        }
     }
     $Result.console_commit = $Manifest.console_commit
     $Result.package_fingerprint = $Manifest.package_fingerprint

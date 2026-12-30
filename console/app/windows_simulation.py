@@ -7,6 +7,7 @@ from pathlib import Path
 from time import monotonic
 from tkinter import filedialog, messagebox
 
+from console.app.windows_hang_acceptance import exercise as exercise_automatic_hang
 from console.bindings.effects import FUNCTIONS
 from console.simulation.scenarios import FAULTS, SCENARIOS
 
@@ -70,6 +71,7 @@ def exercise(app, profile, facts):
     yield "device overview and recovery", linked
     require(app.device_access.scenario == "no_device" and "76%" in app.headline.get(), "Wrong recovered device")
     overview = f8("魔杖总览")
+    yield from exercise_automatic_hang(app, facts)
 
     app.nav_buttons["魔杖设置"].invoke()
     app.recognition_switch.invoke()
