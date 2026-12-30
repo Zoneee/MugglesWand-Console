@@ -87,25 +87,39 @@ def observe_confirmation(root, window, *, trace=None):
         if still_open():
             trace.mark("confirm.first_dispatch")
 
+    def lost(event):
+        if event.widget is window:
+            set_focus(False)
+
     def still_open():
         try:
             return bool(window.winfo_exists())
         except tk.TclError:
             return False
 
-    def focus(_):
+    def focus(_event):
         # Checking after Tk moves focus avoids treating movement between
         # controls inside this Toplevel as deactivation of the window.
         root.after_idle(focus_changed)
 
+    def active(event):
+        if event.widget is window:
+            set_focus(True)
+
     def focus_changed():
-        nonlocal focused
         if not still_open():
+            return
+        if not window.winfo_viewable():
+            set_focus(False)
             return
         focused_path = str(root.tk.call("focus", "-displayof", window._w))
         now_focused = bool(focused_path) and (
             focused_path == window._w or focused_path.startswith(window._w + ".")
         )
+        set_focus(now_focused)
+
+    def set_focus(now_focused):
+        nonlocal focused
         if now_focused != focused:
             focused = now_focused
             trace.mark("confirm.focus_in" if focused else "confirm.focus_out")
@@ -131,6 +145,9 @@ def observe_confirmation(root, window, *, trace=None):
     window.bind("<Map>", mapped, add="+")
     window.bind("<FocusIn>", focus, add="+")
     window.bind("<FocusOut>", focus, add="+")
+    window.bind("<Activate>", active, add="+")
+    window.bind("<Deactivate>", lost, add="+")
+    window.bind("<Unmap>", lost, add="+")
     window.bind("<KeyPress>", input_received, add="+")
     window.bind("<ButtonPress>", input_received, add="+")
     window.bind("<<ConsoleConfirmGrabbed>>", observe_grab, add="+")

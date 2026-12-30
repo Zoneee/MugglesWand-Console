@@ -152,7 +152,7 @@ class AlphaGui(simulator.SimulatedWandGUI):
         span = frames[-1]["t_us"] - frames[0]["t_us"]
         self.assertTrue(3_000_000 < span <= 4_500_000, span)
         self.page("模型与固件")
-        self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._device_job_active)
+        self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._runtime_blocked())
         initial_boot = app.boot()
         app.demo_templates.invoke()
         self.pump(lambda: app.current_caps.get("simulation_template") and not app._device_job_active)

@@ -130,14 +130,17 @@ class HangDiagnosticsGUI(CenterFixture):
         self.assertFalse(app.hang.store.records())
 
     def test_wait_focus_and_three_entry_points_do_not_false_positive(self):
+        from console.app.windows_hang_acceptance import switch_test_window
+
         app = self.app
         other = tk.Toplevel(self.root)
         other.geometry("120x90+20+20")
+        other.withdraw()
         self.addCleanup(lambda: other.destroy() if self.root and other.winfo_exists() else None)
 
         def wait_and_switch(window, close):
             window.focus_force()
-            window.after(120, other.focus_force)
+            window.after(120, switch_test_window, window, other)
             window.after(round(HOLD * 1000), close)
 
         self.modal(app.trigger_buttons[0], wait_and_switch)

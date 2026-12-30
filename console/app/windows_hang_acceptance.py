@@ -1,4 +1,5 @@
 """Exercise #38 in the frozen Windows Console with a synthetic wand and profile."""
+import tkinter as tk
 from threading import Event
 
 from console.bindings.effects import LIGHTS, default_params
@@ -17,6 +18,15 @@ def _cancel_widget(window):
             return widget
         pending.extend(widget.winfo_children())
     raise AssertionError("Missing visible Cancel action in the binding confirmation")
+
+
+def switch_test_window(window, other):
+    """Switch real native windows without relying on desktop foreground permission."""
+    window.grab_release()
+    window.withdraw()
+    other.deiconify()
+    other.lift()
+    other.focus_force()
 
 
 def exercise(app, facts):
@@ -47,6 +57,8 @@ def exercise(app, facts):
             try:
                 state["during"] = store.has_reports()
                 cancel.invoke()
+                if "other" in state:
+                    state["other"].destroy()
             except Exception as error:
                 state["error"] = error
             state["done"] = True
@@ -65,8 +77,12 @@ def exercise(app, facts):
                 if case == "f8_in_dialog":
                     hotkey(cancel)
                 if case == "switch_focus":
-                    window.focus_force()
-                    root.after(120, app.global_host.focus_force)
+                    other = state["other"] = tk.Toplevel(root)
+                    other.withdraw()
+                    other.title("Alpha 验收窗口")
+                    other.geometry("240x110+20+20")
+                    cancel.focus_force()
+                    root.after(120, switch_test_window, window, other)
                 if case == "blocked_before_input":
                     # The Tk callback remains on this stack while the monitor
                     # independently captures and persists the report.

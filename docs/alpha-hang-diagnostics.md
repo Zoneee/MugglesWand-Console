@@ -23,5 +23,5 @@ Tk 每 200 ms 更新一次心跳，后台每 250 ms 检查一次。后台可正�
 
 - 在已解压的 Windows Alpha 上使用隔离用户目录并进入模拟。选择 02 的 0 十字，保留已保存的无功能、无灯效，将草稿改为「荧光闪烁」，色值 `#FFF4D6`、亮度 25%、2400 ms、灯珠 38–40。
 - 在行内发起试播，分别覆盖不按 F8、弹窗前按 F8、弹窗内按 F8 和切换窗口。等待至少 4 秒再取消。检查主窗继续响应、草稿仍在、取消没有发送执行请求。
-- Windows ZIP 的 `verified-alpha-feedback.json` 中，`simulation.automatic_hang` 记录真实 Windows/Tk 和冻结候选的四个对照，还会在确认框可见后、输入之前故意停住 Tk 3.8 秒，检查卡死期间已独立落盘。写入证据受同一发布脚本的构建标识核验约束。该验证使用模拟设备和合成数据。
+- Windows ZIP 的 `verified-alpha-feedback.json` 中，`simulation.automatic_hang` 记录真实 Windows/Tk 和冻结候选的四个对照。自动化切窗主动释放抓取、隐藏确认窗并激活独立窗口，以便重复观察 Windows 失活事件。验收还会在确认框可见后、输入之前故意停住 Tk 3.8 秒，检查卡死期间已独立落盘。写入证据受同一发布脚本的构建标识核验约束。该验证使用模拟设备和合成数据。
 - 本地 Xvfb 回归用 `python -m unittest -v tests.gui.test_hang_diagnostics tests.unit.test_hang_reports`。专项用例有慢取景、手动文件锁竞争、后台慢设备、异常退出后重新读取、脱敏与容量对照。原 Alpha 可用同一个 `test_no_f8_stall_before_first_input_recovers_and_exports` 观察到重现了受控阻塞，但目录中没有自动报告。
