@@ -54,6 +54,17 @@ try {
     $Result.console_commit = $Manifest.console_commit
     $Result.package_fingerprint = $Manifest.package_fingerprint
     $Result.package_layout = $Manifest.layout
+    $Result.windows_file_versions = @{}
+    foreach ($Name in @('MugglesWand-Console.exe', 'program/MugglesWand-Console.exe')) {
+        $Properties = (Get-Item -LiteralPath (Join-Path $Bundle $Name)).VersionInfo
+        $Result.windows_file_versions[$Name] = @{
+            product_version = $Properties.ProductVersion
+            file_version = $Properties.FileVersion
+            numeric_version = @($Properties.FileMajorPart, $Properties.FileMinorPart,
+                $Properties.FileBuildPart, $Properties.FilePrivatePart)
+            prerelease = $Properties.IsPreRelease
+        }
+    }
     $Result.assets = @{}
     foreach ($Item in @($Zip, $Training)) {
         $Result.assets[[IO.Path]::GetFileName($Item)] = @{

@@ -373,20 +373,23 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     # The test controller imports the extracted client and capture modules.
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
+    from console.build_info import BUNDLE_MANIFEST, BuildInfo
     from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
     from console.models.model_package import validate_model_package
-    from console.training.training_runtime import TrainingAsset, MANIFEST, component_root, prepare_training
+    from console.training.training_runtime import component_root, prepare_training, selected_asset
     from console.storage.io import atomic_json
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     from model_install_probe import exercise_protocol
 
     user = windows_ui()
     missing_runtime_guide(user, missing_launcher)
-    asset = TrainingAsset.read(bundle / MANIFEST)
+    build = BuildInfo.from_dict(json.loads((bundle / BUNDLE_MANIFEST).read_bytes())["console_build"])
+    asset = selected_asset(bundle)
     open_offline_manual(USER_GUIDE, browser, report.parent / "manual-browser-profile")
     cache = app_data() / "training"
     installed = component_root(asset, cache)
     window_map = app_data() / "windows-ci-window.json"
+    runtime_log = window_map.with_name("windows-ci-runtime-log.json")
     click_file = window_map.with_name("windows-ci-click.txt")
     directory = DATA_ROOT / "train-v3-smooth"
     seed_samples(directory)
@@ -417,9 +420,16 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
         pending.replace(click_file)
         wait_for(f"{control} reached the Tk window", lambda: not click_file.exists())
 
+    def exported_runtime_log():
+        try:
+            return json.loads(runtime_log.read_bytes())
+        except (OSError, ValueError):
+            return None
+
     @contextmanager
     def gui(port, trial_port=""):
         window_map.unlink(missing_ok=True)
+        runtime_log.unlink(missing_ok=True)
         click_file.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
                    MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port),
@@ -428,6 +438,12 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             first = None
             try:
                 first = wait_for("the extracted Console window", observe(page="魔杖总览"))
+                if first["window_title"] != f"魔杖控制中心 · {build.display}":
+                    raise RuntimeError("The extracted Console window title differs from its build")
+                click("export-build-log")
+                exported = wait_for("exported runtime log", exported_runtime_log)
+                if exported["console_build"] != build.as_dict():
+                    raise RuntimeError("The extracted Console report differs from its build")
                 modules = loaded_gui_modules(shell, first["pid"])
                 check_system_runtime(modules)
                 print(json.dumps({"console_system_modules": modules}), flush=True)
@@ -550,12 +566,12 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     protocol = exercise_protocol(result)
     print(json.dumps({"model_install_probe": protocol}), flush=True)
     atomic_json(report, {
-        **dict.fromkeys(("gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
+        **dict.fromkeys(("gui", "build_identity", "system_runtime", "simulated_missing_runtime", "interrupted_download",
                          "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
                          "offline_restart", "offline_training", "offline_inference",
                          "gui_preview", "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
-        "trial_finish": trial_finish,
+        "trial_finish": trial_finish, "console_build": build.as_dict(),
     })
 
 

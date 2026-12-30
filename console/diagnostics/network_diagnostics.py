@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 
+from console.build_info import get_build_info
 from console.device.device_client import DeviceClient, DeviceError, UnsupportedDevice, address
 from console.platform.network import windows_gateway, windows_ping
 
@@ -132,7 +133,9 @@ def export_report(path, data):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".network-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(dict(tool="4.3", exported_at=stamp(), **data), output, ensure_ascii=False, indent=2)
+            build = get_build_info()
+            json.dump(dict(data, tool=build.version, exported_at=stamp(), console_build=build.as_dict()),
+                      output, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):

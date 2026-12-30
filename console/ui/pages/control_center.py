@@ -2,6 +2,7 @@
 
 from console.app.background import BackgroundTasks
 from console.app.tasks import pending, submit_result
+from console.build_info import get_build_info
 from console.device import probe
 from console.device.identity import inspect_device
 from console.device.session import Features
@@ -35,7 +36,6 @@ PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "
 BG = "#f1f5f9"
 INK = "#152c49"
 BLUE = "#225bd2"
-VERSION = "4.4.1"
 
 
 class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTasks, DeviceInteraction):
@@ -76,7 +76,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.return_to_gesture = None
         self.restore_selection = None
         self.root = root
-        root.title(f"魔杖控制中心 · {VERSION}")
+        root.title(f"魔杖控制中心 · {get_build_info().display}")
         root.geometry("1440x980")
         root.minsize(1150, 850)
         root.configure(background=BG)
@@ -137,7 +137,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             anchor="w", padx=18, pady=(17, 0)
         )
         tk.Label(
-            rail, text=f"控制中心   /   {VERSION}", font=("Noto Sans CJK SC", 10), bg=INK, fg="#92bbf9"
+            rail, text=get_build_info().version, font=("Noto Sans CJK SC", 10), bg=INK, fg="#92bbf9"
         ).pack(anchor="w", padx=20, pady=(2, 21))
         for i, name in enumerate(PAGES):
             b = tk.Button(
@@ -157,7 +157,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             )
             b.pack(fill="x", pady=2, padx=7)
             self.nav_buttons[name] = b
-        for title, cmd in (("使用帮助", self._help), ("网页控制台  ↗", self.open_web)):
+        for title, cmd in (("关于", self._about), ("使用帮助", self._help), ("网页控制台  ↗", self.open_web)):
             tk.Button(
                 rail,
                 text=title,
@@ -326,6 +326,13 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
     def _help(self):
         if not dialogs.open_manual(USER_GUIDE):
             self._help_summary()
+
+    def _about(self):
+        info = get_build_info()
+        lines = [f"Console 版本：{info.version}", f"构建：{info.display}"]
+        if info.commit:
+            lines.extend((f"构建日期（UTC）：{info.build_date}", f"Console 提交：{info.commit}"))
+        self.report("关于魔杖控制中心", "\n".join(lines))
 
     def report(self, title, text, confirm=False):
         return dialogs.report(self.root, title, text, confirm)

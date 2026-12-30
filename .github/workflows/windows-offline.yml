@@ -72,6 +72,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 65
+    outputs:
+      candidate-artifact: ${{ steps.build.outputs.candidate-artifact }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,28 +87,33 @@ jobs:
           python -m pip --isolated install --index-url https://pypi.org/simple
           --require-hashes --only-binary=:all: -r release/windows-gui-requirements.txt
       - name: Build the locked Console and training ZIPs
+        id: build
         shell: pwsh
-        run: python release/build_windows.py --output dist --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+        run: |
+          python release/build_windows.py --output dist --github-output "$env:GITHUB_OUTPUT" --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+          "candidate-artifact=offline-windows-$($env:CANDIDATE_SHA)-$($env:GITHUB_RUN_ATTEMPT)" >> $env:GITHUB_OUTPUT
       - name: Accept the exact pair on an isolated Windows profile
         shell: pwsh
         run: >-
-          release/test_windows_zip.ps1 -Zip dist/MugglesWand-Console-windows-x64.zip
-          -Training dist/MugglesWand-Training-windows-x64.zip -Receipt dist/verified-windows.json
+          release/test_windows_zip.ps1 -Zip "dist/$env:CONSOLE_ZIP"
+          -Training "dist/$env:TRAINING_ZIP" -Receipt dist/verified-windows.json
           -MissingLauncher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+        env:
+          CONSOLE_ZIP: ${{ steps.build.outputs.console-archive }}
+          TRAINING_ZIP: ${{ steps.build.outputs.training-archive }}
       - name: Verify the Windows software receipt and ZIPs
         shell: pwsh
         run: python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA"
       - uses: actions/upload-artifact@v4
         if: needs.merged-main.result == 'success' && needs.merged-main.outputs.pull-request != ''
         with:
-          name: offline-windows-${{ env.CANDIDATE_SHA }}
+          name: ${{ steps.build.outputs.candidate-artifact }}
           path: |
-            dist/MugglesWand-Console-windows-x64.zip
-            dist/MugglesWand-Training-windows-x64.zip
+            dist/${{ steps.build.outputs.console-archive }}
+            dist/${{ steps.build.outputs.training-archive }}
             dist/verified-windows.json
           if-no-files-found: error
           compression-level: 0
-          overwrite: true
 
   publish:
     needs: [merged-main, tests, windows-zip]
@@ -125,7 +132,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: offline-windows-${{ env.CANDIDATE_SHA }}
+          name: ${{ needs.windows-zip.outputs.candidate-artifact }}
           path: candidate
       - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --publish
         env:

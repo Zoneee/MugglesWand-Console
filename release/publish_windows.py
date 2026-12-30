@@ -11,17 +11,18 @@ from pathlib import Path
 import subprocess
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from build_windows import (ARCHIVE, ASSET, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
-                           TrainingAsset, asset_url, audit_package, git, is_digest, package_fingerprint,
-                           read, sha)
+from build_windows import (BUNDLE_MANIFEST, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
+                           TrainingAsset, asset_url, audit_package, candidate_build, git, is_digest,
+                           package_fingerprint, read, sha)
+from console.build_info import version_order
 from merged_main import REPOSITORY, merged_pull_request, require_main_push
 
 WINDOWS_CHECKS = (
-    "gui", "system_runtime", "simulated_missing_runtime", "interrupted_download",
+    "gui", "build_identity", "system_runtime", "simulated_missing_runtime", "interrupted_download",
     "bad_digest", "cancelled_download", "parallel_preparation", "first_click",
     "offline_restart", "offline_training", "offline_inference", "gui_preview", "offline_manual", "model_protocol",
 )
@@ -31,15 +32,27 @@ RETRY_DELAYS = (2, 5, 10)
 FIRMWARE_REPOSITORY = "Zoneee/MugglesWand-src"
 FIRMWARE_TAG = "console-model-install-v1-f644da2"
 FIRMWARE_ASSET = "firmware.bin"
+WINDOWS_PROGRAMS = ("MugglesWand-Console.exe", "program/MugglesWand-Console.exe")
+
+
+def verified_file_versions(info, versions):
+    expected = dict(product_version=info.version, file_version=info.build_id,
+                    numeric_version=list(version_order(info.version)), prerelease=info.prerelease)
+    if (not isinstance(versions, dict) or set(versions) != set(WINDOWS_PROGRAMS)
+            or any(not isinstance(record, dict) or type(record.get("prerelease")) is not bool
+                   or record != expected for record in versions.values())):
+        raise ValueError("Windows executable properties differ from the candidate build")
 
 
 def validated_candidate(folder, commit):
     if not is_digest(commit, 40) or git("rev-parse", "HEAD") != commit:
         raise ValueError("Release commit differs from the checked-out candidate")
+    info = candidate_build(commit)
+    console_name, training_name = info.archive("Console"), info.archive("Training")
     receipt = read(folder / "verified-windows.json")
     fingerprint = package_fingerprint()
     assets = {}
-    for name in (ARCHIVE, ASSET):
+    for name in (console_name, training_name):
         path = folder / name
         size, digest = path.stat().st_size, sha(path)
         if not 0 < size < MAX_BYTES or receipt.get("assets", {}).get(name) != {
@@ -49,8 +62,10 @@ def validated_candidate(folder, commit):
 
     trial_finish = receipt.get("trial_finish")
     if (receipt.get("console_commit") != commit
+            or receipt.get("console_build") != info.as_dict()
             or receipt.get("package_fingerprint") != fingerprint
             or receipt.get("package_layout") != PACKAGE_LAYOUT
+            or set(receipt["assets"]) != set(assets)
             or any(receipt.get(check) != "passed" for check in WINDOWS_CHECKS)
             or not isinstance(trial_finish, dict)
             or not is_digest(trial_finish.get("trial_id"), 32)
@@ -60,20 +75,23 @@ def validated_candidate(folder, commit):
             or receipt.get("protocol_evidence", {}).get("model_install_version") != 1
             or not is_digest(receipt.get("model_bundle_sha256"))):
         raise ValueError("Windows receipt failed release validation")
-    audit_package(folder / ARCHIVE)
-    audit_package(folder / ASSET, training=True)
-    with ZipFile(folder / ARCHIVE) as console, ZipFile(folder / ASSET) as training:
-        provenance = json.loads(console.read("BUNDLE.json"))
+    verified_file_versions(info, receipt.get("windows_file_versions"))
+    audit_package(folder / console_name)
+    audit_package(folder / training_name, training=True)
+    with ZipFile(folder / console_name) as console, ZipFile(folder / training_name) as training:
+        provenance = json.loads(console.read(BUNDLE_MANIFEST))
         if provenance.get("test_only") is not False:
             raise ValueError("An internal rehearsal ZIP cannot be published")
         if (provenance.get("console_commit") != commit
+                or provenance.get("console_build") != info.as_dict()
                 or provenance.get("package_fingerprint") != fingerprint
                 or provenance.get("layout") != PACKAGE_LAYOUT):
             raise ValueError("Console ZIP provenance differs from the tested checkout")
         component = json.loads(training.read(COMPONENT))
         pin = json.loads(console.read(MANIFEST))
         python = read(RELEASE / "windows-inputs.json")["python"]
-        expected = TrainingAsset(commit, asset_url(commit), assets[ASSET]["bytes"], assets[ASSET]["sha256"],
+        expected = TrainingAsset(commit, asset_url(commit, info), assets[training_name]["bytes"],
+                                 assets[training_name]["sha256"],
                                  sum(entry.file_size for entry in training.infolist()), python["version"])
         if asdict(expected) != pin or component != expected.metadata():
             raise ValueError("Training ZIP and embedded Console pin disagree")
@@ -88,7 +106,7 @@ def validated_candidate(folder, commit):
             if (dict(pinned, path=None) != dict(source, path=None)
                     or sha256(training.read("licenses/" + pinned["path"])).hexdigest() != source["sha256"]):
                 raise ValueError(f"Training ZIP is missing the pinned license for {name}")
-    return assets
+    return info, assets
 
 
 def report(message):
@@ -196,9 +214,11 @@ def upload_base(record, repo, id_, phase):
     return template.removesuffix("{?name,label}")
 
 
-def verified_release(release, commit, tag, assets, *, complete=True):
-    if release.get("tag_name") != tag or release.get("target_commitish") != commit:
+def verified_release(release, info, assets, *, complete=True):
+    if release.get("tag_name") != info.release_tag or release.get("target_commitish") != info.commit:
         raise ValueError("Release targets a different tag or commit")
+    if release.get("name") != info.release_title or release.get("prerelease") is not info.prerelease:
+        raise ValueError("Release title or prerelease state differs from the candidate build")
     if not isinstance(release.get("assets"), list):
         raise ValueError("Release has an invalid asset list")
     found = set()
@@ -221,7 +241,7 @@ def verify_asset(asset, name, expected):
         raise ValueError(f"Uploaded asset does not match the tested candidate: {name}")
 
 
-def verify_record(record, repo, id_, commit, tag, assets, phase, *, draft=None, complete=False):
+def verify_record(record, repo, id_, info, assets, phase, *, draft=None, complete=False):
     if release_id(record, phase) != id_:
         raise ValueError(f"{phase}: response ID does not match release ID {id_}")
     if type(record.get("draft")) is not bool or (draft is not None and record["draft"] is not draft):
@@ -229,29 +249,31 @@ def verify_record(record, repo, id_, commit, tag, assets, phase, *, draft=None, 
     if record["draft"]:
         upload_base(record, repo, id_, phase)
     try:
-        verified_release(record, commit, tag, assets, complete=complete or not record["draft"])
+        verified_release(record, info, assets, complete=complete or not record["draft"])
     except ValueError as error:
         raise ValueError(f"{phase}, release ID {id_}: {error}") from None
     return record
 
 
-def read_release(repo, id_, commit, tag, assets, phase, *, draft=None, complete=False,
+def read_release(repo, id_, info, assets, phase, *, draft=None, complete=False,
                  ready=lambda record: True):
     def lookup():
         record = release_request(phase, f"{API}/repos/{repo}/releases/{id_}")
-        return verify_record(record, repo, id_, commit, tag, assets, phase, draft=draft, complete=complete)
+        return verify_record(record, repo, id_, info, assets, phase, draft=draft, complete=complete)
 
     return poll_release(phase, lookup, ready, retry_404=True)
 
 
-def create_draft(repo, commit, tag, assets, number):
+def create_draft(repo, info, assets, number):
+    commit, tag = info.commit, info.release_tag
     run = os.environ["GITHUB_RUN_ID"]
     phase = f"Create draft for {tag}"
     firmware_releases = f"https://github.com/{FIRMWARE_REPOSITORY}/releases"
-    body = (f"Windows x64 Console for [commit {commit}](https://github.com/{repo}/commit/{commit}) "
+    body = (f"Windows x64 Console `{info.version}`, build `{info.build_id}` ({info.build_date} UTC). "
+            f"[Console commit {commit}](https://github.com/{repo}/commit/{commit}) "
             f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
             f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
-            f"Download {ARCHIVE} and open "
+            f"Download {info.archive('Console')} and open "
             "MugglesWand-Console.exe. The first training downloads the matching CPU component. "
             "Later training can run offline. The x64 Visual C++ runtime is installed separately.\n\n"
             + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
@@ -267,7 +289,7 @@ def create_draft(repo, commit, tag, assets, number):
     try:
         record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload={
             "tag_name": tag, "target_commitish": commit, "draft": True,
-            "name": f"MugglesWand Console Windows ({commit[:12]})", "body": body,
+            "name": info.release_title, "prerelease": info.prerelease, "body": body,
         })
     except ReleaseRequestError as error:
         if not (error.transient or error.status in (409, 422)):
@@ -278,11 +300,11 @@ def create_draft(repo, commit, tag, assets, number):
             raise ValueError(f"{error}. Draft creation unconfirmed after discovery retries.") from None
         return release_id(record, phase), None
     id_ = release_id(record, phase)
-    verify_record(record, repo, id_, commit, tag, assets, phase, draft=True)
+    verify_record(record, repo, id_, info, assets, phase, draft=True)
     return id_, True
 
 
-def upload_asset(repo, record, commit, tag, folder, assets, name):
+def upload_asset(repo, record, info, folder, assets, name):
     id_ = record["id"]
     phase = f"Upload {name} to release ID {id_}"
     for attempt in range(2):
@@ -298,7 +320,7 @@ def upload_asset(repo, record, commit, tag, folder, assets, name):
         else:
             verify_asset(uploaded, name, assets[name])
         record = read_release(
-            repo, id_, commit, tag, assets, f"Read back {name} on release ID {id_}", draft=True,
+            repo, id_, info, assets, f"Read back {name} on release ID {id_}", draft=True,
             ready=lambda result: any(asset["name"] == name for asset in result["assets"]))
         if any(asset["name"] == name for asset in record["assets"]):
             return record
@@ -316,9 +338,10 @@ def verify_tag(repo, tag, commit, *, required=False):
         raise ValueError("Existing release tag is missing or resolves to a different commit")
 
 
-def publish(repo, commit, folder, assets):
+def publish(repo, info, folder, assets):
     if repo != REPOSITORY:
         raise ValueError("Unexpected publication repository")
+    commit, tag = info.commit, info.release_tag
     require_main_push(commit)
     number = merged_pull_request(commit)
     if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
@@ -328,38 +351,38 @@ def publish(repo, commit, folder, assets):
     if (comparison.get("status") not in ("identical", "ahead")
             or comparison.get("merge_base_commit", {}).get("sha") != commit):
         raise ValueError("The exact merge commit must be on main")
-    tag = f"windows-{commit}"
     verify_tag(repo, tag, commit)
     discovered = poll_release(f"Discover {tag}", lambda: release_record(repo, tag))
     if discovered is None:
-        id_, expected_draft = create_draft(repo, commit, tag, assets, number)
+        id_, expected_draft = create_draft(repo, info, assets, number)
     else:
         id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
-    release = read_release(repo, id_, commit, tag, assets, f"Read {tag} by release ID {id_}", draft=expected_draft)
+    release = read_release(repo, id_, info, assets, f"Read {tag} by release ID {id_}", draft=expected_draft)
     print(f"Verified release ID {id_} for {tag} (draft={release['draft']}).", flush=True)
     if release["draft"]:
         for name in assets:
             if all(asset["name"] != name for asset in release["assets"]):
-                release = upload_asset(repo, release, commit, tag, folder, assets, name)
+                release = upload_asset(repo, release, info, folder, assets, name)
         phase = f"Publish release ID {id_}"
-        verify_record(release, repo, id_, commit, tag, assets, phase, draft=True, complete=True)
+        verify_record(release, repo, id_, info, assets, phase, draft=True, complete=True)
         verify_tag(repo, tag, commit)
         try:
             public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
-                                     payload={"draft": False})
+                                     payload={"draft": False, "make_latest": "false" if info.prerelease else "true"})
         except ReleaseRequestError as error:
             if not error.transient:
                 raise
             print(f"{error}. Checking publication by ID.", flush=True)
         else:
-            verify_record(public, repo, id_, commit, tag, assets, phase, draft=False)
+            verify_record(public, repo, id_, info, assets, phase, draft=False)
         release = read_release(
-            repo, id_, commit, tag, assets, f"Read back publication of release ID {id_}",
+            repo, id_, info, assets, f"Read back publication of release ID {id_}",
             complete=True, ready=lambda record: not record["draft"])
         if release["draft"]:
             raise ValueError(f"{phase}: still a draft after readback retries")
     verify_tag(repo, tag, commit, required=True)
-    if release.get("html_url") != f"https://github.com/{repo}/releases/tag/{tag}":
+    url = release.get("html_url")
+    if not isinstance(url, str) or unquote(url) != f"https://github.com/{repo}/releases/tag/{tag}":
         raise ValueError(f"Public release ID {id_} returned an unexpected release URL")
     return release["html_url"]
 
@@ -371,13 +394,13 @@ def main():
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     try:
-        assets = validated_candidate(args.candidate, args.commit)
-        report(f"## Windows software acceptance passed\n\nConsole commit `{args.commit}`.\n\n"
+        info, assets = validated_candidate(args.candidate, args.commit)
+        report(f"## Windows software acceptance passed\n\nConsole `{info.build_id}` from `{info.commit}`.\n\n"
                + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
                             for name, asset in assets.items())
                + "\n\nModel protocol tested on loopback. Physical hardware is unverified.")
         if args.publish:
-            url = publish(os.environ["GITHUB_REPOSITORY"], args.commit, args.candidate, assets)
+            url = publish(os.environ["GITHUB_REPOSITORY"], info, args.candidate, assets)
             report(f"Verified public release: {url}")
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Windows release blocked: {error}\n")
