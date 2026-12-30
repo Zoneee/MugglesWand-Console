@@ -15,7 +15,7 @@ ERRORS = {"wrong_device": "魔杖身份已变化，请重新查找。",
           "busy_or_stop_failed": "设备忙或停止指令排队失败，请查看运行日志。",
           "unknown_pov_asset": "杖上没有该光绘，请先制作并上传含此图案的固件。",
           "stale_request": "设备重启或操作序号已变化，已阻止重复执行。"}
-SOURCES = dict(model="真实手势", tool="工具触发", preview="编辑试播", console="控制台", sweep="光绘挥动",
+SOURCES = dict(model="真实手势", simulation="模拟手势", tool="工具触发", preview="编辑试播", console="控制台", sweep="光绘挥动",
                button="实体按钮", system="系统")
 CATEGORIES = dict(system="系统", power="电源", network="网络", console="控制台", ble="蓝牙",
                   espnow="ESP-NOW", mqtt="Home Assistant", imu="运动传感器", segment="手势截取",

@@ -219,7 +219,7 @@ class RuntimePanel:
                        "cancelled":"已取消","replaced":"被覆盖","play_failed":"播放失败"}.get(r["code"])
                 if badge:
                     self.app._recent_action=(r["gesture"],badge,time.monotonic()+1.8)
-                self.app.effects_status.set(f"实机 #{trigger} · {log.label(r)} · {log.fields(r)[-1]}  ｜  查看触发记录可核对功能结果")
+                self.app.effects_status.set(f"{'模拟' if self.app.simulated else '实机'} #{trigger} · {log.label(r)} · {log.fields(r)[-1]}  ｜  查看触发记录可核对功能结果")
             if active and active.get("trigger_id")==trigger and info["phase"] not in ("illumination","indicator"):
                 self.until=time.monotonic()+2
             elif time.monotonic()>self.until:
@@ -302,17 +302,20 @@ class RuntimePanel:
         rows = list(self.feed.rows)
         build = get_build_info()
         report = dict(exported=datetime.datetime.now().astimezone().isoformat(), status=self.info,
-                      gaps=self.feed.gaps, events=rows, console_build=build.as_dict())
+                      gaps=self.feed.gaps, events=rows, console_build=build.as_dict(),
+                      device_mode=self.app.device_mode)
         if path.suffix.lower() == ".txt":
             lines = [f"Console：{build.display}"]
             if build.commit:
                 lines.append(f"Console 提交：{build.commit}")
+            if self.app.simulated:
+                lines.append("模拟魔杖")
             lines.extend(f"{r['device_id']} {r['boot_id']}:{r['seq']}  " + "  ".join(log.fields(r)) for r in rows)
             content = "\n".join(lines)
         else:
             content = json.dumps(report, ensure_ascii=False, indent=2)
         try:
-            self.app.session_path(Path(path)).write_text(content,encoding="utf-8")
+            self.app.session_path(path).write_text(content, encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
         except (OSError, ValueError) as exc:
             self.note.set(f"导出失败 · {exc}")

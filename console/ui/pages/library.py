@@ -615,6 +615,11 @@ class Library:
             options = self._pov_options()
             source = self._draft_source
             text, font = self.pov_text.get(), self.pov_font.get().strip() or None
+            if self.simulated:
+                if source[0] == "image":
+                    source = ("image", self.session_path(source[1]))
+                if font:
+                    font = self.session_path(font)
             api = self._pov_api()
         except (ValueError, OSError) as exc:
             self._draft_pending = False

@@ -337,7 +337,8 @@ class TrainingCapture:
             self.train_button.configure(state="normal" if not self.busy and not problem else "disabled")
             self.upload_button.configure(state="normal" if not self.busy and self.result_path else "disabled")
             diagnostic, _ = diagnostic_info if not live else (self.diagnostic_path, "")
-            self.trial_button.configure(state="normal" if not self.busy and self.capabilities and (self.diagnostic_path or diagnostic) else "disabled")
+            self.trial_button.configure(state="normal" if not self.busy and self.capabilities and (self.diagnostic_path or diagnostic or
+                                             getattr(self.device_access, "demo_trial", False)) else "disabled")
             self.restore_button.configure(state="disabled" if self.busy else "normal")
             self.archive_button.configure(state="disabled" if self.busy else "normal")
             self.recover_button.configure(state="disabled" if self.busy else "normal")
@@ -356,7 +357,9 @@ class TrainingCapture:
                 button.configure(state="disabled")
         for control in self.settings_controls:
             control.configure(state="disabled" if self.busy else "readonly" if control is self.mode_combo else "normal")
-        self.model_choice.configure(state="disabled" if self.busy else "normal")
+        demo_trial = getattr(self.device_access, "demo_trial", False)
+        self.model_choice.configure(state="disabled" if self.busy or demo_trial else "normal")
+        self.model_choice.disabled_reason = "模拟试练使用预设分类结果。" if demo_trial else ""
         self._update_counter()
         self._manual_buttons()
 
@@ -493,6 +496,8 @@ class TrainingCapture:
                  "single": single_label}.get(status, status)
         if record.get("diagnostic_error"):
             label = "电脑诊断未完成，请查看详情"
+        if record.get("model", {}).get("simulated"):
+            label = "模拟试练 · " + label
         self.phase.set(label)
         self.feedback_label.configure(style="Success.TLabel" if automatic.get("success") else "Error.TLabel"
                                       if label == "错误触发模拟" or status == "invalid" else "Warning.TLabel")
@@ -837,7 +842,7 @@ class TrainingCapture:
                 self.feedback.set(payload["message"])
                 self.feedback_label.configure(style="Error.TLabel" if kind == "error" else "CardMuted.TLabel"
                                               if source == "stream" else "Success.TLabel" if kind == "success" else "Warning.TLabel")
-                if self.sound_enabled.get() and source != "stream":
+                if self.sound_enabled.get() and source != "stream" and not self.simulated:
                     self.sound.play(kind)
             elif event == "saved":
                 from types import SimpleNamespace

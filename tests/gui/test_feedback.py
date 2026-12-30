@@ -201,6 +201,16 @@ class FeedbackGui(CenterFixture):
             expected = "已核实连接" if scenario in {"home", "hotspot"} else "未连接"
             self.assertEqual(row["context"]["connection"], expected)
             snapshots.append(row)
+            if scenario == "no_device":
+                panel.recover_button.invoke()
+                app.find_button.invoke()
+                self.pump(lambda: app.linked and not app._device_job_active and not app._check_state_pending)
+                recovered = self.hotkey(app.global_host)
+                self.assertEqual(recovered["context"]["device_mode"], "simulation")
+                self.assertEqual(recovered["context"]["scenario"], scenario)
+                self.assertEqual(recovered["context"]["connection"], "已核实连接")
+                self.assertEqual(self.store.records()[-2], row)
+                snapshots.append(recovered)
 
         app.device_mode_button.invoke()
         self.pump(lambda: not app.simulated and not app.linked)

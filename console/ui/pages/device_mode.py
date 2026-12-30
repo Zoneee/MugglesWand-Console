@@ -1,6 +1,7 @@
 """The top device selector and retirement of work owned by the old session."""
 
 from pathlib import Path
+import shutil
 from queue import Queue
 from tempfile import TemporaryDirectory
 import tkinter as tk
@@ -8,6 +9,8 @@ from tkinter import ttk
 
 from console.storage.paths import round_directory
 from console.device.access import RealDeviceAccess
+from console.device.device_client import DeviceError
+from console.ui.pages.simulation_panel import SimulationPanel
 from console.diagnostics.network_diagnostics import NetworkHistory
 from console.diagnostics.runtime_log import Feed
 
@@ -18,6 +21,7 @@ class DeviceMode:
         self._simulation_factory = simulation_factory
         self._simulation_access = self._simulation_area = None
         self._switching_device = False
+        self.simulation_panel = None
         self._bound_host = self.host.get()
 
     @property
@@ -33,6 +37,66 @@ class DeviceMode:
         ttk.Label(parent, textvariable=self.device_mode_label, style="Blue.TLabel").pack(side="left", padx=(14, 4))
         self.device_mode_button = ttk.Button(parent, text="切换到模拟", command=self._switch_device_mode)
         self.device_mode_button.pack(side="left")
+        self.simulation_button = ttk.Button(parent, text="模拟面板", command=self._open_simulation)
+
+    def _open_simulation(self):
+        if not self.simulated or not hasattr(self.device_access, "load_scenario"):
+            return
+        if self.simulation_panel is None or not self.simulation_panel.winfo_exists():
+            self.simulation_panel = SimulationPanel(self)
+        else:
+            self.simulation_panel.lift()
+
+    def _simulation_idle(self):
+        reason = self._mode_switch_problem()
+        if reason or self.busy or self.background or self._device_job_active or self._finder or self._view_thread:
+            raise DeviceError(reason or "请先结束当前任务，再修改模拟场景。")
+
+    def _simulation_disconnect(self, reason):
+        if self.connection_epoch.lifetime.writing:
+            self.notice(reason)
+            return
+        self._change_device_host()
+        self.mark_offline(reason)
+        self.refresh()
+
+    def _reset_simulation(self, name, *, preserve):
+        self._simulation_idle()
+        if preserve and not self._persist():
+            raise DeviceError("暂时无法保存模拟草稿。")
+        if not self.connection_epoch.change_host():
+            raise DeviceError("模拟魔杖正在写入，请稍后重试。")
+        self._switching_device = True
+        try:
+            self._retire_device_workers()
+            self._reset_device_selection()
+            self._reset_device_for_host(False)
+            self.runtime.feed = Feed()
+            self.runtime.reset()
+            self.runtime.clear()
+            self.network_panel.reset()
+            self.timeline_key = None
+            self._timeline()
+            if not preserve:
+                # Always clear the isolated directory itself, never a path typed into the UI.
+                if self.storage.exists():
+                    shutil.rmtree(self.storage)
+                self.storage.mkdir()
+            self.device_access.load_scenario(name, preserve=preserve)
+            self.host.set(self.device_access.host)
+            self._bound_host = self.host.get()
+            self.directory.set(str(self.storage / "samples"))
+            self._reset_session_files()
+        finally:
+            self._switching_device = False
+        self.update_home()
+        self.refresh()
+
+
+    def _cleanup_simulation(self):
+        if self._simulation_area is not None:
+            self._simulation_area.cleanup()
+            self._simulation_area = None
 
     def _mode_switch_problem(self):
         if self.critical or self.connection_epoch.lifetime.writing:
@@ -53,7 +117,7 @@ class DeviceMode:
                 access = self._simulation_factory()
                 if access.mode != "simulation":
                     raise ValueError("模拟魔杖需要使用模拟设备接口。")
-                self._simulation_area = TemporaryDirectory(prefix="MugglesWand-Simulation-")
+                self._simulation_area = TemporaryDirectory(prefix="MugglesWand-Simulation-", ignore_cleanup_errors=True)
                 self._simulation_access = access
             except (OSError, ValueError) as error:
                 self.notice(str(error))
@@ -82,6 +146,8 @@ class DeviceMode:
             self.cmd_entry.delete(0, "end")
 
             if self.simulated:
+                if self.simulation_panel is not None and self.simulation_panel.winfo_exists():
+                    self.simulation_panel.destroy()
                 self.device_access = self._real_access
                 self.storage, self._history_path, directory, host = self._real_profile
             else:
@@ -100,6 +166,10 @@ class DeviceMode:
             self._reset_session_files()
         finally:
             self._switching_device = False
+        if self.simulated and hasattr(self.device_access, "load_scenario"):
+            self.simulation_button.pack(side="left", padx=4)
+        else:
+            self.simulation_button.pack_forget()
         self.device_mode_label.set("模拟魔杖" if self.simulated else "实体魔杖")
         self.device_mode_button.configure(text="切换到实体" if self.simulated else "切换到模拟")
         self.notice("已切换到模拟魔杖 · 请点击检查或查找魔杖" if self.simulated else

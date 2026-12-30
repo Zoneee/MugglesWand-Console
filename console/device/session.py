@@ -8,6 +8,7 @@ from console.device.device_client import DeviceError
 
 
 FIRMWARE_LABELS = {
+    "simulated": "模拟固件",
     "model_v1": "模型安装 v1 固件",
     "managed_legacy": "可管理旧版固件",
     "capture_legacy": "兼容采集的旧版固件",
@@ -17,6 +18,7 @@ FIRMWARE_LABELS = {
 }
 
 _COMPATIBILITY = {
+    "simulated": "可试用本机设备管理、绑定和采集。",
     "model_v1": "此固件提供模型安装 v1。须核实设备及模型存储后，才能在训练页上传个人模型。",
     "managed_legacy": "此旧版支持设备控制。请按已通过的连接检查使用网页、设备控制或采集。上传个人模型需配套的模型安装 v1 固件。",
     "capture_legacy": "此旧版可使用已通过握手的独立采集，原有网页可继续使用。设备控制及模型安装需对应接口。",
