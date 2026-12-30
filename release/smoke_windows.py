@@ -398,6 +398,9 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
         raise RuntimeError("Expected saved samples and a fresh profile with no training component")
     launcher = bundle / "MugglesWand-Console.exe"
     state = directory / ".gesture-trainer/state.json"
+    alpha_receipt = os.environ.get("MUGGLESWAND_ALPHA_RECEIPT")
+    if alpha_receipt and Path(alpha_receipt).exists():
+        raise RuntimeError("The Alpha feedback receipt must start absent")
 
     def observe(**conditions):
         def result():
@@ -427,12 +430,13 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             return None
 
     @contextmanager
-    def gui(port, trial_port=""):
+    def gui(port, trial_port="", *, simulation=False):
         window_map.unlink(missing_ok=True)
         runtime_log.unlink(missing_ok=True)
         click_file.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
                    MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port),
+                   MUGGLESWAND_ALPHA_SIMULATION="1" if simulation else "0",
                    MUGGLESWAND_TRIAL_LOOPBACK_PORT=str(trial_port))
         with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
             first = None
@@ -440,6 +444,10 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 first = wait_for("the extracted Console window", observe(page="魔杖总览"))
                 if first["window_title"] != f"魔杖控制中心 · {build.display}":
                     raise RuntimeError("The extracted Console window title differs from its build")
+                if simulation:
+                    click("run-alpha-simulation")
+                    yield first
+                    return
                 click("export-build-log")
                 exported = wait_for("exported runtime log", exported_runtime_log)
                 if exported["console_build"] != build.as_dict():
@@ -489,6 +497,21 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             except (OSError, ValueError):
                 return None
         return result
+
+    if alpha_receipt:
+        from alpha_acceptance import write_feedback_receipt
+
+        def simulation_result():
+            observed = (observe()() or {}).get("alpha_simulation", {})
+            if observed.get("status") == "failed":
+                raise RuntimeError(f"Frozen simulator failed: {observed}")
+            return observed if observed.get("status") == "passed" else None
+
+        with gui("", simulation=True) as first:
+            simulated = wait_for("seven-page frozen simulator", simulation_result, timeout=210)
+            write_feedback_receipt(bundle, app_data(), first["window_title"], simulated)
+        if installed.exists() or sample_fingerprint(directory) != samples:
+            raise RuntimeError("Simulator changed the real profile or installed the training component")
 
     os.environ["MUGGLESWAND_WINDOWS_ACCEPTANCE"] = "1"
     with simulated_release(release_zip) as (port, switch, requests, unblock):

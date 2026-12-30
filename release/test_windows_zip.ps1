@@ -51,6 +51,14 @@ try {
     }
     $Result = Get-Content -Raw -Encoding UTF8 -LiteralPath $SmokeResult | ConvertFrom-Json -AsHashtable
     $Manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Bundle 'BUNDLE.json') | ConvertFrom-Json
+    if ($env:MUGGLESWAND_ALPHA_RECEIPT) {
+        $Alpha = Get-Content -Raw -Encoding UTF8 -LiteralPath $env:MUGGLESWAND_ALPHA_RECEIPT | ConvertFrom-Json
+        if ($Alpha.status -ne 'passed' -or $Alpha.simulation.status -ne 'passed' -or
+            $Alpha.simulation.external_attempts -ne 0 -or $Alpha.console_build.commit -ne $Manifest.console_commit -or
+            $Alpha.package_fingerprint -ne $Manifest.package_fingerprint) {
+            throw 'The simulator receipt does not match the accepted Windows build'
+        }
+    }
     $Result.console_commit = $Manifest.console_commit
     $Result.package_fingerprint = $Manifest.package_fingerprint
     $Result.package_layout = $Manifest.layout
