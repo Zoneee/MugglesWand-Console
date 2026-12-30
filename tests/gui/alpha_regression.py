@@ -152,10 +152,25 @@ class AlphaGui(simulator.SimulatedWandGUI):
         span = frames[-1]["t_us"] - frames[0]["t_us"]
         self.assertTrue(3_000_000 < span <= 4_500_000, span)
         self.page("模型与固件")
-        self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._runtime_blocked())
+        self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._runtime_blocked()
+                  and not app.want_bindings and not app._check_state_pending and not app.status_inflight)
         initial_boot = app.boot()
-        app.demo_templates.invoke()
-        self.pump(lambda: app.current_caps.get("simulation_template") and not app._device_job_active)
+        # Windows can deliver the UI's follow-up status refresh after the
+        # worker has already verified the reboot and template. Verify both
+        # the worker receipt and the normal read-only refresh independently.
+        with patch.object(app, "notice", wraps=app.notice) as notices:
+            app.demo_templates.invoke()
+            try:
+                self.pump(lambda: "模拟模板同步并重启回读通过" in app.job_detail.get()
+                          and not app._runtime_blocked())
+                self.pump(lambda: app.global_check.instate(("!disabled",)) and not app._check_state_pending)
+                app.global_check.invoke()
+                self.pump(lambda: app.current_caps.get("simulation_template") and not app._device_job_active
+                          and not app._check_state_pending)
+            except AssertionError:
+                self.fail(f"模板同步回执 {app.job_detail.get()}，"
+                          f"写入次数 {app.device_access.writes['template_installs']}，"
+                          f"近期提示 {[call.args for call in notices.call_args_list[-8:]]}")
         receipt = app.current_caps["simulation_template"]
         self.assertEqual((receipt["count"], receipt["slots"], receipt["seconds"]), (1, [12], 4.5))
         self.assertEqual(len(receipt["sha256"]), 64)
