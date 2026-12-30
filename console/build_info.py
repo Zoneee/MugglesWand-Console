@@ -8,6 +8,8 @@ import re
 
 from console.storage.paths import BUNDLE
 
+# First version of the source series. The Windows freezer supplies the
+# allocated version before the application reads its bundle manifest.
 VERSION = "5.0.0-alpha.1"
 BUNDLE_MANIFEST = "BUNDLE.json"
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -25,6 +27,12 @@ def version_order(version: str) -> tuple[int, int, int, int]:
     if max(core) > 65535 or (number is not None and int(number) > 9999):
         raise ValueError(f"Console version exceeds Windows version fields: {version}")
     return *core, _STAGE[stage] + int(number) if stage else 65535
+
+
+def version_series(version: str) -> tuple:
+    major, minor, patch, _ = version_order(version)
+    stage = version.partition("-")[2].partition(".")[0]
+    return (major, minor, patch, stage) if stage else (major, minor)
 
 
 @dataclass(frozen=True)

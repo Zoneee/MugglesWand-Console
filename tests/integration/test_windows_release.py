@@ -4,6 +4,7 @@ import json
 from importlib.metadata import PathDistribution
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 from dataclasses import asdict
 from console.app.startup import _observe_windows_acceptance, _watch_trial_finish
+from console import build_info
 from console.build_info import BuildInfo, version_order
 from console.training.training_runtime import TrainingAsset
 
@@ -37,18 +39,32 @@ class ReleaseGateTests(unittest.TestCase):
         self.folder = Path(folder.name)
 
     def test_candidate_uses_the_committer_day_in_utc_and_writes_both_version_resources(self):
-        with (patch.object(build, "git", return_value="1798502400") as git,
-              patch.object(build, "CONSOLE_VERSION", BUILD.version)):
-            info = build.candidate_build(BUILD.commit)
+        with patch.object(build, "git", return_value="1798502400") as git:
+            info = build.candidate_build(BUILD.commit, "5.0.0-alpha.2")
         git.assert_called_once_with("show", "-s", "--format=%ct", BUILD.commit)
-        self.assertEqual(info, BUILD)
+        self.assertEqual(info, BuildInfo("5.0.0-alpha.2", BUILD.build_date, BUILD.commit))
         frozen = build.write_version_files(self.folder, info).read_text(encoding="ascii")
         launcher = (self.folder / "launcher-version.rc").read_text(encoding="ascii")
         for resource in (frozen, launcher):
             self.assertIn(info.version, resource)
             self.assertIn(info.build_id, resource)
-        self.assertIn("filevers=(5, 0, 0, 1)", frozen)
-        self.assertIn("FILEVERSION 5,0,0,1", launcher)
+        self.assertIn("filevers=(5, 0, 0, 2)", frozen)
+        self.assertIn("FILEVERSION 5,0,0,2", launcher)
+
+    def test_frozen_version_hook_preserves_manifest_identity_check(self):
+        allocated = BuildInfo("5.0.0-alpha.2", BUILD.build_date, BUILD.commit)
+        manifest = self.folder / build_info.BUNDLE_MANIFEST
+        self.addCleanup(build_info.get_build_info.cache_clear)
+        with (patch.object(build_info, "BUNDLE", self.folder),
+              patch.object(build_info, "VERSION", BUILD.version)):
+            build_info.get_build_info.cache_clear()
+            runpy.run_path(str(build.write_version_hook(self.folder, allocated)))
+            build.write(manifest, {"console_commit": allocated.commit, "console_build": allocated.as_dict()})
+            self.assertEqual(build_info.get_build_info(), allocated)
+            build_info.get_build_info.cache_clear()
+            build.write(manifest, {"console_commit": BUILD.commit, "console_build": BUILD.as_dict()})
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                build_info.get_build_info()
 
     def test_trial_finish_observation_uses_only_current_lease_and_result(self):
         trial_id = "b" * 32
@@ -511,10 +527,18 @@ class PublicationTests(unittest.TestCase):
             self.run_publish(changed)
         self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list], ["GET", "GET"])
 
+    def test_version_conflict_after_packaging_stops_before_release_creation(self):
+        previous = BuildInfo(BUILD.version, BUILD.build_date, "b" * 40)
+        self.discover({"tag_name": previous.release_tag, "target_commitish": previous.commit,
+                       "draft": False, "prerelease": previous.prerelease})
+        with self.assertRaisesRegex(ValueError, "version changed after the Windows build"):
+            self.run_publish()
+        self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list], ["GET"])
+
     def test_discovery_ignores_historical_releases_and_other_builds(self):
         legacy = dict(self.public, tag_name=f"windows-{self.commit}")
         other_build = BuildInfo(BUILD.version, BUILD.build_date, "c" * 40)
-        other = dict(self.public, tag_name=other_build.release_tag)
+        other = dict(self.public, tag_name=other_build.release_tag, target_commitish=other_build.commit)
         self.discover(legacy, other, self.public)
         self.read(self.public)
         self.assertEqual(self.run_publish(), self.url)
