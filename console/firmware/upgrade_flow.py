@@ -127,7 +127,7 @@ def image_metadata(path, digest=None):
     return {"firmware_sha256": digest}
 
 
-def inventory(directory, storage):
+def inventory(directory, storage, *, include_history=True):
     # Optional durations of known historic images without a build manifest.
     # An exact image digest is required and build metadata takes precedence.
     try:
@@ -139,7 +139,10 @@ def inventory(directory, storage):
     files = set()
     history = DATA_ROOT if os.name == "nt" else PROJECT_ROOT / "my-gesture-data"
     storage = Path(storage)
-    for start in {Path(directory), history, storage / "builds", storage / ".gesture-trainer/builds"}:
+    roots = {Path(directory), storage / "builds", storage / ".gesture-trainer/builds"}
+    if include_history:
+        roots.add(history)
+    for start in roots:
         if not start.is_dir():
             continue
         for base, children, names in os.walk(start):
@@ -379,7 +382,7 @@ def preflight(job):
         verify_pov_build(info, load_library(Path(job["file"]).parent / "pov-library.json"))
 
 
-def install(job, client, host, path, cancel, emit, *, resume=False):
+def install(job, client, host, path, cancel, emit, *, resume=False, write_guard=None):
     """Once the write boundary has been crossed, this job becomes verify-only."""
     target = job["target"]
     if not target or job["stage"] not in ("prepared", "waiting"):
@@ -419,6 +422,7 @@ def install(job, client, host, path, cancel, emit, *, resume=False):
         expected_pov_library=old["pov_library_sha256"],
         expected_bindings_revision=target["bindings"]["revision"],
         resume_ota_only=resume,
+        **({"write_guard": write_guard} if write_guard is not None else {}),
     )
     return result
 

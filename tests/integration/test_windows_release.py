@@ -15,6 +15,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 from dataclasses import asdict
 from console.app.startup import _observe_windows_acceptance, _watch_trial_finish
+from console.build_info import BuildInfo, version_order
 from console.training.training_runtime import TrainingAsset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
@@ -24,12 +25,30 @@ import publish_windows as release
 from publish_windows import release_request
 from smoke_windows import confirmed_trial_finish
 
+BUILD = BuildInfo("5.0.0-alpha.1", "2026-12-29", "a" * 40)
+CONSOLE_ZIP = BUILD.archive("Console")
+TRAINING_ZIP = BUILD.archive("Training")
+
 
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+
+    def test_candidate_uses_the_committer_day_in_utc_and_writes_both_version_resources(self):
+        with (patch.object(build, "git", return_value="1798502400") as git,
+              patch.object(build, "CONSOLE_VERSION", BUILD.version)):
+            info = build.candidate_build(BUILD.commit)
+        git.assert_called_once_with("show", "-s", "--format=%ct", BUILD.commit)
+        self.assertEqual(info, BUILD)
+        frozen = build.write_version_files(self.folder, info).read_text(encoding="ascii")
+        launcher = (self.folder / "launcher-version.rc").read_text(encoding="ascii")
+        for resource in (frozen, launcher):
+            self.assertIn(info.version, resource)
+            self.assertIn(info.build_id, resource)
+        self.assertIn("filevers=(5, 0, 0, 1)", frozen)
+        self.assertIn("FILEVERSION 5,0,0,1", launcher)
 
     def test_trial_finish_observation_uses_only_current_lease_and_result(self):
         trial_id = "b" * 32
@@ -101,7 +120,7 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual((manual.parent / image).read_bytes(), (build.MANUAL_SOURCE.parent / image).read_bytes())
         self.assertIn('<html lang="zh-CN">', html)
         build.validate_package_members(path.relative_to(bundle).as_posix() for path in bundle.rglob("*"))
-        archive = self.folder / build.ARCHIVE
+        archive = self.folder / CONSOLE_ZIP
         build.zip_release(bundle, archive)
         build.audit_package(archive)
 
@@ -143,7 +162,7 @@ class ReleaseGateTests(unittest.TestCase):
         folder = self.folder / "stage"
         folder.mkdir()
         (folder / "payload.exe").write_bytes(b"windows fixture payload")
-        archive = self.folder / build.ARCHIVE
+        archive = self.folder / CONSOLE_ZIP
         with patch.object(build, "MAX_BYTES", 16):
             with self.assertRaisesRegex(ValueError, "2 GiB"):
                 build.zip_release(folder, archive)
@@ -174,7 +193,7 @@ class ReleaseGateTests(unittest.TestCase):
             inventory = build.licenses_for_wheels(
                 installed, output, pins={"keras": fixture_pin}, pip_report=report)
         build.write(stage / "BUNDLE.json", {"training_wheels": inventory})
-        archive = self.folder / build.ARCHIVE
+        archive = self.folder / CONSOLE_ZIP
         build.zip_release(stage, archive)
         with ZipFile(archive) as zipped:
             evidence = json.loads(zipped.read("BUNDLE.json"))["training_wheels"][0]["pinned_license"]
@@ -227,9 +246,9 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual((notices.parent / evidence["path"]).read_bytes(), member.read_bytes())
 
     def test_exact_receipt_provenance_and_bytes_are_required(self):
-        commit, fingerprint = "a" * 40, "b" * 64
-        console = self.folder / build.ARCHIVE
-        training = self.folder / build.ASSET
+        commit, fingerprint = BUILD.commit, "b" * 64
+        console = self.folder / CONSOLE_ZIP
+        training = self.folder / TRAINING_ZIP
         metadata = {"console_commit": commit, "python_version": build.VERSION}
         with ZipFile(training, "x", compression=ZIP_STORED) as output:
             output.writestr(build.COMPONENT, json.dumps(metadata))
@@ -237,21 +256,26 @@ class ReleaseGateTests(unittest.TestCase):
                 {"python": {"version": build.VERSION}, "wheels": []}))
         with ZipFile(training) as zipped:
             unpacked = sum(item.file_size for item in zipped.infolist())
-        asset = TrainingAsset(commit, build.asset_url(commit), training.stat().st_size,
+        asset = TrainingAsset(commit, build.asset_url(commit, BUILD), training.stat().st_size,
                               build.sha(training), unpacked, build.VERSION)
 
-        def create_console(*, test_only=False, pin=asset):
+        def create_console(*, test_only=False, pin=asset, console_build=BUILD.as_dict()):
             with ZipFile(console, "w", compression=ZIP_STORED) as output:
                 output.writestr("BUNDLE.json", json.dumps({
                     "console_commit": commit, "package_fingerprint": fingerprint,
-                    "layout": build.PACKAGE_LAYOUT, "test_only": test_only,
+                    "layout": build.PACKAGE_LAYOUT, "test_only": test_only, "console_build": console_build,
                 }))
                 output.writestr(build.MANIFEST, json.dumps(asdict(pin)))
+
+        file_properties = dict(product_version=BUILD.version, file_version=BUILD.build_id,
+                               numeric_version=list(version_order(BUILD.version)), prerelease=BUILD.prerelease)
 
         def receipt():
             return {
                 **dict.fromkeys(release.WINDOWS_CHECKS, "passed"),
                 "console_commit": commit, "package_fingerprint": fingerprint,
+                "console_build": BUILD.as_dict(),
+                "windows_file_versions": {name: file_properties for name in release.WINDOWS_PROGRAMS},
                 "package_layout": build.PACKAGE_LAYOUT, "assets": {
                     path.name: {"bytes": path.stat().st_size, "sha256": build.sha(path)}
                     for path in (console, training)
@@ -266,6 +290,7 @@ class ReleaseGateTests(unittest.TestCase):
         build.write(inputs, {"python": {"version": build.VERSION}, "wheel_licenses": {}})
         with (patch.object(release, "git", return_value=commit),
               patch.object(release, "RELEASE", self.folder),
+              patch.object(release, "candidate_build", return_value=BUILD),
               patch.object(release, "package_fingerprint", return_value=fingerprint)):
             with self.assertRaises(FileNotFoundError):
                 release.validated_candidate(self.folder, commit)
@@ -284,7 +309,8 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertIn(build.sha(path), acceptance)
             for mismatch in ({"first_click": "failed"}, {"gui_preview": None}, {"offline_inference": None},
                              {"trial_finish": None}, {"trial_finish": receipt()["trial_finish"] | {"request_id": True}},
-                             {"console_commit": "e" * 40},
+                             {"console_commit": "e" * 40}, {"console_build": BUILD.as_dict() | {"version": "5.0.0"}},
+                             {"assets": receipt()["assets"] | {"old.zip": {}}},
                              {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}}):
                 with self.subTest(mismatch=mismatch):
                     build.write(proof, receipt() | mismatch)
@@ -297,26 +323,34 @@ class ReleaseGateTests(unittest.TestCase):
             build.write(proof, receipt())
             with self.assertRaisesRegex(ValueError, "rehearsal ZIP cannot be published"):
                 release.validated_candidate(self.folder, commit)
+            create_console(console_build=BUILD.as_dict() | {"short_commit": "0" * 12})
+            build.write(proof, receipt())
+            with self.assertRaisesRegex(ValueError, "provenance differs"):
+                release.validated_candidate(self.folder, commit)
+            create_console()
+            build.write(proof, receipt() | {"windows_file_versions": {
+                name: file_properties | {"product_version": "5.0.0"} for name in release.WINDOWS_PROGRAMS}})
+            with self.assertRaisesRegex(ValueError, "executable properties differ"):
+                release.validated_candidate(self.folder, commit)
             create_console(pin=TrainingAsset(commit, asset.url, asset.bytes, "0" * 64, unpacked, build.VERSION))
             build.write(proof, receipt())
             with self.assertRaisesRegex(ValueError, "embedded Console pin disagree"):
                 release.validated_candidate(self.folder, commit)
 
     def test_release_resumes_a_partial_draft_asset_pair(self):
-        commit = "a" * 40
-        tag = f"windows-{commit}"
-        assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
-                  build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
+        assets = {CONSOLE_ZIP: {"bytes": 100, "sha256": "b" * 64},
+                  TRAINING_ZIP: {"bytes": 300, "sha256": "c" * 64}}
         records = [{"name": name, "size": data["bytes"], "digest": "sha256:" + data["sha256"],
                     "state": "uploaded"} for name, data in assets.items()]
-        draft = {"tag_name": tag, "target_commitish": commit, "assets": records[:1]}
-        self.assertEqual(release.verified_release(draft, commit, tag, assets, complete=False), {build.ASSET})
+        draft = {"tag_name": BUILD.release_tag, "target_commitish": BUILD.commit, "assets": records[:1],
+                 "name": BUILD.release_title, "prerelease": BUILD.prerelease}
+        self.assertEqual(release.verified_release(draft, BUILD, assets, complete=False), {TRAINING_ZIP})
         with self.assertRaisesRegex(ValueError, "missing"):
-            release.verified_release(draft, commit, tag, assets)
-        self.assertEqual(release.verified_release(dict(draft, assets=records), commit, tag, assets), set())
+            release.verified_release(draft, BUILD, assets)
+        self.assertEqual(release.verified_release(dict(draft, assets=records), BUILD, assets), set())
 
     def test_publication_requires_the_pull_request_identified_by_ci(self):
-        commit = "a" * 40
+        commit = BUILD.commit
         with (patch.object(release, "require_main_push") as push,
               patch.dict(os.environ, MERGED_PULL_REQUEST="1"),
               patch.object(release, "merged_pull_request") as lookup,
@@ -324,21 +358,21 @@ class ReleaseGateTests(unittest.TestCase):
             for number in (None, 2):
                 lookup.return_value = number
                 with self.assertRaisesRegex(ValueError, "identified by CI"):
-                    release.publish(merged_main.REPOSITORY, commit, self.folder, {})
+                    release.publish(merged_main.REPOSITORY, BUILD, self.folder, {})
             push.assert_called_with(commit)
             gh.assert_not_called()
 
 
 class PublicationTests(unittest.TestCase):
-    commit = "a" * 40
-    tag = f"windows-{commit}"
+    commit = BUILD.commit
+    tag = BUILD.release_tag
     repo = merged_main.REPOSITORY
     url = f"https://github.com/{repo}/releases/tag/{tag}"
     collection = f"{release.API}/repos/{repo}/releases"
     endpoint = f"{collection}/123"
     upload_base = f"{release.UPLOADS}/repos/{repo}/releases/123/assets"
-    assets = {build.ARCHIVE: {"bytes": 100, "sha256": "b" * 64},
-              build.ASSET: {"bytes": 300, "sha256": "c" * 64}}
+    assets = {CONSOLE_ZIP: {"bytes": 100, "sha256": "b" * 64},
+              TRAINING_ZIP: {"bytes": 300, "sha256": "c" * 64}}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -350,8 +384,9 @@ class PublicationTests(unittest.TestCase):
             for name, asset in self.assets.items()
         }
         self.draft = {"id": 123, "html_url": self.url, "tag_name": self.tag, "target_commitish": self.commit,
-                      "upload_url": self.upload_base + "{?name,label}", "assets": [], "draft": True}
-        self.partial = dict(self.draft, assets=[self.records[build.ARCHIVE]])
+                      "upload_url": self.upload_base + "{?name,label}", "assets": [], "draft": True,
+                      "name": BUILD.release_title, "prerelease": BUILD.prerelease}
+        self.partial = dict(self.draft, assets=[self.records[CONSOLE_ZIP]])
         self.complete = dict(self.draft, assets=list(self.records.values()))
         self.public = dict(self.complete, draft=False)
         self.expectations = []
@@ -393,10 +428,10 @@ class PublicationTests(unittest.TestCase):
         self.expectations.append(("PATCH", self.endpoint, response))
 
     def run_publish(self, assets=None):
-        return release.publish(self.repo, self.commit, self.folder, self.assets if assets is None else assets)
+        return release.publish(self.repo, BUILD, self.folder, self.assets if assets is None else assets)
 
     def finish_partial_draft(self):
-        self.upload(build.ASSET, self.records[build.ASSET])
+        self.upload(TRAINING_ZIP, self.records[TRAINING_ZIP])
         self.read(self.complete)
         self.publish(self.public)
         self.read(self.public)
@@ -407,7 +442,7 @@ class PublicationTests(unittest.TestCase):
         self.read(release.ReleaseRequestError("Read ID 123", "HTTP 404", status=404),
                   release.ReleaseRequestError("Read ID 123", "HTTP 503", status=503, transient=True),
                   self.draft)
-        self.upload(build.ARCHIVE, self.records[build.ARCHIVE])
+        self.upload(CONSOLE_ZIP, self.records[CONSOLE_ZIP])
         self.read(self.partial)
         self.finish_partial_draft()
         self.assertEqual(self.run_publish(), self.url)
@@ -416,6 +451,8 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(writes[0]["payload"]["tag_name"], self.tag)
         self.assertEqual(writes[0]["payload"]["target_commitish"], self.commit)
         self.assertIs(writes[0]["payload"]["draft"], True)
+        self.assertIs(writes[0]["payload"]["prerelease"], True)
+        self.assertEqual(writes[0]["payload"]["name"], BUILD.release_title)
         body = writes[0]["payload"]["body"]
         self.assertIn(f"/{self.repo}/actions/runs/42", body)
         self.assertEqual(body.count("\n## 可选配套固件\n"), 1)
@@ -426,8 +463,8 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("[固件说明与校验值](https://github.com/Zoneee/MugglesWand-src/releases/"
                       "tag/console-model-install-v1-f644da2)", body)
         self.assertEqual([write["archive"] for write in writes[1:3]],
-                         [self.folder / build.ARCHIVE, self.folder / build.ASSET])
-        self.assertEqual(writes[3]["payload"], {"draft": False})
+                         [self.folder / CONSOLE_ZIP, self.folder / TRAINING_ZIP])
+        self.assertEqual(writes[3]["payload"], {"draft": False, "make_latest": "false"})
         self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
 
     def test_lost_create_response_recovers_partial_draft_and_lost_upload_response(self):
@@ -436,7 +473,7 @@ class PublicationTests(unittest.TestCase):
         self.discover()
         self.discover(self.partial)
         self.read(self.partial)
-        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "connection lost", transient=True))
+        self.upload(TRAINING_ZIP, release.ReleaseRequestError("Upload", "connection lost", transient=True))
         self.read(self.partial, self.complete)
         self.publish(self.public)
         self.read(self.complete, self.public)
@@ -453,7 +490,7 @@ class PublicationTests(unittest.TestCase):
     def test_lost_upload_response_retries_only_after_missing_asset_is_confirmed(self):
         self.discover(self.partial)
         self.read(self.partial)
-        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "connection lost", transient=True))
+        self.upload(TRAINING_ZIP, release.ReleaseRequestError("Upload", "connection lost", transient=True))
         self.read(*([self.partial] * (len(release.RETRY_DELAYS) + 1)))
         self.finish_partial_draft()
         self.assertEqual(self.run_publish(), self.url)
@@ -466,6 +503,22 @@ class PublicationTests(unittest.TestCase):
                          ["GET", "GET"])
         self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
 
+    def test_rerunning_with_different_bytes_at_the_same_tag_is_read_only(self):
+        self.discover(self.public)
+        self.read(self.public)
+        changed = self.assets | {CONSOLE_ZIP: {"bytes": 101, "sha256": "f" * 64}}
+        with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
+            self.run_publish(changed)
+        self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list], ["GET", "GET"])
+
+    def test_discovery_ignores_historical_releases_and_other_builds(self):
+        legacy = dict(self.public, tag_name=f"windows-{self.commit}")
+        other_build = BuildInfo(BUILD.version, BUILD.build_date, "c" * 40)
+        other = dict(self.public, tag_name=other_build.release_tag)
+        self.discover(legacy, other, self.public)
+        self.read(self.public)
+        self.assertEqual(self.run_publish(), self.url)
+
     def test_lost_publish_response_still_verifies_public_release_by_id(self):
         self.discover(self.complete)
         self.read(self.complete)
@@ -476,11 +529,11 @@ class PublicationTests(unittest.TestCase):
 
     def test_bad_assets_stop_before_publication(self):
         bad_assets = (
-            ([dict(self.records[build.ARCHIVE], digest="sha256:" + "d" * 64)], "does not match"),
-            ([dict(self.records[build.ARCHIVE], size=99)], "does not match"),
-            ([dict(self.records[build.ARCHIVE], state="starter")], "does not match"),
-            ([dict(self.records[build.ARCHIVE], name="other.zip")], "unexpected or duplicate"),
-            ([self.records[build.ARCHIVE]] * 2, "unexpected or duplicate"),
+            ([dict(self.records[CONSOLE_ZIP], digest="sha256:" + "d" * 64)], "does not match"),
+            ([dict(self.records[CONSOLE_ZIP], size=99)], "does not match"),
+            ([dict(self.records[CONSOLE_ZIP], state="starter")], "does not match"),
+            ([dict(self.records[CONSOLE_ZIP], name="other.zip")], "unexpected or duplicate"),
+            ([self.records[CONSOLE_ZIP]] * 2, "unexpected or duplicate"),
         )
         for records, diagnostic in bad_assets:
             with self.subTest(records=records):
@@ -493,9 +546,9 @@ class PublicationTests(unittest.TestCase):
     def test_recovered_upload_with_starter_asset_stops_without_overwrite(self):
         self.discover(self.partial)
         self.read(self.partial)
-        self.upload(build.ASSET, release.ReleaseRequestError("Upload", "HTTP 502", status=502, transient=True))
-        self.read(dict(self.partial, assets=[self.records[build.ARCHIVE],
-                                           dict(self.records[build.ASSET], state="starter", size=0)]))
+        self.upload(TRAINING_ZIP, release.ReleaseRequestError("Upload", "HTTP 502", status=502, transient=True))
+        self.read(dict(self.partial, assets=[self.records[CONSOLE_ZIP],
+                                           dict(self.records[TRAINING_ZIP], state="starter", size=0)]))
         with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
             self.run_publish()
         self.sleep.assert_not_called()
@@ -503,7 +556,9 @@ class PublicationTests(unittest.TestCase):
     def test_wrong_id_tag_sha_or_draft_state_fails_immediately_after_create(self):
         for field, value, diagnostic in (("id", 456, "response ID"), ("tag_name", "other", "tag or commit"),
                                          ("target_commitish", "b" * 40, "tag or commit"),
-                                         ("draft", False, "unexpected draft state")):
+                                         ("draft", False, "unexpected draft state"),
+                                         ("prerelease", False, "prerelease state"),
+                                         ("name", "5.0.0", "Release title")):
             with self.subTest(field=field):
                 self.discover()
                 self.create(self.draft)
@@ -529,9 +584,9 @@ class PublicationTests(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_asset_transport_streams_exact_bytes_and_rejects_redirects(self):
-        archive = self.folder / build.ARCHIVE
+        archive = self.folder / CONSOLE_ZIP
         archive.write_bytes(b"zip payload")
-        url = self.upload_base + "?name=" + build.ARCHIVE
+        url = self.upload_base + "?name=" + CONSOLE_ZIP
 
         def open_request(request, *, timeout):
             self.assertEqual(request.full_url, url)

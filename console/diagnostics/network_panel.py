@@ -9,7 +9,8 @@ from console.diagnostics import network_diagnostics as diag
 
 
 class NetworkPanel(ttk.Frame):
-    def __init__(self, parent, start):
+    def __init__(self, parent, start, *, export_path=lambda path: path):
+        self.export_path = export_path
         super().__init__(parent, style="Card.TFrame", padding=12)
         self.cancel = threading.Event()
         self.running = False
@@ -161,9 +162,9 @@ class NetworkPanel(ttk.Frame):
         if not path:
             return
         try:
-            diag.export_report(path, self.history.report())
+            diag.export_report(self.export_path(path), self.history.report())
             self.message.set("诊断报告已导出。")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.message.set(f"报告保存失败（{exc}）")
 
 

@@ -241,10 +241,10 @@ class Library:
             return
         try:
             atomic_json(
-                Path(path), dict(version=1, library=self._pov_library, presets=self._personal_presets), newline=os.linesep
+                self.session_path(path), dict(version=1, library=self._pov_library, presets=self._personal_presets), newline=os.linesep
             )
             self.notice("已导出本地灯效和光绘素材")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.notice(exc)
 
     def import_assets(self):
@@ -257,7 +257,7 @@ class Library:
             from console.bindings import effects
 
             api = self._pov_api()
-            src = Path(path)
+            src = self.session_path(path)
             if src.stat().st_size > 3_000_000:
                 raise ValueError("素材文件过大")
             raw = json.loads(src.read_text(encoding="utf8"))
@@ -610,10 +610,16 @@ class Library:
     def _generate_pov_draft(self):
         self._draft_timer = None
         generation, directory = self._draft_generation, self.directory.get()
+        device_generation = self._device_generation
         try:
             options = self._pov_options()
             source = self._draft_source
             text, font = self.pov_text.get(), self.pov_font.get().strip() or None
+            if self.simulated:
+                if source[0] == "image":
+                    source = ("image", self.session_path(source[1]))
+                if font:
+                    font = self.session_path(font)
             api = self._pov_api()
         except (ValueError, OSError) as exc:
             self._draft_pending = False
@@ -623,9 +629,9 @@ class Library:
         def generate():
             try:
                 asset = api.make_image_asset(source[1], **options) if source[0] == "image" else api.make_text_asset(text, font_path=font, **options)
-                self._queue_device_event("pov_draft", draft_generation=generation, directory=directory, asset=asset)
+                self._queue_device_event("pov_draft", generation=device_generation, draft_generation=generation, directory=directory, asset=asset)
             except Exception as exc:
-                self._queue_device_event("pov_draft", draft_generation=generation, directory=directory, error=str(exc))
+                self._queue_device_event("pov_draft", generation=device_generation, draft_generation=generation, directory=directory, error=str(exc))
         start_worker("wand-pov-draft", generate)
 
     def _save_pov_draft(self):

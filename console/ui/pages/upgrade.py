@@ -9,10 +9,11 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from console.ui.components.controls import btn, block, line, table
-from console.storage.paths import BUNDLE, round_directory
+from console.storage.paths import BUNDLE
 from console.storage.io import atomic_json
 from console.firmware import upgrade_flow as flow
 from console.capture.smooth_preprocessing import validate_seconds
+from console.simulation import templates as simulation_templates, upgrade as simulation_upgrade
 
 
 class Upgrade:
@@ -34,6 +35,10 @@ class Upgrade:
         btn(top, "用此模型试练", self.diagnostic)
         btn(top, "使用选中版本", self.pick_history)
         btn(top, "选择固件文件…", self._raw_upload)
+        self.demo_upgrade = ttk.Button(top, text="选择模拟升级", command=self._select_demo_upgrade)
+        self.demo_templates = ttk.Button(top, text="同步模拟模板…", command=self._sync_simulation_templates)
+        self.template_readback = tk.StringVar()
+        self.template_readback_label = ttk.Label(box, textvariable=self.template_readback, style="Card.TLabel")
         self.file_tree = table(
             parent,
             [("类型", 59), ("版本 / 目录", 224), ("识别", 65), ("模型包", 113), ("使用状态与数据来源", 340)],
@@ -75,6 +80,13 @@ class Upgrade:
         self.chosen = None
         self._pending_label()
 
+    def _upgrade_target_available(self):
+        if self.linked:
+            return True
+        session = self.checked_session
+        return bool(self.simulated and session and session.host == self.host.get()
+                    and not session.features.control and self.connection_mode == "normal")
+
     def _pending_label(self):
         try:
             self.pending = flow.read(self.pending_file) if self.pending_file.exists() else None
@@ -84,11 +96,13 @@ class Upgrade:
         self.upgrade_hint.set(
             {
                 "waiting": "上次尚未写入，连接魔杖 OTA 热点后可继续",
-                "received": "设备已接收。请切回家庭 Wi-Fi，查找魔杖并核验",
+                "received": ("模拟设备已接收，正在查找原设备并核验" if self.simulated
+                             else "设备已接收。请切回家庭 Wi-Fi，查找魔杖并核验"),
                 "uncertain": "写入结果未知，仅可回读，禁止重复上传",
                 "verified": "已核验安装及绑定",
                 "damaged": "记录异常，请先核对实际设备",
-            }.get(stage, "只在写入前可取消。热点需要手动切换。")
+            }.get(stage, "模拟升级只在写入前可取消。" if self.simulated
+                  else "只在写入前可取消。热点需要手动切换。")
         )
 
     def _invalidate_job(self):
@@ -100,6 +114,25 @@ class Upgrade:
     def refresh_upgrade(self):
         free = not self.background and not self._runtime_blocked()
         waiting = (self.pending or {}).get("stage")
+        if self.simulated and hasattr(self.device_access, "prepare_demo_upgrade"):
+            if not self.demo_upgrade.winfo_manager():
+                self.demo_upgrade.pack(side="left", padx=4)
+            if not self.demo_templates.winfo_manager():
+                self.demo_templates.pack(side="left", padx=4)
+            self.demo_upgrade.configure(state="normal" if self._upgrade_target_available() and free else "disabled")
+            self.demo_templates.configure(state="normal" if self.linked and free else "disabled")
+            active = self.current_caps.get("simulation_template") if self.linked else None
+            if active:
+                self.template_readback.set(
+                    f"设备活动模拟模板 · {active['count']} 个 · {active['sha256'][:12]} · {active['seconds']:g} 秒"
+                )
+                self.template_readback_label.pack(anchor="w", padx=8)
+            else:
+                self.template_readback_label.pack_forget()
+        else:
+            self.demo_upgrade.pack_forget()
+            self.demo_templates.pack_forget()
+            self.template_readback_label.pack_forget()
         self.check_details.configure(
             state="normal"
             if self.last_verification or (self.pending or {}).get("verification")
@@ -107,11 +140,11 @@ class Upgrade:
         )
         if not BUNDLE:
             self.compile_button.configure(
-                state="normal" if free and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
+                state="normal" if free and not self.simulated and self.job_action.get() != flow.ACTIONS["file"] else "disabled"
             )
         self.install_button.configure(
             state="normal"
-            if free and self.linked and self.prepared and waiting in (None, "verified")
+            if free and self._upgrade_target_available() and self.prepared and waiting in (None, "verified")
             else "disabled"
         )
         self.resume_ota.configure(
@@ -132,15 +165,20 @@ class Upgrade:
             self.action_box.configure(state="readonly")
 
     def scan_library(self):
-        directory = Path(self.directory.get()).expanduser()
+        try:
+            directory = self.session_path(self.directory.get())
+        except ValueError as error:
+            self.notice(str(error))
+            return
         self.upgrade_hint.set("正在核对本地模型和固件摘要…")
         self._scan_ticket += 1
         ticket = self._scan_ticket
         storage, mailbox = self.storage, self.center_queue
+        simulated = self.simulated
 
         def scan():
             try:
-                result = flow.inventory(directory, storage)
+                result = flow.inventory(directory, storage, include_history=not simulated)
             except Exception as exc:
                 result = exc
             mailbox.put(("scan", ticket, result))
@@ -235,18 +273,81 @@ class Upgrade:
             known = next((v for v in self.files.values() if Path(v["path"]) == Path(path)), None)
             self._select_image(Path(path), known)
 
+    def _sync_simulation_templates(self):
+        if not self.simulated or not self.linked or self._runtime_blocked():
+            return
+        try:
+            directory, seconds = self.sample_directory(self.directory.get()), self._duration()
+        except (ValueError, OSError) as error:
+            self.notice(str(error))
+            return
+        access, identity = self.device_access, self._wand_id
+        lifetime = self.connection_epoch.lifetime
+
+        def confirm(plan):
+            target, package = plan
+            expected = simulation_templates.validate(package, identity)
+            if not messagebox.askyesno(
+                "同步模拟模板", f"设备 {identity} · {expected['count']} 个模板 · {seconds:g} 秒\n"
+                f"槽位 {', '.join(map(str, expected['slots']))}\n同步后模拟魔杖将重启并回读。",
+                parent=self.root,
+            ):
+                return
+
+            def finish(host):
+                self.job_detail.set(f"模拟模板同步并重启回读通过 · {identity} · {expected['sha256'][:12]} · {seconds:g} 秒")
+                self.notice(self.job_detail.get())
+                self._reconnect_simulated_upgrade(host, identity)
+
+            self._device_job(
+                "同步并回读模拟模板",
+                lambda client: simulation_templates.install_sync(access, client, target, package, lifetime),
+                finish, verify_id=identity,
+            )
+
+        self._device_job(
+            "核对已采纳的模拟样本",
+            lambda client: simulation_templates.prepare_sync(client, identity, directory, seconds),
+            confirm, verify_id=identity,
+        )
+
+    def _reconnect_simulated_upgrade(self, host, identity):
+        if host != self.host.get():
+            self.host.set(host)
+        self._after_device(100, lambda: self._check(expected_id=identity))
+
+    def _select_demo_upgrade(self):
+        if not self._upgrade_target_available() or self._runtime_blocked():
+            return
+        try:
+            seconds = self._duration()
+        except (ValueError, OSError) as error:
+            self.notice(str(error))
+            return
+        prepare = self.device_access.prepare_demo_upgrade
+        identity, storage = self._wand_id, self.storage
+        self.job_action.set(flow.ACTIONS["file"])
+        self._invalidate_job()
+        self._device_job("核对模拟升级", lambda c: prepare(c, identity, storage, seconds), self._prepared, verify_id=identity)
+
     def _select_image(self, path, known):
-        if not self.linked or self._runtime_blocked():
+        try:
+            path = path.expanduser().resolve() if self.simulated else self.session_path(path)
+        except ValueError as error:
+            self.notice(str(error))
+            return
+        if not self._upgrade_target_available() or self._runtime_blocked():
             self.notice("安装前先检查魔杖，处于 OTA 时使用继续上次升级")
             return
         self.job_action.set(flow.ACTIONS["file"])
         self._invalidate_job()
-        identity = self._wand_id
-        self._device_job(
-            "核对已有镜像",
-            lambda c: flow.file_job(path, flow.capture_device(c, identity), self.storage, known),
-            self._prepared,
-        )
+        identity, storage = self._wand_id, self.storage
+        if self.simulated:
+            prepare = self.device_access.prepare_file_upgrade
+            work = lambda c: prepare(c, identity, storage, path, known)
+        else:
+            work = lambda c: flow.file_job(path, flow.capture_device(c, identity), storage, known)
+        self._device_job("核对已有镜像", work, self._prepared)
 
     def _deploy(self, action):
         pending_model = self._model_pending_file() if action == "model" else None
@@ -273,12 +374,15 @@ class Upgrade:
         if BUNDLE:
             self.notice("请选择本地基础固件 .bin。")
             return
+        if self.simulated:
+            self.notice("模拟模式请使用「选择模拟升级」。")
+            return
         if self.background or self._runtime_blocked():
             return
         action = next(k for k, v in flow.ACTIONS.items() if v == self.job_action.get())
         try:
             seconds = validate_seconds(self.seconds.get())
-            directory = round_directory(self.directory.get())
+            directory = self.sample_directory(self.directory.get())
             model = self.chosen if action == "history" else self.result_path
             assets = deepcopy(self._pov_library)
             ident = self._wand_id if self.linked else ""
@@ -294,9 +398,13 @@ class Upgrade:
             return
         self._invalidate_job()
 
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
+        storage = self.storage
+
         def work(cancel, emit):
-            target = flow.capture_device(self.client_factory(host), ident) if ident else None
-            return flow.build(target, action, directory, seconds, self.storage, assets, model, cancel, emit)
+            lifetime.check()
+            target = flow.capture_device(access.client(host, lifetime=lifetime), ident) if ident else None
+            return access.build_firmware(target, action, directory, seconds, storage, assets, model, cancel, emit)
 
         self.start_background("编译", work)
 
@@ -317,6 +425,8 @@ class Upgrade:
             f"模型 {compare('model_bundle_sha256', 'bundle')}    光绘 {compare('pov_library_sha256', 'pov')}\n"
             f"识别 {caps.get('inference_max_motion_ms', 0) / 1000:g} → {expected.get('seconds') or '待查'} 秒  ·  绑定和开关将在重启后核对  ·  镜像 {job['digest'][:14]}"
         )
+        if job.get("simulation_route"):
+            self.install_info.set(f"{job['simulation_route']} · " + self.install_info.get())
         self.job_detail.set("固件已准备好，尚未写入。" + job["file"])
         self.refresh_upgrade()
 
@@ -334,11 +444,11 @@ class Upgrade:
         if not job:
             return
         if not job.get("target"):
-            ident = self._wand_id
+            ident, storage = self._wand_id, self.storage
 
             def attach(c):
                 target = flow.capture_device(c, ident)
-                flow.file_job(job["file"], target, self.storage)
+                flow.file_job(job["file"], target, storage)
                 flow.preflight(job)
                 return dict(job, target=target)
 
@@ -357,7 +467,7 @@ class Upgrade:
             and job["action"] == "pov"
         ):
             job["return_row"] = self.return_to_gesture[1]
-        if not resume and (not self.linked or self._wand_id != target["id"]):
+        if not resume and (not self._upgrade_target_available() or self._wand_id != target["id"]):
             self.job_detail.set("请连接准备任务时的同一支魔杖")
             return
         message = "请先手动连接已进入 OTA 的魔杖热点。\n" if resume else self.install_info.get() + "\n"
@@ -365,12 +475,15 @@ class Upgrade:
         if not messagebox.askyesno("继续上次升级" if resume else "安装固件", message, parent=self.root):
             return
         host = self.host.get()
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
+        pending_file = self.pending_file
         self._log_cancel.set()
         self.wizard_running = True
         self.start_background(
             "安装",
-            lambda cancel, emit: flow.install(
-                job, self.client_factory(host), host, self.pending_file, cancel, emit, resume=resume
+            lambda cancel, emit: access.install_firmware(
+                job, access.client(host, lifetime=lifetime), host, pending_file, cancel, emit,
+                resume=resume, lifetime=lifetime,
             ),
         )
 
@@ -416,7 +529,9 @@ class Upgrade:
                     self.pending_file, dict(job, stage="verified", checks=checks, verification=result), newline=os.linesep
                 )
                 self._pending_label()
-                parts = ["✓ 固件升级核验通过"]
+                if self.simulated:
+                    self.job_progress.set(100)
+                parts = ["✓ 模拟固件升级核验通过" if self.simulated else "✓ 固件升级核验通过"]
                 if result["firmware"]:
                     parts.append(result["firmware"].split("+runtime")[-1])
                 if result["model"] in ("personal", "builtin"):
@@ -443,10 +558,14 @@ class Upgrade:
                 self.job_detail.set(message + " · 请查看核验详情")
             self.notice(self.job_detail.get())
 
-        self._device_job("核验安装与绑定", lambda c: flow.verification_report(job, c), done)
+        verify = simulation_upgrade.verify if self.simulated and job.get("simulation_version") else flow.verification_report
+        self._device_job("核验安装与绑定", lambda c: verify(job, c), done)
 
     def archive_job(self):
         if self.background or not self.pending:
+            return
+        if self.simulated and self.pending["stage"] in ("received", "uncertain") and not self.last_verification:
+            self.notice("请先回读原模拟魔杖，再归档结果未明的任务。")
             return
         if not messagebox.askyesno(
             "归档任务", "不会再次上传。请先核对实际设备，确认归档本次记录？", parent=self.root

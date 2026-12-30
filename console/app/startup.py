@@ -63,6 +63,8 @@ def _observe_windows_acceptance(app):
             if name == "close":
                 app._close()
                 return
+            if name == "export-build-log":
+                app.runtime.export(report.with_name("windows-ci-runtime-log.json"))
             widget = controls.get(name)
             if name == "pov-preview" and app.page_name.get() == "灯光与光绘":
                 app.light_tabs.select(1)
@@ -85,7 +87,8 @@ def _observe_windows_acceptance(app):
                              [row["id"] for row in store.records()])
         try:
             state = {
-                "pid": os.getpid(), "page": app.page_name.get(), "section": app.train_section.get(),
+                "pid": os.getpid(), "window_title": app.root.title(),
+                "page": app.page_name.get(), "section": app.train_section.get(),
                 "task": app.background, "status": app.training_note.get(), "cancelled": app.app_cancel.is_set(),
                 "training_ready": app.train_button.instate(["!disabled"]),
             }

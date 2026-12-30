@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 from zipfile import ZipFile
 
+from console.build_info import BUNDLE_MANIFEST, BuildInfo
 from console.platform.python_process import python_environment
 from console.storage.paths import BUNDLE, app_data
 from console.platform.process_job import tool_process
@@ -35,8 +36,11 @@ class CancelledError(RuntimeError):
     pass
 
 
-def asset_url(commit):
-    return f"https://github.com/{REPOSITORY}/releases/download/windows-{commit}/{ASSET}"
+def asset_url(commit, build=None):
+    if build is not None and build.commit != commit:
+        raise ValueError("Training component belongs to a different Console commit")
+    tag, name = (build.release_tag, build.archive("Training")) if build else (f"windows-{commit}", ASSET)
+    return f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
 
 
 @dataclass(frozen=True)
@@ -49,11 +53,11 @@ class TrainingAsset:
     python_version: str
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path, *, build=None):
         try:
             asset = cls(**json.loads(path.read_bytes()))
             if (not re.fullmatch(r"[a-f0-9]{40}", asset.console_commit)
-                    or asset.url != asset_url(asset.console_commit)
+                    or asset.url != asset_url(asset.console_commit, build)
                     or type(asset.bytes) is not int or not 0 < asset.bytes < MAX_BYTES
                     or not re.fullmatch(r"[a-f0-9]{64}", asset.sha256)
                     or type(asset.unpacked_bytes) is not int or not 0 < asset.unpacked_bytes < 4 * MAX_BYTES
@@ -67,10 +71,12 @@ class TrainingAsset:
         return {"console_commit": self.console_commit, "python_version": self.python_version}
 
 
-def selected_asset():
-    asset = TrainingAsset.read(BUNDLE / MANIFEST)
+def selected_asset(bundle=None):
+    bundle = bundle if bundle is not None else BUNDLE
     try:
-        manifest = json.loads((BUNDLE / "BUNDLE.json").read_bytes())
+        manifest = json.loads((bundle / BUNDLE_MANIFEST).read_bytes())
+        build = BuildInfo.from_dict(manifest["console_build"]) if "console_build" in manifest else None
+        asset = TrainingAsset.read(bundle / MANIFEST, build=build)
         if manifest["console_commit"] != asset.console_commit:
             raise ValueError("candidate mismatch")
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -156,7 +162,8 @@ def open_download(asset):
     if (os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("MUGGLESWAND_WINDOWS_ACCEPTANCE") == "1"
             and port and re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) <= 65535):
-        url = f"http://127.0.0.1:{port}/{ASSET}"
+        name = urlsplit(asset.url).path.rsplit("/", 1)[-1]
+        url = f"http://127.0.0.1:{port}/{name}"
         return build_opener(ProxyHandler({}), SecureRedirect()).open(url, timeout=10)
     return build_opener(SecureRedirect()).open(asset.url, timeout=10)
 

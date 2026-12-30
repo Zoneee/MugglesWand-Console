@@ -2,6 +2,7 @@
 
 from console.app.background import BackgroundTasks
 from console.app.tasks import pending, submit_result
+from console.build_info import get_build_info
 from console.device import probe
 from console.device.identity import inspect_device
 from console.device.session import Features
@@ -14,15 +15,18 @@ from dataclasses import replace
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from console.ui.pages.device_mode import DeviceMode
 from console.ui.pages.device_interaction import DeviceInteraction, MODE_NAMES
 from console.ui.pages.training import DEFAULT_DIRECTORY
 from console.ui.themes.base import install as install_theme
 from console.capture.gestures import GESTURES
 from console.bindings.effects import LIGHTS, FUNCTIONS
 from console.device.device_client import DeviceClient, DeviceError
+from console.device.access import SimulationDeviceAccess
 from console.bindings.center_bindings import BindingEditor
 from console.device.center_panels import Panels
 from console.ui.components.controls import btn, block, enable, line
+from console.ui.pages.feedback import Feedback
 from console.ui.dialogs import common as dialogs
 from console.ui.pages.training_tasks import Training
 from console.ui.pages.library import Library
@@ -35,11 +39,11 @@ PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "
 BG = "#f1f5f9"
 INK = "#152c49"
 BLUE = "#225bd2"
-VERSION = "4.4.1"
 
 
-class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTasks, DeviceInteraction):
-    def __init__(self, root, *, client_factory=DeviceClient, storage=None, history_path=None, pov_api=None, directory=None):
+class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTasks, DeviceInteraction, DeviceMode):
+    def __init__(self, root, *, client_factory=DeviceClient, storage=None, history_path=None, pov_api=None,
+                 directory=None, simulation_factory=SimulationDeviceAccess):
         self.storage = (
             Path(storage)
             if storage
@@ -76,21 +80,22 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.return_to_gesture = None
         self.restore_selection = None
         self.root = root
-        root.title(f"魔杖控制中心 · {VERSION}")
+        root.title(f"魔杖控制中心 · {get_build_info().display}")
         root.geometry("1440x980")
         root.minsize(1150, 850)
         root.configure(background=BG)
-        self._initialize_device(root, client_factory, history_path)
+        self._initialize_device(root, history_path)
         self._initialize_training(root, DEFAULT_DIRECTORY if directory is None else directory)
+        self._initialize_mode(client_factory, simulation_factory)
         self._initialize_bindings(root)
         self._initialize_library(root, pov_api)
         self._style()
         self._layout()
+        self.feedback_records.track_private_inputs()
         self._controls_ready = True
         self._bind_training()
         self._bind_library()
         self.host.trace_add("write", self._host_changed)
-        self.root.bind("<space>", self._space)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.after(50, self._poll_device_events)
         self.refresh()
@@ -137,7 +142,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             anchor="w", padx=18, pady=(17, 0)
         )
         tk.Label(
-            rail, text=f"控制中心   /   {VERSION}", font=("Noto Sans CJK SC", 10), bg=INK, fg="#92bbf9"
+            rail, text=get_build_info().version, font=("Noto Sans CJK SC", 10), bg=INK, fg="#92bbf9"
         ).pack(anchor="w", padx=20, pady=(2, 21))
         for i, name in enumerate(PAGES):
             b = tk.Button(
@@ -157,7 +162,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             )
             b.pack(fill="x", pady=2, padx=7)
             self.nav_buttons[name] = b
-        for title, cmd in (("使用帮助", self._help), ("网页控制台  ↗", self.open_web)):
+        for title, cmd in (("关于", self._about), ("使用帮助", self._help), ("网页控制台  ↗", self.open_web)):
             tk.Button(
                 rail,
                 text=title,
@@ -173,6 +178,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         top = ttk.Frame(root, padding=(14, 8), style="Card.TFrame")
         top.pack(fill="x")
         ttk.Label(top, textvariable=self.page_name, style="Key.TLabel").pack(side="left")
+        self._layout_device_mode(top)
         self.find_button = btn(top, "查找魔杖", self._find_wand, "Primary.TButton", "right")
         self.global_check = btn(top, "检查", self._check, side="right")
         self.global_host = ttk.Entry(top, textvariable=self.host, width=18)
@@ -185,6 +191,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         foot.pack(side="bottom", fill="x")
         self.task_cancel = btn(foot, "取消任务", self.cancel_task, side="right")
         self.global_stop = btn(foot, "停止效果 / 退出模式", lambda: self._perform("stop"), side="right")
+        self.feedback_records = Feedback(self, foot, PAGES, legacy_version=globals().get("VERSION"))
         self.foot_text = tk.StringVar()
         ttk.Label(foot, textvariable=self.foot_text, style="Card.TLabel", wraplength=650).pack(anchor="w")
         self.notebook = ttk.Notebook(root, style="Pages.TNotebook")
@@ -327,6 +334,13 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         if not dialogs.open_manual(USER_GUIDE):
             self._help_summary()
 
+    def _about(self):
+        info = get_build_info()
+        lines = [f"Console 版本：{info.version}", f"构建：{info.display}"]
+        if info.commit:
+            lines.extend((f"构建日期（UTC）：{info.build_date}", f"Console 提交：{info.commit}"))
+        self.report("关于魔杖控制中心", "\n".join(lines))
+
     def report(self, title, text, confirm=False):
         return dialogs.report(self.root, title, text, confirm)
 
@@ -406,11 +420,17 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             kind = "个人模型" if model.get("kind") == "personal" else "内置模型" if model else "未知模型"
             sec = model.get("max_motion_ms", 0) / 1000
             self.headline.set(f"{self._wand_id}  ·  {rssi}  ·  {battery} {charge}  ·  {ble}  ·  {rec}")
+            network_name = net.get("wifi_ssid") if self.simulated and net.get("mode") == "sta" else None
+            config_revision = ""
+            if self.simulated and self.config_session == (self._wand_id, self.boot()) and self.config:
+                config_revision = f"  ·  配置版本 {self.config['revision']}"
             cards = [
                 (
                     ip,
                     ("家庭 Wi-Fi   " if net.get("mode") == "sta" else "")
+                    + (f"{network_name}  ·  " if network_name else "")
                     + rssi
+                    + config_revision
                     + "  ·  "
                     + time.strftime("%H:%M:%S", time.localtime(self.seen)),
                 ),
@@ -432,7 +452,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 f"最近识别    {runtime_log.gesture_label(result['gesture'])}    {result['confidence']:.2%}    "
                 + runtime_log.CODES.get(result["code"], result["code"])
                 if result
-                else "尚无真实手势识别结果"
+                else ("尚无模拟手势识别结果" if self.simulated else "尚无真实手势识别结果")
             )
             phase = runtime_log.PHASES.get(info.get("phase"), "等待运行状态")
             if active:
@@ -455,6 +475,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 channel_label = f"信道 {channel}"
             self.network_live.set(
                 f"当前运行  ·  {net.get('mode', '未知').upper()}  ·  {ip}  ·  {rssi}  ·  {channel_label}"
+                + (f"  ·  {network_name}" if network_name else "")
             )
             missing = "读取失败" if self.telemetry_error else "当前固件未提供"
             mqtt = {True: "未连接", False: "未配置"}.get(t.get("mqtt_configured"), missing)
@@ -534,8 +555,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         ):
             self.notice("请先结束占用设备的任务")
             return
+        lifetime = self.connection_epoch.lifetime
         try:
-            client = self.client_factory(self.host.get())
+            client = self.device_access.client(self.host.get(), lifetime=lifetime)
         except (ValueError, DeviceError) as exc:
             self.notice(exc)
             return
@@ -547,6 +569,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._refresh_device_controls()
 
         def execute():
+            lifetime.check()
             if verify_id:
                 inspect_device(client, verify_id)
             return work(client)
@@ -576,6 +599,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.device_status.set(text)
         new = self.boot()
         if previous is not None and previous != new:
+            if self.connection_epoch.change_host():
+                self._stop_device_streams()
+                self.status_inflight = self.round_checking = False
             if self.checked_session and self.checked_session.boot_id != new:
                 self.checked_session = replace(
                     self.checked_session, boot_id=new, features=Features(control=True), model_storage=None,
@@ -619,6 +645,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         if self._runtime_blocked():
             return
         ident = self.pinned_device_id or self._wand_id
+        access = self.device_access
         self.reset_config(reason="正在读取")
 
         def apply(value):
@@ -626,17 +653,20 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.want_bindings = True
             self.runtime.request()
 
-        self._device_job("读取设备状态", lambda c: dev.snapshot(c, ident, True), apply)
+        self._device_job("读取设备状态", lambda c: access.snapshot(c, ident, True), apply)
 
     def _check(self, *, expected_id=None):
         if self.busy or self._device_job_active or self.wizard_running or self._finder or self._view_thread:
             return
         self.connection_mode = "unknown"
         host, expected = self.host.get(), expected_id or self.pinned_device_id or self._wand_id or None
-        self._device_job("魔杖检查", lambda _: probe.check_wand(host, expected_id=expected),
+        access, cancel = self.device_access, self.connection_epoch.lifetime.cancel
+        self._device_job("魔杖检查", lambda _: access.check(host, cancel=cancel, expected_id=expected),
                          self._apply_check_result)
 
     def _apply_check_result(self, value, wand=None, note="", *, checked_state=None):
+        if value.get("identity_changed") and self.connection_epoch.change_host():
+            self._reset_device_for_host(keep_draft=bool(self.draft))
         old = self._wand_id
         session = value.get("session")
         self.checked_session = session
@@ -663,26 +693,58 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.telemetry = dev.info43(value.get("info", ""))
         self.want_bindings = self._check_state_pending = self.want_verify = True
         state = checked_state if checked_state is not None else value.get("control_state")
+        if state is None:
+            state = probe.control_payload(value.get("state"))
         if state is not None:
             self._apply_device(dict(state, caps=self.current_caps))
         self.notice(self.device_identity.get())
 
     def _close_finder(self, manual):
         self._finder = None
+        if self._switching_device:
+            return
         self.refresh()
         if manual:
             self.global_host.focus_set()
             self.global_host.selection_range(0, "end")
 
     def _accept_wand(self, checked, note):
-        if not self._persist():
-            return
+        if self._mode_switch_problem() or not self._persist():
+            return False
         if self.host.get().strip() != checked.wand.ip:
             self.host.set(checked.wand.ip)
+            if self.host.get().strip() != checked.wand.ip:
+                return False
+        elif self.pinned_device_id and (checked.wand.device_id != self.pinned_device_id or
+                (self.checked_session and self.checked_session.boot_id != checked.wand.boot_id)):
+            if not self._change_device_host():
+                return False
         self._apply_check_result(checked.report, checked.wand, note, checked_state=checked.state)
         self.refresh()
 
     def _host_changed(self, *args):
+        if self._switching_device:
+            return
+        if not self._change_device_host():
+            self._switching_device = True
+            try:
+                self.host.set(self._bound_host)
+            finally:
+                self._switching_device = False
+        else:
+            self._bound_host = self.host.get()
+
+    def _change_device_host(self):
+        if not self.connection_epoch.change_host():
+            self.notice("设备正在写入，请在当前操作结束后修改地址。")
+            return False
+        keep_draft = bool(self.draft and self.draft.edits and not self._persist())
+        self._reset_device_selection()
+        self._reset_device_for_host(keep_draft)
+        self.update_home()
+        return True
+
+    def _reset_device_selection(self):
         self.checked_session = None
         self.pinned_device_id = ""
         self.connection_epoch.invalidate_status()
@@ -699,9 +761,6 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._clear_device_log()
         self.cmd_history.clear()
         self.cmd_index = 0
-        keep_draft = bool(self.draft and self.draft.edits and not self._persist())
-        self._reset_device_for_host(keep_draft)
-        self.update_home()
 
     def mark_offline(self, why, *, keep_session=False):
         if not keep_session:
@@ -727,11 +786,13 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
     def _status_read(self):
         ident, host, gen, ticket = self._wand_id, self.host.get(), self._device_generation, self.status_ticket
         session = self.config_session
+        access, lifetime = self.device_access, self.connection_epoch.lifetime
         self.status_inflight = True
 
         def read():
             try:
-                snap = dev.snapshot(self.client_factory(host), ident, config_session=session)
+                lifetime.check()
+                snap = access.snapshot(access.client(host, lifetime=lifetime), ident, config_session=session)
             except Exception as exc:
                 snap = exc
             self.center_queue.put(("status", gen, ticket, snap))
@@ -788,32 +849,40 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         kind = item[0]
         if kind == "status":
             _, gen, ticket, result = item
+            if gen != self._device_generation:
+                return
             self.status_inflight = False
             if not self.connection_epoch.accepts_status(gen, ticket) or self._runtime_read_blocked():
                 return
             if isinstance(result, Exception):
+                self.feedback_records.error("device_status", result)
                 self.hide_passwords()
                 self.status_failures += 1
                 self.next_status = time.monotonic() + 2
                 self.headline.set(
                     "暂未响应 · 上次状态 " + time.strftime("%H:%M:%S", time.localtime(self.seen))
                 )
-                if isinstance(result, dev.DeviceChanged) or self.status_failures >= 2:
+                if isinstance(result, dev.DeviceChanged):
+                    if self.connection_epoch.change_host():
+                        self._reset_device_for_host(keep_draft=bool(self.draft))
+                    self.mark_offline("设备或启动周期已变化，请重新查找魔杖")
+                elif self.status_failures >= 2:
                     self.mark_offline("连接待核实，请点击检查或查找魔杖")
             else:
                 self._apply_device(result)
         elif kind == "job":
             _, gen, name, apply, result, error = item
-            self._device_job_active = False
-            self._trigger_pending = None
             if gen != self._device_generation:
                 return
+            self._device_job_active = False
+            self._trigger_pending = None
             if error is None and apply:
                 try:
                     apply(result)
                 except Exception as exc:
                     error = exc
             if error:
+                self.feedback_records.error("device_job", error)
                 msg = str(error)
                 self.notice(msg)
                 if name in ("查看密码", "读取配置", "保存设备设置", "核验安装与绑定"):
@@ -850,12 +919,16 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.next_status = time.monotonic() + 0.4
             self.refresh()
         elif kind == "background":
+            if item[1] is self.app_cancel and self.background and item[2] == "error":
+                self.feedback_records.error("background")
             self.background_event(*item[1:])
         elif kind == "scan":
             self.show_scan(*item[1:])
         elif kind == "round":
+            if item[1] != self._device_generation:
+                return
             self.round_checking = False
-            self.round_result = item[1:]
+            self.round_result = item[2:]
             if not self.busy:
                 self.refresh()
 
@@ -876,8 +949,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             row = self.draft.row(idx) if operation == "preview" else self._saved_rows[idx]
             if row["enabled"] and row["function"]["type"] != "none":
                 if not messagebox.askyesno(
-                    "执行完整绑定",
-                    f"手势 {idx} 将执行外部功能\n{bd.row_text(row, self._assets())}\n确认试播？",
+                    "执行模拟绑定" if self.simulated else "执行完整绑定",
+                    (f"在模拟魔杖试播手势 {idx}\n" if self.simulated else f"手势 {idx} 将执行外部功能\n")
+                    + f"{bd.row_text(row, self._assets())}\n确认试播？",
                     parent=self.root,
                 ):
                     return
@@ -912,6 +986,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 ),
                 busy,
             )
+        if self.simulated:
+            self.global_host.configure(state="readonly")
+        self.device_mode_button.disabled_reason = self._mode_switch_problem()
         self.network_panel.controls(blocked)
         for w in self.switches + [self.view_toggle]:
             motion = w in (self.view_toggle, self.view_switch)
@@ -1062,7 +1139,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             return super()._space(event)
 
     def _close(self):
-        if self.critical or self.confirming:
+        if self.critical or self.connection_epoch.lifetime.writing or self.confirming:
             self.notice("正在写入或等待确认，暂不可关闭")
             return
         if not self._persist() and not messagebox.askyesno(

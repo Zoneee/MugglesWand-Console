@@ -7,6 +7,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, filedialog
 
+from console.build_info import get_build_info
 from console.device.device_client import UnsupportedDevice
 from console.device.identity import state_boot
 from console.diagnostics import runtime_log as log
@@ -147,14 +148,17 @@ class RuntimePanel:
         host=self.app.host.get()
         device=self.app._wand_id
         cursor=self.feed.cursor
+        generation = self.app._device_generation
+        access, lifetime = self.app.device_access, self.app.connection_epoch.lifetime
         if not self.info:
             self.note.set("正在读取魔杖运行记录…")
         def worker():
             try:
-                value=log.read_batch(self.app.client_factory(host),device,cursor)
+                lifetime.check()
+                value=log.read_batch(access.client(host, lifetime=lifetime),device,cursor)
             except Exception as exc:
                 value=exc
-            self.app._queue_device_event("runtime",token=token,value=value)
+            self.app._queue_device_event("runtime",generation=generation,token=token,value=value)
         threading.Thread(target=worker,name="runtime-reader",daemon=True).start()
 
     def accept(self,token,value):
@@ -215,7 +219,7 @@ class RuntimePanel:
                        "cancelled":"已取消","replaced":"被覆盖","play_failed":"播放失败"}.get(r["code"])
                 if badge:
                     self.app._recent_action=(r["gesture"],badge,time.monotonic()+1.8)
-                self.app.effects_status.set(f"实机 #{trigger} · {log.label(r)} · {log.fields(r)[-1]}  ｜  查看触发记录可核对功能结果")
+                self.app.effects_status.set(f"{'模拟' if self.app.simulated else '实机'} #{trigger} · {log.label(r)} · {log.fields(r)[-1]}  ｜  查看触发记录可核对功能结果")
             if active and active.get("trigger_id")==trigger and info["phase"] not in ("illumination","indicator"):
                 self.until=time.monotonic()+2
             elif time.monotonic()>self.until:
@@ -288,18 +292,30 @@ class RuntimePanel:
               r["trigger_id"]==row["trigger_id"]] if row["trigger_id"] else [row]
         self._details("\n".join("  ".join(log.fields(r)) for r in rows))
 
-    def export(self):
-        path=filedialog.asksaveasfilename(parent=self.page,defaultextension=".json",
-            filetypes=[("结构化日志","*.json"),("可读文本","*.txt")],initialfile="wand-runtime")
+    def export(self, path=None):
+        if path is None:
+            path = filedialog.asksaveasfilename(parent=self.page, defaultextension=".json",
+                filetypes=[("结构化日志","*.json"),("可读文本","*.txt")], initialfile="wand-runtime")
         if not path:
             return
-        rows=list(self.feed.rows)
-        report=dict(exported=datetime.datetime.now().astimezone().isoformat(),status=self.info,
-                    gaps=self.feed.gaps,events=rows)
-        content=("\n".join(f"{r['device_id']} {r['boot_id']}:{r['seq']}  "+"  ".join(log.fields(r)) for r in rows)
-                 if path.lower().endswith(".txt") else json.dumps(report,ensure_ascii=False,indent=2))
+        path = Path(path)
+        rows = list(self.feed.rows)
+        build = get_build_info()
+        report = dict(exported=datetime.datetime.now().astimezone().isoformat(), status=self.info,
+                      gaps=self.feed.gaps, events=rows, console_build=build.as_dict(),
+                      device_mode=self.app.device_mode)
+        if path.suffix.lower() == ".txt":
+            lines = [f"Console：{build.display}"]
+            if build.commit:
+                lines.append(f"Console 提交：{build.commit}")
+            if self.app.simulated:
+                lines.append("模拟魔杖")
+            lines.extend(f"{r['device_id']} {r['boot_id']}:{r['seq']}  " + "  ".join(log.fields(r)) for r in rows)
+            content = "\n".join(lines)
+        else:
+            content = json.dumps(report, ensure_ascii=False, indent=2)
         try:
-            Path(path).write_text(content,encoding="utf-8")
+            self.app.session_path(path).write_text(content, encoding="utf-8")
             self.note.set(f"已导出 {len(rows)} 条记录至 {path}")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.note.set(f"导出失败 · {exc}")

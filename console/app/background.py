@@ -1,4 +1,5 @@
 """Worker rounds, cancellation and main-thread updates for Console jobs."""
+from contextlib import ExitStack
 from threading import Event
 
 from console.app.tasks import start_worker
@@ -21,16 +22,23 @@ class BackgroundTasks:
         self.notice(kind + "中…")
         self.refresh()
 
+        lifetime = self.connection_epoch.lifetime
+        write = ExitStack()
+
         def emit(event, **kwargs):
             if event == "critical":
-                self.critical = kwargs["active"]
+                if kwargs["active"]:
+                    write.enter_context(lifetime.write())
+                else:
+                    write.close()
             self.center_queue.put(("background", cancel, event, kwargs))
 
         def execute():
-            try:
-                emit("result", value=work(cancel, emit))
-            except Exception as exc:
-                emit("error", error=str(exc))
+            with write:
+                try:
+                    emit("result", value=work(cancel, emit))
+                except Exception as exc:
+                    emit("error", error=str(exc))
 
         start_worker("wand-local-" + kind, execute)
 
@@ -52,6 +60,7 @@ class BackgroundTasks:
                 else:
                     self.job_detail.set(msg)
         elif event == "critical":
+            self.critical = payload["active"]
             if self.critical:
                 self.linked = False
                 self.runtime.reset()
@@ -89,17 +98,24 @@ class BackgroundTasks:
                 )
                 self.training_note.set(msg)
                 self.notice(msg)
+            elif self.simulated and payload["value"].get("simulation_address"):
+                installed = payload["value"]
+                self.job_detail.set("模拟固件已接收 · 正在以原设备身份重新连接")
+                self.notice(self.job_detail.get())
+                self._reconnect_simulated_upgrade(installed["simulation_address"], installed["simulation_id"])
             else:
                 self.job_detail.set("已接收固件 · 切回原网络后检查，地址变化请点击查找魔杖。")
                 self.notice(self.job_detail.get())
                 if payload["value"].get("reconnected"):
-                    self.root.after(100, self._check)
+                    self._after_device(100, self._check)
             self.refresh()
             if self.page_name.get() == "模型与固件":
                 self.scan_library()
 
     def cancel_task(self):
-        if self.critical:
+        # Local motion can acknowledge cancellation after processing the current frame.
+        local_motion = self.simulated and self.busy in ("采集", "试练")
+        if self.critical or (self.connection_epoch.lifetime.writing and not local_motion):
             return
         if self.busy:
             self._stop()

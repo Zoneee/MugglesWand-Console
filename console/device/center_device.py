@@ -1,6 +1,7 @@
 """Bound operations, management telemetry and the console transport."""
 
 from collections import OrderedDict
+from contextlib import nullcontext
 import queue
 import re
 import socket
@@ -182,7 +183,7 @@ def read_password(client, config, key):
     return password
 
 
-def snapshot(client, identity, manual=False, *, config_session=None):
+def snapshot(client, identity, manual=False, *, config_session=None, read_info=_read_info):
     caps = inspect_device(client, identity)
     state = client.state()
     boot = state_boot(state)
@@ -215,9 +216,9 @@ def snapshot(client, identity, manual=False, *, config_session=None):
                     state["network"]["channel"] = radio.get("channel")
     else:
         telemetry = {}
-        if manual and hasattr(client, "host"):
+        if manual and read_info and hasattr(client, "host"):
             try:
-                telemetry = info43(_read_info(client.host))
+                telemetry = info43(read_info(client.host))
             except OSError:
                 pass
     inspect_device(client, caps["device_id"])
@@ -326,7 +327,7 @@ def save_config(client, config, edits):
     return result
 
 
-def terminal(host, cancel, commands, emit):
+def terminal(host, cancel, commands, emit, *, lifetime=None):
     ip, _ = address(host)
     lines = ConsoleLines()
     with socket.create_connection((ip, 8080), timeout=4) as conn:
@@ -338,7 +339,9 @@ def terminal(host, cancel, commands, emit):
             except queue.Empty:
                 pass
             else:
-                conn.sendall(command.encode("utf8") + b"\n")
+                with lifetime.write() if lifetime else nullcontext():
+                    if not cancel.is_set():
+                        conn.sendall(command.encode("utf8") + b"\n")
             try:
                 chunk = conn.recv(4096)
             except socket.timeout:

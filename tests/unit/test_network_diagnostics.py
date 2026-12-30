@@ -5,6 +5,7 @@ from pathlib import Path
 import threading
 import unittest
 from unittest.mock import patch
+from console.build_info import get_build_info
 from console.diagnostics import network_diagnostics as diag
 from console.device.device_client import DeviceError
 
@@ -115,7 +116,9 @@ class DiagnosticHistoryTests(unittest.TestCase):
             diag.export_report(path, report)
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(set(saved), {"tool", "exported_at", "device_id", "capabilities",
-                                          "snapshots", "events", "measurements"})
+                                          "snapshots", "events", "measurements", "console_build"})
+            self.assertEqual(saved["tool"], get_build_info().version)
+            self.assertEqual(saved["console_build"], get_build_info().as_dict())
             self.assertEqual(set(saved["measurements"][0]), {"started", "boot_id", "mode", "samples"})
             self.assertNotIn("secret", str(saved))
         log.select("different", {})

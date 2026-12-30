@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from tests.fixtures.device import ID
 from console.bindings import binding_drafts as bd
+from console.build_info import get_build_info
 from console.ui.pages.control_center import PAGES
 from console.device.device_client import DeviceError
 from console.device import center_device as dev
@@ -308,9 +309,26 @@ class AppTests(CenterFixture):
         content = destination.read_text(encoding="utf-8")
         self.assertNotIn("private-", content)
         result = json.loads(content)
+        self.assertEqual(result["console_build"], get_build_info().as_dict())
         self.assertEqual(result["device_id"], ID)
         self.assertEqual(result["capabilities"]["capture_port"], 8081)
         self.assertEqual([row["boot_id"] for row in result["events"]], [42] * 4)
+
+    def test_console_title_about_and_runtime_exports_share_the_build(self):
+        a = self.app
+        build = get_build_info()
+        self.assertEqual(a.root.title(), f"魔杖控制中心 · {build.display}")
+        with patch.object(a, "report") as show:
+            about = next(widget for widget in a.root.winfo_children()[0].winfo_children()
+                         if "text" in widget.keys() and widget["text"] == "关于")
+            about.invoke()
+        self.assertIn(build.display, show.call_args.args[1])
+        json_path, text_path = self.tmp / "runtime.json", self.tmp / "runtime.txt"
+        for path in (json_path, text_path):
+            with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=path):
+                a.runtime.export()
+        self.assertEqual(json.loads(json_path.read_bytes())["console_build"], build.as_dict())
+        self.assertEqual(text_path.read_text(encoding="utf-8").splitlines()[0], f"Console：{build.display}")
 
     def test_management_read_and_diagnostics(self):
         a = self.app
@@ -318,7 +336,7 @@ class AppTests(CenterFixture):
         self.pump(lambda: a.linked and not a._device_job_active and a.draft)
         self.assertEqual(a.telemetry["battery"], 52)
         self.assertEqual(a._wand_id, ID)
-        with patch("console.ui.pages.device_interaction.run_network_check", return_value=None) as run:
+        with patch("console.device.access.run_network_check", return_value=None) as run:
             a._network_check("measure")
             self.pump(lambda: not a._device_job_active)
             run.assert_called_once()
@@ -341,7 +359,6 @@ class AppTests(CenterFixture):
 
         with patch.object(dev.socket, "create_connection") as connect:
             a = self.open_network()
-            self.assertIn("4.4.1", self.root.title())
             self.assertEqual(a.fields["wifi"].get(), "测试 Wi-Fi")
             self.assertEqual(a.fields["mqtt-port"].get(), "1883")
             self.assertIn("已设置", a.password_states["wifi-pass"].cget("text"))

@@ -5,6 +5,8 @@ import re
 import subprocess
 import os
 
+from console.build_info import version_order
+
 RUNTIME = re.compile(
     r"(?:api-ms-win-crt-[\w-]+|"
     r"(?:msvcp|msvcr|vcruntime|vccorlib|concrt|vcomp|vcamp|atl|mfc[m]?)[0-9][\w-]*|"
@@ -87,6 +89,40 @@ def audit_launcher(launcher):
     return sorted(names)
 
 
+def write_version_files(build_dir, info):
+    """Write equivalent VERSIONINFO resources for PyInstaller and the native launcher."""
+    version = version_order(info.version)
+    flags = 2 if info.prerelease else 0  # VS_FF_PRERELEASE
+    strings = {
+        "FileDescription": "MugglesWand Console",
+        "FileVersion": info.build_id,
+        "ProductName": "MugglesWand Console",
+        "ProductVersion": info.version,
+        "OriginalFilename": "MugglesWand-Console.exe",
+    }
+    frozen = build_dir / "pyinstaller-version.txt"
+    frozen.write_text(
+        f"VSVersionInfo(ffi=FixedFileInfo(filevers={version!r}, prodvers={version!r}, "
+        f"mask=0x3f, flags={flags}, OS=0x40004, fileType=1, subtype=0, date=(0, 0)), "
+        "kids=[StringFileInfo([StringTable('040904B0', ["
+        + ", ".join(f"StringStruct({key!r}, {value!r})" for key, value in strings.items())
+        + "])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])])\n",
+        encoding="ascii",
+    )
+    resource = build_dir / "launcher-version.rc"
+    words = ",".join(map(str, version))
+    resource.write_text(
+        f"1 VERSIONINFO\nFILEVERSION {words}\nPRODUCTVERSION {words}\n"
+        f"FILEFLAGSMASK 0x3fL\nFILEFLAGS {flags}\nFILEOS 0x40004L\nFILETYPE 1\nFILESUBTYPE 0\n"
+        'BEGIN\n  BLOCK "StringFileInfo"\n  BEGIN\n    BLOCK "040904B0"\n    BEGIN\n'
+        + "".join(f'      VALUE "{key}", "{value}\\0"\n' for key, value in strings.items())
+        + '    END\n  END\n  BLOCK "VarFileInfo"\n  BEGIN\n'
+          '    VALUE "Translation", 0x409, 1200\n  END\nEND\n',
+        encoding="ascii",
+    )
+    return frozen
+
+
 def build_launcher(build_dir, target, requirements, *, simulate_missing=False):
     header = build_dir / "runtime-imports.h"
     header.write_text(
@@ -116,9 +152,11 @@ def build_launcher(build_dir, target, requirements, *, simulate_missing=False):
     script.write_text(
         f'@call "{vcvars}" > nul\n'
         '@if errorlevel 1 exit /b 1\n'
+        '@rc /nologo /fo launcher-version.res launcher-version.rc\n'
+        '@if errorlevel 1 exit /b 1\n'
         f'@cl /nologo /O1 /GS- /Zl /utf-8 {define} /I"{build_dir}" "{source}" '
         f'/link /out:"{target}" /subsystem:windows /entry:console_entry /nodefaultlib /Brepro /incremental:no '
-        'kernel32.lib user32.lib shell32.lib\n',
+        'kernel32.lib user32.lib shell32.lib launcher-version.res\n',
         encoding="utf-8",
     )
     subprocess.run(["cmd.exe", "/d", "/c", script.name], cwd=build_dir, check=True)

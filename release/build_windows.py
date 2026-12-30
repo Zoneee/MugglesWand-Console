@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
+from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from http.client import HTTPException
 from importlib.metadata import distributions
@@ -24,11 +26,11 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from build_manual import GUIDE, SOURCE as MANUAL_SOURCE, build as build_manual, render as render_manual
-from console.training.training_runtime import ASSET, COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
-from windows_native import build_launcher, is_runtime, stage_system_runtime
+from console.build_info import BUNDLE_MANIFEST, VERSION as CONSOLE_VERSION, BuildInfo
+from console.training.training_runtime import COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
+from windows_native import build_launcher, is_runtime, stage_system_runtime, write_version_files
 
 RELEASE = ROOT / "release"
-ARCHIVE = "MugglesWand-Console-windows-x64.zip"
 SOFTWARE = Path("3.Software")
 CONSOLE = SOFTWARE / "4.GestureTrainer"
 PACKAGE_LAYOUT = "console-with-downloadable-training-v3"
@@ -40,6 +42,7 @@ ASSET_FILES = frozenset({
 # Modules used by the embedded Python workers and by extracted-package smoke
 # checks. Desktop pages and build tools live in their respective entry points.
 SCRIPT_MODULES = (
+    "build_info",
     "capture.gestures", "capture.raw_preprocessing", "capture.smooth_preprocessing", "capture.wire",
     "device.console_text", "device.device_client", "device.identity",
     "inference.model_runtime", "inference.worker",
@@ -79,6 +82,12 @@ def run(*command, **options):
 
 def git(*command):
     return subprocess.check_output(["git", "-C", str(ROOT), *command]).decode("utf-8").strip()
+
+
+def candidate_build(commit):
+    timestamp = int(git("show", "-s", "--format=%ct", commit))
+    build_date = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+    return BuildInfo(CONSOLE_VERSION, build_date, commit)
 
 
 def fingerprint_sources():
@@ -237,7 +246,7 @@ def licenses_for_wheels(installed, output, *, pins=None, pip_report=None):
 
 def validate_package_members(names, *, training=False):
     allowed = {"python", "licenses", COMPONENT.lower()} if training else {
-        "program", "project", "licenses", "bundle.json", MANIFEST.lower(), "muggleswand-console.exe",
+        "program", "project", "licenses", BUNDLE_MANIFEST.lower(), MANIFEST.lower(), "muggleswand-console.exe",
     }
     project_files = set()
     project_paths = set()
@@ -300,7 +309,7 @@ def zip_release(bundle, archive):
         pending.replace(archive)
 
 
-def stage_training(inputs, work, commit, output):
+def stage_training(inputs, work, info, output):
     stage = work / "training"
     metadata = inputs["python"]
     embed = work / "python.zip"
@@ -334,7 +343,7 @@ def stage_training(inputs, work, commit, output):
             path.unlink()
     native, requirements = stage_system_runtime(stage)
     native["removed_build_files"] = removed
-    write(stage / COMPONENT, {"console_commit": commit, "python_version": metadata["version"]})
+    write(stage / COMPONENT, {"console_commit": info.commit, "python_version": metadata["version"]})
     write(notices / "training-provenance.json", {"python": metadata, "wheels": wheels, "system_runtime": native})
     validate_package_members((path.relative_to(stage).as_posix() for path in stage.rglob("*")), training=True)
     zip_release(stage, output)
@@ -346,7 +355,7 @@ def stage_training(inputs, work, commit, output):
                 if sha256(zipped.read("licenses/" + notice["path"])).hexdigest() != notice["sha256"]:
                     raise ValueError(f"Archived license differs from its pinned source: {notice['path']}")
         unpacked_bytes = sum(entry.file_size for entry in zipped.infolist())
-    asset = TrainingAsset(commit, asset_url(commit), output.stat().st_size, sha(output),
+    asset = TrainingAsset(info.commit, asset_url(info.commit, info), output.stat().st_size, sha(output),
                           unpacked_bytes, metadata["version"])
     return asset, requirements, python_home / "LICENSE.txt"
 
@@ -361,10 +370,10 @@ def stage_console_sources(scripts: Path) -> None:
     build_manual(scripts / GUIDE, copy_images=True)
 
 
-def stage_console(inputs, work, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
-    from dataclasses import asdict
+def stage_console(inputs, work, info, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
+    version_file = write_version_files(work, info)
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
-        "--name", "MugglesWand-Console",
+        "--name", "MugglesWand-Console", "--version-file", version_file,
         "--workpath", work / "freeze", "--specpath", work,
         "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT,
         env=dict(os.environ, SOURCE_DATE_EPOCH=git("show", "-s", "--format=%ct", asset.console_commit),
@@ -392,8 +401,9 @@ def stage_console(inputs, work, asset, training_imports, python_license, *, test
     if missing_launcher:
         build_launcher(work, missing_launcher, requirements, simulate_missing=True)
     write(bundle / MANIFEST, asdict(asset))
-    write(bundle / "BUNDLE.json", {
-        "console_commit": asset.console_commit, "package_fingerprint": package_fingerprint(),
+    write(bundle / BUNDLE_MANIFEST, {
+        "console_build": info.as_dict(), "console_commit": asset.console_commit,
+        "package_fingerprint": package_fingerprint(),
         "test_only": test_only, "layout": PACKAGE_LAYOUT,
         "default_data": data_source, "system_runtime": native,
         "gui_wheels": licenses_for_wheels(gui_wheels, notices / "gui"),
@@ -408,25 +418,27 @@ def build(inputs, output, *, test_only=False, missing_launcher=None):
         raise ValueError("Packaging requires Windows x64 and Python 3.12.10")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Build the ZIPs from a clean, committed Console checkout")
-    commit = git("rev-parse", "HEAD")
+    info = candidate_build(git("rev-parse", "HEAD"))
+    console_name, training_name = info.archive("Console"), info.archive("Training")
     output.mkdir(parents=True, exist_ok=True)
-    for name in (ARCHIVE, ASSET):
+    for name in (console_name, training_name):
         if (output / name).exists():
             raise FileExistsError(f"Candidate already exists: {output / name}")
     with tempfile.TemporaryDirectory(prefix="win-build-", dir=output) as scratch:
         work = Path(scratch)
-        asset, training_imports, python_license = stage_training(inputs, work, commit, work / ASSET)
-        bundle = stage_console(inputs, work, asset, training_imports, python_license, test_only=test_only,
+        asset, training_imports, python_license = stage_training(inputs, work, info, work / training_name)
+        bundle = stage_console(inputs, work, info, asset, training_imports, python_license, test_only=test_only,
                                missing_launcher=missing_launcher)
-        zip_release(bundle, work / ARCHIVE)
-        audit_package(work / ARCHIVE)
-        for name in (ASSET, ARCHIVE):
+        zip_release(bundle, work / console_name)
+        audit_package(work / console_name)
+        for name in (training_name, console_name):
             path = output / name
             (work / name).rename(path)
             print(json.dumps({"asset": name, "bytes": path.stat().st_size, "sha256": sha(path),
-                              "console_commit": commit, "test_only": test_only}), flush=True)
+                              "console_build": info.as_dict(), "test_only": test_only}), flush=True)
         print(json.dumps({"training_system_dlls": sorted(training_imports),
-                          "console_system_runtime": read(bundle / "BUNDLE.json")["system_runtime"]}), flush=True)
+                          "console_system_runtime": read(bundle / BUNDLE_MANIFEST)["system_runtime"]}), flush=True)
+    return info
 
 
 if __name__ == "__main__":
@@ -435,13 +447,18 @@ if __name__ == "__main__":
     parser.add_argument("--check-inputs", action="store_true")
     parser.add_argument("--test-only", action="store_true")
     parser.add_argument("--missing-launcher", type=Path)
+    parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     try:
         inputs = read(RELEASE / "windows-inputs.json")
         if args.check_inputs:
             check_inputs(inputs)
         else:
-            build(inputs, args.output.resolve(), test_only=args.test_only,
-                  missing_launcher=args.missing_launcher.resolve() if args.missing_launcher else None)
+            info = build(inputs, args.output.resolve(), test_only=args.test_only,
+                         missing_launcher=args.missing_launcher.resolve() if args.missing_launcher else None)
+            if args.github_output:
+                with args.github_output.open("a", encoding="utf-8", newline="\n") as results:
+                    print(f"console-archive={info.archive('Console')}", file=results)
+                    print(f"training-archive={info.archive('Training')}", file=results)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Windows bundle blocked: {error}\n")
