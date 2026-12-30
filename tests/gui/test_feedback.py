@@ -75,7 +75,8 @@ class FeedbackGui(CenterFixture):
         self.assertIn(SCREENSHOT_MISSING, self.feedback._status.get())
         self.assertTrue(notice.winfo_viewable())
         self.assertGreaterEqual(notice.winfo_rooty(), button.winfo_rooty() + button.winfo_height())
-        self.assertLessEqual(notice.winfo_rooty() + notice.winfo_height(), 680)
+        relative_bottom = notice.winfo_rooty() + notice.winfo_height() - self.root.winfo_rooty()
+        self.assertLessEqual(relative_bottom, min(680, self.root.winfo_height()))
         self.assertEqual(int(notice.cget("wraplength")), notice.winfo_width())
         overview = self.app.quick_services[1].master.master
         viewport = overview.master
@@ -449,6 +450,34 @@ class FeedbackGui(CenterFixture):
             self.assertEqual(image.getpixel((0, 0)), MASK)
             self.assertGreater(len(image.getcolors(maxcolors=100000)), 4)
 
+
+    def test_feedback_watchdog_reports_while_tk_and_record_lock_are_held(self):
+        from console.app.windows_feedback_probe import FeedbackAcceptanceProbe
+        from console.storage.io import file_lock
+
+        report = self.tmp / "isolated-watch.json"
+        probe = FeedbackAcceptanceProbe(report, stall_seconds=0.01)
+        self.addCleanup(probe.stop.set)
+        self.feedback.acceptance_probe = probe
+        self.store.directory.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.store.directory / "records.lock", exclusive=True):
+            with patch("console.ui.pages.feedback.screenshot", return_value=None):
+                self.root.event_generate("<KeyPress-F8>")
+                self.assertIsNone(self.feedback._capture_worker)
+                # Wait outside Tk while its key has been received and the
+                # records lock cannot be acquired by the writer.
+                for _ in range(40):
+                    if report.is_file():
+                        break
+                    Event().wait(0.02)
+                payload = json.loads(report.read_bytes())
+                self.assertEqual(payload["reason"], "tk_stalled")
+                self.assertIn("f8.key", {event["node"] for event in payload["events"]})
+                self.assertEqual(payload["threads"][0]["role"], "tk")
+                self.assertNotIn(str(self.tmp), json.dumps(payload))
+                self.assertEqual(self.store.records(), [])
+                self.pump(lambda: not self.feedback._working)
+                self.assertIn("写入问题记录失败", self.feedback._status.get())
 
     def test_fast_page_switch_discards_native_pixels_and_preserves_context(self):
         release = Event()

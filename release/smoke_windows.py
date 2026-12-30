@@ -391,6 +391,8 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     window_map = app_data() / "windows-ci-window.json"
     runtime_log = window_map.with_name("windows-ci-runtime-log.json")
     click_file = window_map.with_name("windows-ci-click.txt")
+    feedback_watch = window_map.with_name("windows-ci-feedback-watch.json")
+    feedback_watch_request = feedback_watch.with_suffix(".request")
     directory = DATA_ROOT / "train-v3-smooth"
     seed_samples(directory)
     samples = sample_fingerprint(directory)
@@ -417,11 +419,11 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             return value if value and part in value["status"] else None
         return ready
 
-    def click(control):
+    def click(control, *, timeout=50):
         pending = click_file.with_suffix(".pending")
         pending.write_text(control, encoding="ascii")
         pending.replace(click_file)
-        wait_for(f"{control} reached the Tk window", lambda: not click_file.exists())
+        wait_for(f"{control} reached the Tk window", lambda: not click_file.exists(), timeout=timeout)
 
     def exported_runtime_log():
         try:
@@ -429,17 +431,45 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
         except (OSError, ValueError):
             return None
 
+    def read_feedback_watch():
+        try:
+            with feedback_watch.open("rb") as source:
+                return json.loads(source.read(48_000))
+        except (OSError, ValueError):
+            return None
+
+    def report_feedback_watch():
+        try:
+            feedback_watch_request.touch()
+            wait_for("independent Windows feedback evidence", lambda: not feedback_watch_request.exists(), timeout=3)
+        except (OSError, RuntimeError):
+            pass
+        print("windows_feedback_watch=" + json.dumps(read_feedback_watch(), ensure_ascii=False), flush=True)
+
+    def kill_tree(process):
+        try:
+            subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                           capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"windows_acceptance=taskkill.failed:{type(error).__name__}", flush=True)
+        if process.poll() is None:
+            process.kill()
+
     @contextmanager
     def gui(port, trial_port="", *, simulation=False):
         window_map.unlink(missing_ok=True)
         runtime_log.unlink(missing_ok=True)
         click_file.unlink(missing_ok=True)
+        if simulation:
+            feedback_watch.unlink(missing_ok=True)
+            feedback_watch_request.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
                    MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port),
                    MUGGLESWAND_ALPHA_SIMULATION="1" if simulation else "0",
                    MUGGLESWAND_TRIAL_LOOPBACK_PORT=str(trial_port))
         with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
             first = None
+            failed = False
             try:
                 first = wait_for("the extracted Console window", observe(page="魔杖总览"))
                 if first["window_title"] != f"魔杖控制中心 · {build.display}":
@@ -461,26 +491,30 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 wait_for("enabled Start training button", observe(section="模型训练", training_ready=True))
                 yield
             except Exception:
+                failed = True
+                if simulation:
+                    report_feedback_watch()
                 print(f"Windows GUI observation: {observe()()}", flush=True)
                 print(json.dumps({"launcher_pid": process.pid, "exit": process.poll(),
                                   "visible_windows": startup_windows(user)}), flush=True)
                 raise
             finally:
-                if not first and process.poll() is None:
-                    subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
-                                   capture_output=True, timeout=10, check=False)
-                if first and process.poll() is None:
-                    if observe(task=None)():
-                        click("close")
-                    else:
-                        subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
-                                       capture_output=True, timeout=10, check=False)
                 try:
+                    if process.poll() is None and first and observe(task=None)():
+                        print("windows_acceptance=close.request", flush=True)
+                        click("close", timeout=5)
+                    elif process.poll() is None:
+                        kill_tree(process)
                     process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    subprocess.run(["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
-                                   capture_output=True, timeout=10, check=False)
-                    process.wait(timeout=15)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    if simulation:
+                        report_feedback_watch()
+                    if process.poll() is None:
+                        kill_tree(process)
+                        process.wait(timeout=15)
+                    if not failed:
+                        raise
+                    print(f"windows_acceptance=close.failed:{type(error).__name__}", flush=True)
 
     def result_after(previous=None):
         def result():

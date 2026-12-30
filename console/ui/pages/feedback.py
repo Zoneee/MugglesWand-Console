@@ -188,6 +188,7 @@ class Feedback:
         self._layout_version = 0
         self._jobs = deque()
         self._capture_worker = None
+        self._capture_pending = False
         self._capture_geometry = {}
         self._capture_regions = ()
         self._private_label_origins = {}
@@ -195,6 +196,7 @@ class Feedback:
         self._working = False
         self._saved_count = 0
         self._capture_timeout = 0.65
+        self.acceptance_probe = None
         self.record_button = ttk.Button(parent, text="记个问题", command=self._record_button)
         self.record_button.pack(side="left", padx=(0, 3))
         self.records_button = ttk.Button(parent, text="问题记录", command=self.show)
@@ -421,6 +423,9 @@ class Feedback:
         created = timestamp()
         hang = getattr(self.app, "hang", None)
         trace = hang.f8() if hang is not None else None
+        if self.acceptance_probe is not None:
+            trace = self.acceptance_probe.f8(trace)
+            self.acceptance_probe.mark("f8.key")
         context = self._context(page)
         self._remember_inputs()
         focused = self._control(focus)
@@ -450,7 +455,8 @@ class Feedback:
             plan = prepare_capture(window, _public_regions(window, self.pages))
         except tk.TclError:
             plan = None
-        if plan is not None and (self._capture_worker is None or not self._capture_worker.is_alive()):
+        if plan is not None and not self._capture_pending and (
+                self._capture_worker is None or not self._capture_worker.is_alive()):
             job.plan = plan
             job.layout_version = self._layout_version
             visible = [w for w in (window, *_walk(window)) if w.winfo_viewable()]
@@ -465,17 +471,38 @@ class Feedback:
                 and not any(_overlap(_box(w, origin), region) for region in plan.regions)
             }
             job.deadline = time.monotonic() + self._capture_timeout
-            job.image = image_result = Queue(maxsize=1)
-            self._capture_worker = submit_result(
-                "feedback-image", lambda: screenshot(plan, trace=trace),
-                lambda png, error: image_result.put_nowait((png, error)),
-            )
+            job.image = Queue(maxsize=1)
+            self._capture_pending = True
+            self.root.after_idle(self._start_capture, job)
         self._jobs.append(job)
         if not self._working:
             # A receipt can wrap into more lines. Keep the existing text
             # and bounds until the screenshot has been checked and saved.
             self._working = True
             self.root.after(15, self._poll_records)
+
+    def _start_capture(self, job):
+        self._capture_pending = False
+        plan, trace, image_result = job.plan, job.trace, job.image
+        if time.monotonic() >= job.deadline or not self._matching_capture(job):
+            if self.acceptance_probe is not None:
+                self.acceptance_probe.mark("f8.image.skipped")
+            image_result.put_nowait((None, None))
+            return
+        self._capture_worker = submit_result(
+            "feedback-image", lambda: screenshot(plan, trace=trace),
+            self._feedback_result(image_result, "f8.image.result"),
+        )
+
+    def _feedback_result(self, mailbox, node):
+        probe = self.acceptance_probe
+
+        def deliver(value, error):
+            if probe is not None:
+                probe.mark(node)
+            mailbox.put_nowait((value, error))
+
+        return deliver
 
     def _matching_capture(self, job):
         try:
@@ -512,7 +539,7 @@ class Feedback:
         snapshot, trace, store = job.snapshot, job.trace, self.store
         self._saving = saved = Queue(maxsize=1)
         submit_result("feedback-record", lambda: store.save(snapshot, png, trace=trace),
-                      lambda record, error: saved.put_nowait((record, error)))
+                      self._feedback_result(saved, "f8.store.result"))
         self.root.after(15, self._poll_records)
 
     def _receipt(self, job, record, error):

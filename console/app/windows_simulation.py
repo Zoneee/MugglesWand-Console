@@ -44,7 +44,12 @@ def exercise(app, profile, facts):
 
     def f8(expected_page):
         feedback = app.feedback_records
+        probe = feedback.acceptance_probe
+        if probe is not None:
+            probe.mark("f8.focus.request")
         app.global_host.focus_force()
+        if probe is not None:
+            probe.mark("f8.focus.return")
         last_layout = feedback._layout_version
         quiet_since = monotonic()
 
@@ -62,8 +67,13 @@ def exercise(app, profile, facts):
         # reach its device or recording milestone before Tk has drawn it.
         yield f"feedback layout · {expected_page}", ready_to_capture
         before = len(feedback.store.records())
-        app.global_host.event_generate("<KeyPress-F8>")
-        yield f"feedback record · {expected_page}", lambda: not feedback._working
+        receipts = feedback._saved_count
+        if probe is not None:
+            probe.mark("f8.dispatch")
+        app.global_host.event_generate("<KeyPress-F8>", when="tail")
+        yield f"feedback record · {expected_page}", lambda: (
+            not feedback._working and feedback._saved_count > receipts
+        )
         rows = feedback.store.records()
         require(len(rows) == before + 1 and rows[-1]["context"]["page"] == expected_page,
                 f"F8 did not save one record on {expected_page}")

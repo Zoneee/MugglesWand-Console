@@ -33,6 +33,7 @@ def _observe_windows_acceptance(app):
     # Use Tk button activation in hosted acceptance. Modal windows belonging
     # to the runner can otherwise interrupt a synthetic press/release pair.
     import os
+    from time import monotonic
 
     from console.storage.io import atomic_json
     from console.storage.paths import BUNDLE, app_data
@@ -44,6 +45,12 @@ def _observe_windows_acceptance(app):
     action = report.with_name("windows-ci-click.txt")
     alpha_simulation = os.environ.get("MUGGLESWAND_ALPHA_SIMULATION") == "1"
     simulation_state = {}
+    probe = None
+    if alpha_simulation:
+        from console.app.windows_feedback_probe import FeedbackAcceptanceProbe
+        probe = FeedbackAcceptanceProbe(report.with_name("windows-ci-feedback-watch.json"))
+        app.feedback_records.acceptance_probe = probe
+        app.root.bind("<Destroy>", lambda event: probe.stop.set() if event.widget is app.root else None, add="+")
     trial_port = os.environ.get("MUGGLESWAND_TRIAL_LOOPBACK_PORT", "")
     trial_host = (f"127.0.0.1:{trial_port}" if trial_port.isascii() and trial_port.isdecimal()
                   and len(trial_port) <= 5 and 1 <= int(trial_port) <= 65535 else None)
@@ -55,6 +62,8 @@ def _observe_windows_acceptance(app):
 
     def observe():
         nonlocal observed_session, read_trial_finish
+        if probe is not None:
+            probe.pulse = monotonic()
         if action.exists():
             try:
                 name = action.read_text(encoding="ascii")
@@ -62,6 +71,8 @@ def _observe_windows_acceptance(app):
             except OSError:
                 name = None
             if name == "close":
+                if probe is not None:
+                    probe.mark("close.received")
                 app._close()
                 return
             if name == "export-build-log":
@@ -92,6 +103,11 @@ def _observe_windows_acceptance(app):
             }
             if alpha_simulation:
                 state["alpha_simulation"] = simulation_state
+                state["viewport"] = {
+                    "screen": [app.root.winfo_screenwidth(), app.root.winfo_screenheight()],
+                    "client": [app.root.winfo_width(), app.root.winfo_height()],
+                    "tk_scaling": round(float(app.root.tk.call("tk", "scaling")), 3),
+                }
             if trial_host:
                 preview = app.pov_preview
                 session = app.session

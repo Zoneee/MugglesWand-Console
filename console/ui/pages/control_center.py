@@ -85,6 +85,11 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         height = min(980, root.winfo_screenheight() - 80)
         root.geometry(f"{width}x{height}")
         root.minsize(min(width, 1150), min(height, 850))
+        if root.tk.call("tk", "windowingsystem") == "win32":
+            # Keep the small initial size, while preserving the normal layout
+            # when this window is resized or moved to a larger monitor.
+            max_width, max_height = root.maxsize()
+            root.maxsize(max(max_width, 1440), max(max_height, 980))
         root.configure(background=BG)
         self._initialize_device(root, history_path)
         self._initialize_training(root, DEFAULT_DIRECTORY if directory is None else directory)

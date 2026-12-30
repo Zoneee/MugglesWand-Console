@@ -170,6 +170,9 @@ class TrainingPageTests(unittest.TestCase):
 
 
     def show_capture_window(self):
+        # These tests exercise keyboard routing at the original full layout.
+        # The compact startup window has its own reachability regression.
+        self.root.geometry("1440x980")
         self.root.deiconify()
         self.root.update()
         self.app.trace.wave.focus_force()
