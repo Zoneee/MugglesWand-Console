@@ -423,7 +423,9 @@ class DeviceInteraction:
             return
         device=self._wand_id
         generation = self._device_generation
-        boot = self.boot() or (info.get("boot_id") if info.get("device_id") == device else None)
+        boot = None
+        if operation != "stop":
+            boot = self.boot() or (info.get("boot_id") if info.get("device_id") == device else None)
         draft=None
         try:
             if operation=="preview":

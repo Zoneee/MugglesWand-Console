@@ -161,8 +161,11 @@ class BindingConfirmationTests(CenterFixture):
         ])
         self.assert_untouched(1)
 
-    def test_failed_grab_releases_confirmation_for_next_attempt(self):
+    def test_failed_creation_or_grab_releases_confirmation_for_next_attempt(self):
         app = self.app
+        with patch("console.ui.dialogs.feedback_modal.tk.Toplevel", side_effect=tk.TclError("fixture")):
+            app.trigger_buttons[0].invoke()
+            self.assertFalse(app.confirming)
         with patch.object(tk.Toplevel, "grab_set", side_effect=tk.TclError("fixture")):
             app.trigger_buttons[0].invoke()
             self.assertTrue(app.confirming)

@@ -90,11 +90,11 @@ def _show(root, on_open, args):
 
 def confirm(root, title, message, on_result, *, on_open):
     """Open a cancellable Tk confirmation and return to the main event loop."""
-    previous_focus = root.focus_get()
-    window = tk.Toplevel(root)
-    window.withdraw()
-    window.transient(root)
-    window.title(title)
+    try:
+        previous_focus = root.focus_get()
+    except (KeyError, tk.TclError):
+        previous_focus = None
+    window = None
     finished = armed = False
     map_timeout = None
 
@@ -103,10 +103,10 @@ def confirm(root, title, message, on_result, *, on_open):
         if finished:
             return
         finished = True
-        if map_timeout is not None:
-            root.after_cancel(map_timeout)
         try:
-            if not destroyed:
+            if map_timeout is not None:
+                root.after_cancel(map_timeout)
+            if window is not None and not destroyed:
                 window.destroy()  # Tk releases this window's grab.
             if previous_focus is not None and previous_focus.winfo_exists():
                 previous_focus.focus_set()
@@ -127,7 +127,7 @@ def confirm(root, title, message, on_result, *, on_open):
                 no.focus_force()
             else:
                 no.focus_set()
-        except tk.TclError:
+        except (KeyError, tk.TclError):
             finish(False)
             return
         armed = True
@@ -143,6 +143,10 @@ def confirm(root, title, message, on_result, *, on_open):
         return "break"
 
     try:
+        window = tk.Toplevel(root)
+        window.withdraw()
+        window.transient(root)
+        window.title(title)
         content = ttk.Frame(window, padding=16)
         content.pack(fill="both", expand=True)
         ttk.Label(content, text=HEADERS["question"], style="Section.TLabel").pack(anchor="w")
@@ -161,5 +165,5 @@ def confirm(root, title, message, on_result, *, on_open):
         on_open(window)
         map_timeout = root.after(2000, lambda: finish(False))
         window.deiconify()
-    except tk.TclError:
+    except (KeyError, tk.TclError):
         finish(False)
