@@ -203,8 +203,10 @@ class SimulatedWandGUI(CenterFixture):
         app.end_button.invoke()
         self.pump(lambda: app.manual_state == "preview" and app.save_button.instate(("!disabled",)))
         app.save_button.invoke()
-        self.pump(lambda: app.statuses[0].count == 1)
-        app.task_cancel.invoke()
+        self.pump(lambda: app.statuses[0].count == 1 and not app.critical)
+        with app.connection_epoch.lifetime.write():
+            app.task_cancel.invoke()
+            self.assertTrue(app.cancel.is_set())
         self.pump(lambda: app.busy is None)
         app.trace_buttons[0].invoke()
         self.assertTrue(any(row["status"] == "saved" for row in app.attempts))
@@ -219,7 +221,9 @@ class SimulatedWandGUI(CenterFixture):
         self.pump(lambda: app.last_trial and app.last_trial.get("diagnostic_status") == "complete")
         self.assertTrue(app.last_trial["model"]["simulated"])
         self.assertEqual(app.last_trial["automatic"]["status"], "single")
-        app.task_cancel.invoke()
+        with app.connection_epoch.lifetime.write():
+            app.task_cancel.invoke()
+            self.assertTrue(app.cancel.is_set())
         self.pump(lambda: app.busy is None)
 
         saved = app._pov_path()

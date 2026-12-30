@@ -108,7 +108,9 @@ class BackgroundTasks:
                 self.scan_library()
 
     def cancel_task(self):
-        if self.critical or self.connection_epoch.lifetime.writing:
+        # Local motion can acknowledge cancellation after processing the current frame.
+        local_motion = self.simulated and self.busy in ("采集", "试练")
+        if self.critical or (self.connection_epoch.lifetime.writing and not local_motion):
             return
         if self.busy:
             self._stop()
