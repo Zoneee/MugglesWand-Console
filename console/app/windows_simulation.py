@@ -1,6 +1,7 @@
 """Exercise the installed Console using its Tk controls and local simulator."""
 
 import json
+import platform
 import sys
 from pathlib import Path
 from time import monotonic
@@ -153,9 +154,12 @@ def exercise(app, profile, facts):
     sample = Path(app.directory.get()) / "12.csv"
     require(not sample.exists() and app.statuses[12].count == 0, "Preview saved before explicit adoption")
     app.save_button.invoke()
-    yield "explicit adoption", lambda: app.statuses[12].count == 1 and not app.critical
+    yield "explicit adoption", lambda: (app.statuses[12].count == 1 and app.manual_state == "ready"
+                                        and not app.critical and app.task_cancel.instate(("!disabled",)))
     require(sample.is_file(), "Adoption did not persist the sample")
-    app.task_cancel.invoke()
+    with app.connection_epoch.lifetime.write():
+        app.task_cancel.invoke()
+        require(app.cancel.is_set(), "The capture stop control did not cancel")
     yield "capture closed", lambda: app.busy is None
 
     app.train_tabs[2].invoke()
@@ -170,7 +174,10 @@ def exercise(app, profile, facts):
     app.end_button.invoke()
     yield "demo classification", lambda: app.last_trial and app.last_trial.get("diagnostic_status") == "complete"
     require(app.last_trial["model"]["simulated"] and "预设演示" in app.phase.get(), "Demo classification label missing")
-    app.task_cancel.invoke()
+    yield "trial stop available", lambda: not app.critical and app.task_cancel.instate(("!disabled",))
+    with app.connection_epoch.lifetime.write():
+        app.task_cancel.invoke()
+        require(app.cancel.is_set(), "The trial stop control did not cancel")
     yield "demo trial closed", lambda: app.busy is None
 
     app.nav_buttons["模型与固件"].invoke()
@@ -225,7 +232,10 @@ def exercise(app, profile, facts):
 
 def start(app, profile, state):
     """Run a single fixed script in a dedicated acceptance process."""
-    facts = {"external_attempts": 0, "steps": []}
+    # On some Windows versions platform.uname falls back to running cmd /c ver.
+    # Resolve actual OS metadata before isolating the simulator and its F8 capture.
+    platform.uname()
+    facts = {"external_attempts": 0, "blocked_events": [], "steps": []}
     old_ask = messagebox.askyesno
     old_conflict = messagebox.askyesnocancel
     old_report = app.report
@@ -233,6 +243,7 @@ def start(app, profile, state):
     def isolate(event, _args):
         if event.startswith("socket.") or event in {"subprocess.Popen", "os.startfile"}:
             facts["external_attempts"] += 1
+            facts["blocked_events"].append(event)
             raise RuntimeError(f"Unexpected external access in simulation: {event}")
 
     def confirm(title, *args, **kwargs):

@@ -138,8 +138,11 @@ class AlphaGui(simulator.SimulatedWandGUI):
         for stamp in (60, 70):
             widget.event_generate("<KeyPress-a>", time=stamp)
         widget.event_generate("<KeyRelease-a>", time=80)
-        self.pump(lambda: app.statuses[12].count == 1)
-        app.task_cancel.invoke()
+        self.pump(lambda: app.statuses[12].count == 1 and app.manual_state == "ready" and not app.critical
+                  and app.task_cancel.instate(("!disabled",)))
+        with app.connection_epoch.lifetime.write():
+            app.task_cancel.invoke()
+            self.assertTrue(app.cancel.is_set())
         self.pump(lambda: app.busy is None)
 
         directory = app.sample_directory(app.directory.get())
