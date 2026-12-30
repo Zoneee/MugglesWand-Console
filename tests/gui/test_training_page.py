@@ -1,4 +1,7 @@
 """Hidden real Tk with the actual collector/store and a localhost protocol peer."""
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -66,6 +69,14 @@ class TrainingPageTests(unittest.TestCase):
         self.app.capabilities, self.app.connection_mode = result, "normal"
         self.app.refresh()
         return result
+
+    @contextmanager
+    def capture_capability_response(self, port):
+        caps = self.caps(port)
+        # Both the page import and the device adapter use the probe's HTTP read.
+        with patch("console.device.probe._get", return_value=(200, json.dumps(caps))) as read:
+            yield
+            read.assert_called_once_with("127.0.0.1", "/api/capabilities", 80)
 
     def test_default_dataset_does_not_create_fake_personal_rows(self):
         self.assertEqual(len(self.app.recollect_buttons), 13)
@@ -174,11 +185,60 @@ class TrainingPageTests(unittest.TestCase):
         self.key_event(key, "Press")
         self.key_event(key, "Release")
 
+    def assert_f8_only_records_feedback(self):
+        app = self.app
+        session = app.session
+        phase = app.manual_state if app.busy == "采集" else "空闲"
+
+        def capture_snapshot():
+            return deepcopy((
+                app.busy, app.manual_state, app.selected, app.preview, app.displayed_attempt_id,
+                app.capture_command_pending, app.critical, app.cancel.is_set(),
+                session.state if session else None,
+                session.recording if session else None,
+                session.preview if session else None,
+                data.load_attempts(self.directory, app.selected),
+                {path.name: path.read_bytes() for path in self.directory.glob("*.csv")},
+            ))
+
+        before = capture_snapshot()
+        feedback = getattr(app, "feedback_records", None)
+        with ExitStack() as stack:
+            if session:
+                command = stack.enter_context(patch.object(session, "command", wraps=session.command))
+            if feedback is not None:
+                records = {row["id"]: row for row in feedback.store.records()}
+            else:
+                # Main has no feedback consumer. Prove the event reaches another binding.
+                events = []
+                binding = self.root.bind("<F8>", lambda _: events.append("F8"), add="+")
+                stack.callback(self.root.unbind, "<F8>", binding)
+
+            self.press("F8")
+            self.root.update()
+            self.assertEqual(self.errors, [])
+            if session:
+                command.assert_not_called()
+            self.assertIs(app.session, session)
+            self.assertEqual(capture_snapshot(), before)
+
+            if feedback is not None:
+                current = {row["id"]: row for row in feedback.store.records()}
+                self.assertEqual({key: current[key] for key in records}, records)
+                created = [row for key, row in current.items() if key not in records]
+                self.assertEqual(len(created), 1)
+                self.assertEqual(created[0]["trigger"], "F8")
+                self.assertEqual(created[0]["context"]["page"], "手势训练")
+                self.assertEqual(created[0]["context"]["capture_phase"], phase)
+                self.assertEqual(created[0]["context"]["gesture_slot"], app.selected)
+            else:
+                self.assertEqual(events, ["F8"])
+
     def test_capture_keys_respect_input_dialog_focus_and_page(self):
         self.show_capture_window()
         session = CaptureSession("ignored", self.directory, 0, 5, "manual", self.app._emit)
         self.app.busy, self.app.session, self.app.manual_state = "采集", session, "ready"
-        self.app._manual_buttons()
+        self.app.refresh()
         self.app.log_frame.grid(row=4, column=0)
         self.root.update()
         for widget in (self.app.global_host, self.app.dir_entry, self.app.spin, self.app.mode_combo,
@@ -187,9 +247,9 @@ class TrainingPageTests(unittest.TestCase):
             self.root.update()
             for key in ("space", "a", "d", "r", "q", "e", "Escape"):
                 self.press(key)
-        self.app.dir_entry.state(("!disabled",))
         self.app.dir_entry.focus_force()
         self.root.update()
+        self.app.dir_entry.configure(state="normal")
         self.app.dir_entry.delete(0, "end")
         self.app.dir_entry.insert(0, "正在输入")
         self.press("q")
@@ -225,10 +285,7 @@ class TrainingPageTests(unittest.TestCase):
         self.root.update()
         self.app.trace.wave.focus_force()
         self.root.update()
-        f8_events = []
-        self.root.bind("<F8>", lambda _: f8_events.append("F8"))
-        self.press("F8")
-        self.assertEqual(f8_events, ["F8"])
+        self.assert_f8_only_records_feedback()
         self.assertTrue(session.commands.empty())
         self.press("space")
         self.assertEqual(session.commands.get_nowait()[0], "begin")
@@ -259,10 +316,10 @@ class TrainingPageTests(unittest.TestCase):
         ]
         for number, actions in enumerate(action_sets):
             with self.subTest(gesture=number), LocalV2Wand() as wand:
-                caps = self.caps(wand.port)
                 expected = []
-                with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+                with self.capture_capability_response(wand.port):
                     self.pump(lambda: self.app.begin_button.instate(("!disabled",)))
+                    self.assert_f8_only_records_feedback()
                     self.press("space")
                     self.pump(lambda: self.app.manual_state == "recording")
                     for index, decision in enumerate(actions):
@@ -270,6 +327,8 @@ class TrainingPageTests(unittest.TestCase):
                         raw = [frame(seq, .2 + index * .03) for seq in range(index*30, (index+1)*30)]
                         wand.send_frames(raw)
                         self.pump(lambda: len(self.app.session.recording) == 30)
+                        if index == 0:
+                            self.assert_f8_only_records_feedback()
                         if decision != "Escape":
                             self.press("space")
                             self.pump(lambda: self.app.manual_state == "preview")
@@ -277,11 +336,15 @@ class TrainingPageTests(unittest.TestCase):
                             self.press("e")
                             self.press("Escape")
                             self.assertEqual(self.app.preview["id"], pending_id)
+                            if index == 0:
+                                self.assert_f8_only_records_feedback()
                         self.press(decision)
                         state = "recording" if decision == "r" else "ready"
                         self.pump(lambda: self.app.manual_state == state)
                         if decision == "a":
                             expected.append(raw)
+                            if index == 0:
+                                self.assert_f8_only_records_feedback()
                         if index < len(actions)-1 and decision != "r":
                             self.press("space")
                             self.pump(lambda: self.app.manual_state == "recording")
@@ -300,8 +363,7 @@ class TrainingPageTests(unittest.TestCase):
     def test_held_keys_save_lock_and_retry_after_write_failure(self):
         self.show_capture_window()
         with LocalV2Wand() as wand:
-            caps = self.caps(wand.port)
-            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+            with self.capture_capability_response(wand.port):
                 self.key_event("space", "Press")
                 self.pump(lambda: self.app.manual_state == "recording")
                 self.key_event("space", "Press")  # Windows-style repeat
@@ -350,8 +412,7 @@ class TrainingPageTests(unittest.TestCase):
         original = csv_path.read_bytes()
         self.show_capture_window()
         with LocalV2Wand() as wand:
-            caps = self.caps(wand.port)
-            with patch("console.ui.pages.training.get_capabilities", return_value=caps):
+            with self.capture_capability_response(wand.port):
                 self.pump(lambda: self.app.begin_button.instate(("!disabled",)))
                 self.press("space")
                 self.pump(lambda: self.app.manual_state == "recording")
