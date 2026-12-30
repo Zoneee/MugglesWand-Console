@@ -102,9 +102,9 @@ def observe_confirmation(root, window, *, trace=None):
         nonlocal focused
         if not still_open():
             return
-        focused_path = root.tk.call("focus", "-displayof", window._w)
+        focused_path = str(root.tk.call("focus", "-displayof", window._w))
         now_focused = bool(focused_path) and (
-            focused_path == window._w or str(focused_path).startswith(window._w + ".")
+            focused_path == window._w or focused_path.startswith(window._w + ".")
         )
         if now_focused != focused:
             focused = now_focused
@@ -116,9 +116,9 @@ def observe_confirmation(root, window, *, trace=None):
             first_input = True
             trace.mark("confirm.first_input")
 
-    def observe_grab():
+    def observe_grab(_event=None):
         nonlocal grabbed
-        if still_open() and not grabbed and root.tk.call("grab", "current", window._w) == window._w:
+        if still_open() and not grabbed and str(root.tk.call("grab", "current", window._w)) == window._w:
             grabbed = True
             trace.mark("confirm.grabbed")
 
@@ -133,4 +133,5 @@ def observe_confirmation(root, window, *, trace=None):
     window.bind("<FocusOut>", focus, add="+")
     window.bind("<KeyPress>", input_received, add="+")
     window.bind("<ButtonPress>", input_received, add="+")
+    window.bind("<<ConsoleConfirmGrabbed>>", observe_grab, add="+")
     window.bind("<Destroy>", closed, add="+")

@@ -152,9 +152,11 @@ class HangDiagnosticsGUI(CenterFixture):
         for click in clicks:
             nodes = [event["node"] for event in rows if event["operation"] == click["operation"]]
             self.assertEqual(nodes.count("confirm.visible"), 1)
+            self.assertEqual(nodes.count("confirm.grabbed"), 1)
             self.assertEqual(nodes.count("confirm.cancel"), 1)
             self.assertEqual(nodes.count("confirm.closed"), 1)
         self.assertTrue(any(event["node"] == "confirm.focus_out" for event in rows))
+        self.assertTrue(any(event["node"] == "confirm.focus_in" for event in rows))
         self.assertFalse(app.hang.store.records())
         self.assertEqual(app.device_access.writes[TRIGGER], 0)
 

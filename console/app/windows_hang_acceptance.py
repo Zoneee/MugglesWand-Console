@@ -94,7 +94,9 @@ def exercise(app, facts):
         click = next(row for row in rows if row["node"] == "trial.click")
         related = [row for row in rows if row["operation"] == click["operation"]]
         related_nodes = [row["node"] for row in related]
-        if related_nodes.count("confirm.visible") != 1 or related_nodes.count("confirm.cancel") != 1:
+        if any(related_nodes.count(node) != 1 for node in (
+            "confirm.visible", "confirm.grabbed", "confirm.cancel"
+        )):
             raise AssertionError(f"Confirmation evidence incomplete for {case}")
         if case == "f8_before" and not any(row["node"] == "f8.key"
                                            and row["operation"] == click.get("preceding_f8") for row in rows):

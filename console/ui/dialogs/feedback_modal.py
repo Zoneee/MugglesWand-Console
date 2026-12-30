@@ -91,6 +91,8 @@ def _show(root, on_open, args):
     with stage(trace, "confirm.grab"):
         window.grab_set()
         buttons[default].focus_set()
+        if trace is not None:
+            window.event_generate("<<ConsoleConfirmGrabbed>>")
     window.wait_window()
     with stage(trace, "confirm.restore"):
         if prior_grab and prior_grab.winfo_exists():
