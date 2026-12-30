@@ -205,7 +205,8 @@ class AppTests(CenterFixture):
         self.pump()
         self.assertTrue(a.preview_device.instate(["disabled"]))
         self.assertTrue(a.play_saved.instate(["!disabled"]))
-        with patch("tkinter.messagebox.askyesno", return_value=True):
+        with patch("console.ui.dialogs.feedback_modal.confirm",
+                   side_effect=lambda _root, _title, _message, result, **_: result(True)):
             a.play_saved.invoke()
             self.pump(lambda: not a._device_job_active)
             a.binding_parameter.set("updated")

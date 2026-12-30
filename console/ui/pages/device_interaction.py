@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 from collections import deque
+from functools import partial
 import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 
 from console.diagnostics import runtime_log as runtime_log
 from console.app.tasks import ConnectionEpoch, pending
 from console.device.device_client import address
-from console.bindings.effects import (FUNCTIONS, LIGHTS)
+from console.bindings.binding_drafts import row_text
+from console.capture.gestures import GESTURES
 from console.capture.smooth_preprocessing import Filter
 from console.diagnostics.network_diagnostics import select_fields, STATUS_FIELDS, stamp
 from console.device import wand_discovery as discovery
 from console.device.discovery_dialog import FindWand
+from console.ui.dialogs import feedback_modal
 
 
 
@@ -407,8 +410,8 @@ class DeviceInteraction:
         return bool(self.busy or self._device_job_active or self._finder or self.critical or self.closing
                     or self._view_thread is not None or self.network_panel.running or self.connection_mode=="ota")
 
-    def _execute_binding(self, operation, number=None):
-        if self._runtime_blocked():
+    def _prepare_binding_execution(self, operation, number=None, *, origin):
+        if self.confirming or self._runtime_blocked():
             return
         info=self.runtime.info
         if operation=="stop" and info and info["device_id"]==self._wand_id:
@@ -419,29 +422,100 @@ class DeviceInteraction:
             self.effects_status.set(runtime_log.UPGRADE if not self._runtime_supported else "请重新读取设备绑定。")
             return
         device=self._wand_id
+        generation = self._device_generation
+        boot = self.boot() or (info.get("boot_id") if info.get("device_id") == device else None)
         draft=None
         try:
             if operation=="preview":
                 number=int(self.binding_gesture.get())
                 draft=self._edited_table()["bindings"][number]
-            if operation=="trigger" and self._bindings["bindings"][number]!=self._saved_rows[number]:
-                row=self._saved_rows[number]
-                title=FUNCTIONS[row["function"]["type"]]+" · "+LIGHTS[row["light"]["type"]]
-                if not messagebox.askyesno("执行杖上绑定",f"此行有尚未保存的修改。触发将执行杖上已保存的 {title}，继续吗？",parent=self.root):
-                    return
+            row = draft if draft is not None else self._saved_rows[number] if operation == "trigger" else None
         except (ValueError,TypeError) as exc:
             self.effects_status.set(str(exc))
             return
-        self._trigger_pending=number
-        self.effects_status.set("正在核对设备、绑定版本并请求执行…")
+
+        def submit():
+            if operation != "stop" and (
+                (self._device_generation, self._wand_id) != (generation, device)
+                or (self.boot() is not None and self.boot() != boot)
+                or not self._can_perform() or self._bindings["revision"] != revision
+            ):
+                self.effects_status.set("设备或绑定状态已变化，请重新核对后再试播。")
+                self._binding_trial_mark(trace, "trial.finished")
+                return
+            self._execute_binding(operation, number, device=device, revision=revision, boot=boot,
+                                  draft=draft, row=row, trace=trace)
+
+        edited = operation != "stop" and number in self.draft.edits
+        trace = None
+        hang = getattr(self, "hang", None)
+        if operation != "stop" and hang is not None:
+            try:
+                trace = hang.begin_trial(operation, number, origin=origin, draft_changed=edited)
+            except Exception:
+                self.feedback_records.error("binding_diagnostic")
+        external = row and row["enabled"] and row["function"]["type"] != "none"
+        if not external and not (operation == "trigger" and edited):
+            submit()
+            return
+        if boot is None:
+            self.effects_status.set("正在读取魔杖运行状态，请稍后再试播。")
+            self.runtime.request()
+            self._binding_trial_mark(trace, "trial.finished")
+            return
+
+        source = "当前草稿" if operation == "preview" else "已保存绑定"
+        target = "模拟魔杖" if self.simulated else f"实体魔杖 · {device}"
+        effect = ""
+        if self.simulated:
+            effect = "\n本次仅在模拟魔杖执行，无外部动作。"
+        elif external:
+            effect = "\n将执行绑定中的外部功能。"
+        message = (f"目标：{target} · {number} {GESTURES[number]}\n"
+                   f"内容：{source} · {row_text(row, self._assets())}\n"
+                   f"试播不会保存修改。{effect}")
+        self.confirming = True
+        self._refresh_device_controls()
+
+        def choice(accepted):
+            self.confirming = False
+            self._binding_trial_mark(trace, "confirm.accept" if accepted else "confirm.cancel")
+            if accepted:
+                submit()
+            else:
+                self._binding_trial_mark(trace, "trial.finished")
+            if self.play_saved.winfo_exists():
+                self._refresh_device_controls()
+
+        feedback_modal.confirm(self.root, f"试播{source}", message, choice,
+                               on_open=partial(self._observe_binding_confirmation, trace=trace))
+
+    def _binding_trial_mark(self, trace, event):
+        if trace is not None:
+            try:
+                trace.mark(event)
+            except Exception:
+                self.feedback_records.error("binding_diagnostic")
+
+    def _observe_binding_confirmation(self, window, *, trace):
+        self.feedback_records._modal_open(window, "question")
+        if trace is None:
+            return
+        try:
+            from console.diagnostics.hang_dialog import observe_confirmation
+            observe_confirmation(self.root, window, trace=trace)
+        except Exception:
+            self.feedback_records.error("binding_diagnostic")
+
+    def _execute_binding(self, operation, number, *, device, revision, boot, draft, row, trace):
         def work(client):
-            return runtime_log.execute(client,device,revision,operation,number,draft)
+            return runtime_log.execute(client, device, revision, operation, number, draft, expected_boot=boot)
+
         def apply(reply):
             trigger=reply["trigger_id"]
             outcome=reply["outcome"]
             message=runtime_log.CODES.get(outcome,outcome)
             if operation!="stop" and outcome in ("executed","light_failed","function_failed"):
-                row=draft or self._saved_rows[number]
                 function="无功能" if row["function"]["type"]=="none" else ("功能已受理" if reply["function_ok"] else "功能失败")
                 light="无灯效" if row["light"]["type"]=="none" else ("灯效已受理" if reply["light_ok"] else "灯效失败")
                 message=f"{'模拟' if self.simulated else '实机'} #{trigger} · {function} · {light} · 最终结果见运行日志"
@@ -453,7 +527,13 @@ class DeviceInteraction:
             self.runtime.follow=(reply["boot_id"],trigger) if trigger else None
             self.runtime.until=time.monotonic()+2.5
             self.runtime.request()
-        self._device_job("实机操作",work,apply)
+
+        self._trigger_pending = number
+        self.effects_status.set("正在核对设备、绑定版本并请求执行…")
+        try:
+            self._device_job("模拟操作" if self.simulated else "实机操作", work, apply)
+        finally:
+            self._binding_trial_mark(trace, "trial.finished")
 
     def _close_device(self):
         if self._finder:

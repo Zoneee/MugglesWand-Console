@@ -32,7 +32,6 @@ from console.ui.pages.training_tasks import Training
 from console.ui.pages.library import Library
 from console.ui.pages.upgrade import Upgrade
 from console.device import center_device as dev
-from console.bindings import binding_drafts as bd
 from console.diagnostics import runtime_log as runtime_log
 
 PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "手势训练", "模型与固件", "魔杖设置")
@@ -908,7 +907,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                     self.mark_offline(msg)
                 elif name == "读取设备绑定":
                     self._binding_blocked = True
-                if name == "实机操作":
+                if name in ("实机操作", "模拟操作"):
                     self.runtime.request()
                 if self._device_state:
                     self.debug_enabled.set(self._device_state["debug_enabled"])
@@ -937,25 +936,16 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self._can_execute_binding() and not self._mode_problem() and self.draft and not self.draft.uncertain
         )
 
-    def _perform(self, operation, number=None):
+    def _perform(self, operation, number=None, *, origin="overview"):
+        if self.confirming:
+            return
         if self._runtime_blocked() or not self.linked:
             self.notice("请重新连接设备或结束占用任务")
             return
-        if operation != "stop":
-            if not self._can_perform():
-                self.notice(self._mode_problem() or "请先读取并核对绑定")
-                return
-            idx = int(self.binding_gesture.get()) if operation == "preview" else number
-            row = self.draft.row(idx) if operation == "preview" else self._saved_rows[idx]
-            if row["enabled"] and row["function"]["type"] != "none":
-                if not messagebox.askyesno(
-                    "执行模拟绑定" if self.simulated else "执行完整绑定",
-                    (f"在模拟魔杖试播手势 {idx}\n" if self.simulated else f"手势 {idx} 将执行外部功能\n")
-                    + f"{bd.row_text(row, self._assets())}\n确认试播？",
-                    parent=self.root,
-                ):
-                    return
-        self._execute_binding(operation, number)
+        if operation != "stop" and not self._can_perform():
+            self.notice(self._mode_problem() or "请先读取并核对绑定")
+            return
+        self._prepare_binding_execution(operation, number, origin=origin)
 
     def _refresh_device_controls(self):
         if not self._controls_ready:
@@ -1027,7 +1017,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             d and not any(d.problem(i) for i in range(13)) and any(d.row(i)["enabled"] for i in range(13))
         )
         pending = self._device_job_active or self.critical
-        allow = self._can_perform()
+        allow = not self.confirming and self._can_perform()
         for i, (home, play) in enumerate(zip(self.home_play, self.trigger_buttons)):
             for w in (home, play):
                 enable(w, allow, special or "先读取绑定和 4.3 以上固件的状态")
@@ -1037,11 +1027,14 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 if self._trigger_pending == i
                 else text
                 if n == i and expiry > time.monotonic()
-                else "▶ 试播"
+                else "▶ 播放已保存"
             )
             if str(play.cget("text")) != state:
                 play.configure(text=state)
         enable(self.play_saved, allow, special or "请重新读取绑定")
+        self.binding_play_hint.configure(text=(
+            "目标：模拟魔杖 · 无外部动作" if self.simulated else "目标：实体魔杖 · 可能触发外部功能"
+        ))
         n = int(self.binding_gesture.get())
         enable(
             self.preview_device,

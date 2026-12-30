@@ -111,7 +111,9 @@ class SimulatedWandGUI(CenterFixture):
         app.bindings_save_button.invoke()
         self.pump(lambda: app._bindings["revision"] == 2 and not app._device_job_active)
         self.assertEqual(app._bindings["bindings"][0]["function"]["parameter"], "offline_action")
-        app.trigger_buttons[0].invoke()
+        with patch("console.ui.dialogs.feedback_modal.confirm",
+                   side_effect=lambda _root, _title, _message, result, **_: result(True)):
+            app.trigger_buttons[0].invoke()
         self.pump(lambda: any(row["source"] == "tool" for row in app.runtime.feed.rows))
         panel.gesture_button.invoke()
         self.pump(lambda: any(row["source"] == "simulation" for row in app.runtime.feed.rows))

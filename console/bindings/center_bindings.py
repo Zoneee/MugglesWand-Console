@@ -62,7 +62,7 @@ class BindingEditor:
         ttk.Style().configure("Binding.Treeview",rowheight=21)
         self.binding_tree = ttk.Treeview(listing,style="Binding.Treeview", columns=("enabled", "function", "light", "trigger"), show="tree headings", height=13, selectmode="browse")
         self.binding_tree.heading("#0", text="手势"); self.binding_tree.column("#0", width=133)
-        for key, label, width in (("enabled", "启用", 45), ("function", "功能", 94), ("light", "灯效", 94), ("trigger","杖上绑定",88)):
+        for key, label, width in (("enabled", "启用", 45), ("function", "功能", 94), ("light", "灯效", 94), ("trigger","试播已保存",104)):
             self.binding_tree.heading(key, text=label); self.binding_tree.column(key, width=width)
         listing.columnconfigure(0, weight=1); listing.rowconfigure(0, weight=1)
         self.binding_tree.grid(row=0, column=0, sticky="nsew")
@@ -70,7 +70,7 @@ class BindingEditor:
         scroll.grid(row=0, column=1, sticky="ns")
         self.trigger_buttons = []
         for n in range(13):
-            button = tk.Button(self.binding_tree,text="▶ 触发",command=lambda i=n:self._perform("trigger",i),
+            button = tk.Button(self.binding_tree,text="▶ 播放已保存",command=lambda i=n:self._perform("trigger", i, origin="row"),
                                bd=0,highlightthickness=0,relief="flat",fg="#1558ac",bg="#e4efff",
                                activebackground="#c3dbff",cursor="hand2",pady=0,padx=0)
             self.trigger_buttons.append(button)
@@ -78,7 +78,7 @@ class BindingEditor:
         self.binding_tree.bind("<Configure>",lambda _:self._position_triggers())
         self.binding_tree.bind("<ButtonRelease-1>",lambda _:self._position_triggers(),add="+")
         self.binding_tree.bind("<<TreeviewSelect>>", self._binding_selected)
-        preview = ttk.LabelFrame(listing, text="电脑预览 · 不点亮魔杖", padding=8)
+        preview = ttk.LabelFrame(listing, text="电脑预览 · 仅在电脑显示", padding=8)
         preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.binding_preview_status = tk.StringVar(self.root, value="选择灯效即可预览；选择“无灯效”不会亮灯。")
         ttk.Label(preview, textvariable=self.binding_preview_status, wraplength=480).pack(anchor="w", pady=(0, 5))
@@ -213,17 +213,18 @@ class BindingEditor:
         foot.grid(row=2, column=0, padx=10, pady=5, sticky="ew")
         self.play_saved = ttk.Button(
             foot,
-            text="试播杖上手势",
-            command=lambda: self._perform("trigger", int(self.binding_gesture.get())),
+            text="试播已保存绑定",
+            command=lambda: self._perform("trigger", int(self.binding_gesture.get()), origin="bottom"),
         )
         self.play_saved.pack(side="left", padx=4)
         self.preview_device = ttk.Button(
-            foot, text="试播当前编辑", style="Primary.TButton", command=lambda: self._perform("preview")
+            foot, text="试播当前草稿", style="Primary.TButton", command=lambda: self._perform("preview", origin="bottom")
         )
         self.preview_device.pack(side="left", padx=4)
         ttk.Button(foot, text="查看本次执行日志", command=self.open_trigger).pack(side="right")
         ttk.Button(foot, text="打开本地草稿", command=self._offline_draft).pack(side="right", padx=5)
-        ttk.Label(foot, text="试播包含外部功能，保存不会触发。", style="Muted.TLabel").pack(side="left")
+        self.binding_play_hint = ttk.Label(foot, style="Muted.TLabel")
+        self.binding_play_hint.pack(side="left")
 
     def _offline_draft(self):
         ids = [p.stem for p in self.drafts.glob("*.json")]

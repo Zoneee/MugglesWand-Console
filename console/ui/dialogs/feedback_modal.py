@@ -86,3 +86,80 @@ def _show(root, on_open, args):
     if prior_focus and prior_focus.winfo_exists():
         prior_focus.focus_set()
     return result
+
+
+def confirm(root, title, message, on_result, *, on_open):
+    """Open a cancellable Tk confirmation and return to the main event loop."""
+    previous_focus = root.focus_get()
+    window = tk.Toplevel(root)
+    window.withdraw()
+    window.transient(root)
+    window.title(title)
+    finished = armed = False
+    map_timeout = None
+
+    def finish(accepted, *, destroyed=False):
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        if map_timeout is not None:
+            root.after_cancel(map_timeout)
+        try:
+            if not destroyed:
+                window.destroy()  # Tk releases this window's grab.
+            if previous_focus is not None and previous_focus.winfo_exists():
+                previous_focus.focus_set()
+        finally:
+            on_result(accepted and armed)
+
+    def arm():
+        nonlocal armed, map_timeout
+        if finished or armed:
+            return
+        try:
+            if root.grab_current() is not None:
+                finish(False)
+                return
+            window.grab_set()
+            active = root.focus_displayof()
+            if active is not None and active.winfo_toplevel() in (root, window):
+                no.focus_force()
+            else:
+                no.focus_set()
+        except tk.TclError:
+            finish(False)
+            return
+        armed = True
+        root.after_cancel(map_timeout)
+        map_timeout = None
+
+    def mapped(event):
+        if event.widget is window and not armed and not finished:
+            root.after_idle(arm)
+
+    def key_choice(event):
+        finish(event.keysym == "Return" and root.focus_get() is yes)
+        return "break"
+
+    try:
+        content = ttk.Frame(window, padding=16)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text=HEADERS["question"], style="Section.TLabel").pack(anchor="w")
+        ttk.Label(content, text=message, justify="left", wraplength=520).pack(anchor="w", pady=(8, 0))
+        bar = ttk.Frame(content)
+        bar.pack(fill="x", pady=(12, 0))
+        yes = ttk.Button(bar, text=LABELS["yes"], command=lambda: finish(True))
+        no = ttk.Button(bar, text=LABELS["no"], command=lambda: finish(False), default="active")
+        yes.pack(side="left", padx=(0, 6))
+        no.pack(side="left")
+        window.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        window.bind("<Escape>", key_choice)
+        window.bind("<Return>", key_choice)
+        window.bind("<Destroy>", lambda event: finish(False, destroyed=True) if event.widget is window else None)
+        window.bind("<Map>", mapped)
+        on_open(window)
+        map_timeout = root.after(2000, lambda: finish(False))
+        window.deiconify()
+    except tk.TclError:
+        finish(False)
