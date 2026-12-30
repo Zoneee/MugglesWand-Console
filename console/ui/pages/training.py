@@ -287,6 +287,11 @@ class TrainingCapture:
         self.upload_button.grid(row=2, column=1, padx=(0, 10))
         self.trial_button = ttk.Button(bottom, text="开始电脑试练", style="Primary.TButton", command=self._trial)
         self.trial_button.grid(row=2, column=2, sticky="w", padx=(0, 8))
+        self.actual_template_example = ttk.Button(
+            bottom, text="实际模板匹配样例", command=self._actual_template_example
+        )
+        self.actual_template_example.grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.actual_template_example.grid_remove()
         self.model_choice = ttk.Button(bottom, text="选择诊断模型…", command=self._choose_model)
         self.model_choice.grid(row=2, column=2, sticky="e", padx=(0, 5))
         ttk.Label(bottom, textvariable=self.model, style="Muted.TLabel", wraplength=760).grid(row=3, column=0, columnspan=3, sticky="w")
@@ -345,6 +350,8 @@ class TrainingCapture:
             device = self.capabilities or {}
             if device.get("model_preprocess") == "legacy100-v1":
                 text = "内置模型沿用原时长；个人模型上传后采用所选上限"
+            elif self.simulated and self.checked_session and self.checked_session.firmware == "web_only":
+                text = "模拟旧固件固定 3 秒 · 无独立采集和全局时长设置"
             elif device:
                 actual = device.get("inference_max_motion_ms", device.get("max_motion_ms", 3000))/1000
                 text = f"设备识别上限 {actual:g} 秒" + (" · 待更新" if actual != seconds else "")
@@ -358,6 +365,8 @@ class TrainingCapture:
         for control in self.settings_controls:
             control.configure(state="disabled" if self.busy else "readonly" if control is self.mode_combo else "normal")
         demo_trial = getattr(self.device_access, "demo_trial", False)
+        self._show_field(self.actual_template_example, demo_trial and self.train_section.get() == "识别试练")
+        self.actual_template_example.configure(state="disabled" if self.busy else "normal")
         self.model_choice.configure(state="disabled" if self.busy or demo_trial else "normal")
         self.model_choice.disabled_reason = "模拟试练使用预设分类结果。" if demo_trial else ""
         self._update_counter()
@@ -497,7 +506,7 @@ class TrainingCapture:
         if record.get("diagnostic_error"):
             label = "电脑诊断未完成，请查看详情"
         if record.get("model", {}).get("simulated"):
-            label = "模拟试练 · " + label
+            label = "模拟试练 · 预设演示 · " + label
         self.phase.set(label)
         self.feedback_label.configure(style="Success.TLabel" if automatic.get("success") else "Error.TLabel"
                                       if label == "错误触发模拟" or status == "invalid" else "Warning.TLabel")
@@ -514,7 +523,7 @@ class TrainingCapture:
         info = record.get("model", {})
         summary = summarize_trials(self._settings()[0], bundle_hash=info.get("bundle_hash"), max_seconds=info.get("max_seconds"))
         matching = next((g for g in summary["groups"] if g["model"].get("preprocess_hash") == info.get("preprocess_hash")), None)
-        if matching:
+        if matching and not info.get("simulated"):
             counts = matching["counts"]
             self.trace_meta.set(self.trace_meta.get() + f"\n同模型策略有效试练 {matching['valid_trials']} 次：正确 {counts['correct']}、错认 {counts['wrong']}、拒识 {counts['rejected']}、未截取 {counts['no_segment']}、多段 {counts['multiple']}；数据异常 {counts['invalid']}，取消 {counts['cancelled']}")
         self._manual_buttons()
@@ -719,6 +728,20 @@ class TrainingCapture:
             return session.run(cancel)
 
         self._start("试练", work, with_events=True)
+
+    def _actual_template_example(self):
+        if not self.simulated or self.busy:
+            return
+        from console.simulation.templates import match_example
+        try:
+            result = match_example(self.selected, self._duration())
+        except (ValueError, ImportError) as error:
+            self.trial_info.set(str(error))
+            self.notice(str(error))
+            return
+        outcome = f"手势 {result.slot}" if result.slot is not None else f"拒识（{result.reason}）"
+        candidates = "、".join(f"手势 {item.slot} {item.similarity:.2f} 分" for item in result.candidates)
+        self.trial_info.set(f"实际 Alpha 模板匹配 · 独立合成样例 · {outcome} · {candidates}")
 
     def _choose_model(self):
         chosen = filedialog.askopenfilename(title="选择诊断模型的 training-result.json", filetypes=[("训练结果", "*.json")])

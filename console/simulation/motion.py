@@ -10,30 +10,42 @@ from console.device.session import SessionEnded
 from console.inference.trial import TrialSession
 
 
-def sample(seq, stream_id, position, *, flags=0):
-    """A generic single sweep for UI rehearsal, independent of gesture classes."""
-    moving = 0 <= position < 45
+def sample(seq, stream_id, position, *, flags=0, gesture=0):
+    """Deterministic synthetic rates: short sweeps and a four-second sample."""
+    length = motion_length(gesture)
+    angle = gesture * 2 * math.pi / 13
+    phase = math.pi * position / length
+    if not 0 <= position < length:
+        return dict(stream_id=stream_id, seq=seq, t_us=seq * 10000, flags=flags, dropped=0, gx=0.0, gz=0.0)
     return dict(stream_id=stream_id, seq=seq, t_us=seq * 10000, flags=flags, dropped=0,
-                gx=1.6 * math.sin(math.pi * position / 45) if moving else 0.0,
-                gz=0.9 * math.sin(2 * math.pi * position / 45) if moving else 0.0)
+                gx=1.6 * math.sin(phase) * math.cos(angle) - 0.9 * math.sin(2 * phase) * math.sin(angle),
+                gz=1.6 * math.sin(phase) * math.sin(angle) + 0.9 * math.sin(2 * phase) * math.cos(angle))
+
+
+def motion_length(gesture):
+    return 400 if gesture == 12 else 45
 
 
 class LocalMotion:
-    def bind_simulation(self, access, host, lifetime):
+    def bind_simulation(self, access, host, lifetime, expected_id=None):
         self.access, self.simulation_host, self.lifetime = access, host, lifetime
+        self.simulation_id = expected_id
         return self
 
     def run(self, cancel):
-        self.lifetime.check()
-        self.count = self._initialize_count()
-        if cancel.is_set() or self.count >= self.target:
+        if cancel.is_set():
+            return 0
+        with self.lifetime.write():
+            self.count = self._initialize_count()
+        if self.count >= self.target:
             return self.count
-        with self.access.motion_lease(self.simulation_host, self.capture_purpose) as read_fault:
+        with self.access.motion_lease(self.simulation_host, self.capture_purpose, self.simulation_id) as read_fault:
             self.stream_id = uuid4().hex
             self.started = True
             self._set_state("ready")
             self._phase("模拟运动流已连接，请开始本次录制" if self.mode == "manual" else "模拟自动采集已连接")
             seq, position, previous = 0, None, "ready"
+            cycle = motion_length(self.gesture) + 85
             try:
                 while self.count < self.target and not cancel.wait(0.01):
                     failed = read_fault()
@@ -42,8 +54,11 @@ class LocalMotion:
                     if self.state == "recording" and previous != "recording":
                         position = -25 if self.capture_purpose == "trial" else 0
                     previous = self.state
-                    index = seq % 130 - 28 if self.mode == "auto" else position if position is not None else -1
-                    motion = sample(seq, self.stream_id, index, flags=2 if failed and index >= 0 else 0)
+                    index = seq % cycle - 28 if self.mode == "auto" else position if position is not None else -1
+                    if failed and index == 12:
+                        seq += 1
+                    motion = sample(seq, self.stream_id, index, flags=2 if failed and index > 12 else 0,
+                                    gesture=self.gesture)
                     with self.lifetime.write():
                         self._on_frame(motion)
                     seq += 1
@@ -69,6 +84,11 @@ class LocalMotion:
 
 class SimulatedCapture(LocalMotion, CaptureSession):
     """Use the production validation, preview, acceptance and archive code."""
+
+    def _finish_manual(self, reason="", interrupted=False):
+        if reason and not interrupted and motion_length(self.gesture) > self.max_seconds * 100:
+            self.invalid_reasons.append(f"模拟动作在 {self.max_seconds:g} 秒上限内尚未结束")
+        super()._finish_manual(reason, interrupted)
 
 
 class DemoInference:

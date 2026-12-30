@@ -41,6 +41,7 @@ class SimulatedWand:
     firmware_digest: str = ""
     seconds: float = 3.0
     capture_seconds: float = 5.0
+    template: dict = field(default_factory=dict)
     model_bundle: str = "a" * 64
     pov_library: dict = field(default_factory=pov.builtin_library)
     config: dict = field(default_factory=initial_config)

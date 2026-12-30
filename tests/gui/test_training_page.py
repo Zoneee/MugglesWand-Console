@@ -121,7 +121,8 @@ class TrainingPageTests(unittest.TestCase):
         self.app.refresh()
         self.pump(lambda: self.app.row_counts[0].cget("text") == "待重采")
         self.app._restore()
-        self.pump(lambda: self.app.busy is None)
+        self.pump(lambda: self.app.busy is None and not self.app.round_checking
+                  and self.app.statuses[0].count == 1)
         self.assertEqual(data.scan_dataset_v3(self.directory)[0].count, 1)
         self.assertEqual(other, (self.directory/"1.csv").read_bytes())
 
