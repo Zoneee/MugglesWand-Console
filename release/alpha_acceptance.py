@@ -34,51 +34,35 @@ def check_feedback(manifest, index, title, report, commit, *, pages=FEEDBACK_PAG
     return build
 
 
-def capture_feedback(click, wait_for, profile, page):
-    directory = profile / "feedback"
-    before = set(directory.glob("*.json"))
-    click("record-alpha-feedback")
-
-    def recorded():
-        created = set(directory.glob("*.json")) - before
-        if len(created) > 1:
-            raise ValueError(f"One F8 generated {len(created)} records on {page}")
-        if created:
-            row = json.loads(created.pop().read_bytes())
-            if (row["trigger"], row["context"]["page"]) != ("F8", page):
-                raise ValueError(f"F8 produced a record for the wrong page on {page}")
-            return row
-        return None
-
-    return wait_for(f"F8 persisted on {page}", recorded)
-
-
-def write_feedback_receipt(bundle, profile, window_title, click, wait_for):
+def write_feedback_receipt(bundle, profile, window_title, simulation):
     destination = Path(os.environ["MUGGLESWAND_ALPHA_RECEIPT"])
     archive = profile / "windows-ci-feedback.zip"
-    if archive.exists():
-        raise ValueError("The Windows profile already has an F8 export")
-    click("export-alpha-feedback")
-    wait_for("F8 export from the extracted Console", archive.is_file)
     manifest = json.loads((bundle / "BUNDLE.json").read_bytes())
     with ZipFile(archive) as exported:
         index = json.loads(exported.read("index.json"))
         report = exported.read("report.txt").decode("utf-8")
         build = check_feedback(manifest, index, window_title, report, os.environ["CANDIDATE_SHA"])
+        if any(b"AlphaAcceptanceCanary7482" in exported.read(name) for name in exported.namelist()):
+            raise ValueError("The frozen F8 export contains the redaction fixture")
         observations = []
         for row in index["records"]:
             json.loads(exported.read(row["log_file"]))
             screenshot = row["screenshot_file"]
-            if screenshot and not exported.read(screenshot).startswith(b"\x89PNG\r\n\x1a\n"):
-                raise ValueError("F8 screenshot is not a PNG")
+            if not screenshot or not exported.read(screenshot).startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("F8 screenshot was not saved as a PNG")
+            if row["context"]["device_mode"] != "simulation":
+                raise ValueError("The frozen F8 export lost its simulator mode")
             observations.append({"page": row["context"]["page"], "trigger": row["trigger"],
-                                 "screenshot": "saved" if screenshot else "unavailable"})
+                                 "screenshot": "saved"})
+        if index["records"][1]["context"]["capture_phase"] != "recording":
+            raise ValueError("The frozen F8 export lost its active capture")
     with archive.open("rb") as contents:
         digest = file_digest(contents, "sha256").hexdigest()
     receipt = {"status": "passed", "scenario": "isolated fresh profile",
                "console_build": build, "window_title": window_title,
                "package_fingerprint": manifest["package_fingerprint"],
                "export_sha256": digest, "observations": observations,
-               "packages": ["frozen Windows x64"], "hardware": "not exercised"}
+               "simulation": simulation, "packages": ["frozen Windows x64"],
+               "hardware": "not exercised"}
     destination.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print("alpha_feedback_acceptance=" + json.dumps(receipt, ensure_ascii=False), flush=True)

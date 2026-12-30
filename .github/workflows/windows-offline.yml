@@ -40,8 +40,12 @@ jobs:
       - run: python release/build_manual.py
       - if: runner.os == 'Linux'
         run: xvfb-run -a python release/check_console.py
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest -v tests.gui.alpha_regression
       - if: runner.os == 'Windows'
         run: python release/check_console.py
+      - if: runner.os == 'Windows'
+        run: python -m unittest -v tests.gui.alpha_regression
 
   merged-main:
     if: >-
@@ -101,9 +105,18 @@ jobs:
         env:
           CONSOLE_ZIP: ${{ steps.build.outputs.console-archive }}
           TRAINING_ZIP: ${{ steps.build.outputs.training-archive }}
+          MUGGLESWAND_ALPHA_RECEIPT: ${{ github.workspace }}/dist/verified-alpha-feedback.json
       - name: Verify the Windows software receipt and ZIPs
         shell: pwsh
         run: python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: windows-software-receipts-${{ env.CANDIDATE_SHA }}-${{ github.run_attempt }}
+          path: |
+            dist/verified-windows.json
+            dist/verified-alpha-feedback.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: needs.merged-main.result == 'success' && needs.merged-main.outputs.pull-request != ''
         with:

@@ -1,5 +1,6 @@
 """Opt-in joint tests against the real simulator and Alpha UI dependencies."""
 
+import builtins
 import json
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -213,7 +214,6 @@ class AlphaGui(simulator.SimulatedWandGUI):
         self.assertEqual(app.device_access.writes["firmware_uploads"], 1)
 
     def test_real_match_example_does_not_become_a_demo_result(self):
-        # The separate negative environment selects the class below explicitly.
         app = self.app
         app.find_button.invoke()
         self.ready()
@@ -224,8 +224,6 @@ class AlphaGui(simulator.SimulatedWandGUI):
         self.assertIn("实际 Alpha 模板匹配 · 独立合成样例 · 手势", app.trial_info.get())
         self.assertIsNone(app.last_trial)
 
-
-class AlphaWithoutMatcher(simulator.SimulatedWandGUI):
     def test_missing_matcher_returns_no_classification(self):
         app = self.app
         app.global_check.invoke()
@@ -233,7 +231,15 @@ class AlphaWithoutMatcher(simulator.SimulatedWandGUI):
         self.page("手势训练")
         app.train_tabs[2].invoke()
         self.pump(lambda: app.actual_template_example.winfo_ismapped())
-        app.actual_template_example.invoke()
+        original_import = builtins.__import__
+
+        def import_without_matcher(name, *args, **kwargs):
+            if name == "console.inference.alpha_trajectory":
+                raise ModuleNotFoundError(name=name)
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=import_without_matcher):
+            app.actual_template_example.invoke()
         self.assertIn("实际模板匹配未接入本构建", app.trial_info.get())
         self.assertIn("没有识别结果", app.trial_info.get())
         self.assertIsNone(app.last_trial)

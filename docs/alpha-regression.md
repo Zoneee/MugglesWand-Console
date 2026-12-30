@@ -9,14 +9,10 @@
 ```sh
 python -m unittest tests.unit.test_alpha_acceptance
 python release/check_console.py
-python -m unittest -v tests.gui.alpha_regression.AlphaGui
+python -m unittest -v tests.gui.alpha_regression
 ```
 
-`AlphaGui` 需要同一候选已经包含 #28、#29、#30、#31、#32、#33 和 #14 功能。它复用 #33 七页场景，并额外核对 F8 前后上下文、真实按键记录、模板读回和安装写入计数。直接选择该类执行时，缺失依赖、控件、回执或显示都会失败。没有匹配实现的候选应单独执行下列受控负例。
-
-```sh
-python -m unittest -v tests.gui.alpha_regression.AlphaWithoutMatcher.test_missing_matcher_returns_no_classification
-```
+`AlphaGui` 复用七页场景，并额外核对 F8 前后上下文、Tk 按键、模板读回和安装写入计数。Linux 和 Windows CI 都运行它。在受控负例中只让匹配模块的导入报缺失，验证界面给出无分类结果。
 
 | 页面 | 正常路径 | 故障或隔离证据 |
 | --- | --- | --- |
@@ -32,11 +28,10 @@ python -m unittest -v tests.gui.alpha_regression.AlphaWithoutMatcher.test_missin
 
 ## Windows 候选包
 
-草稿期 `Alpha dependency candidate` 在专属 PR 的 Windows runner 上合成锁定的 #28 与 #31 提交和回归增量，记录父修订、完整提交及树。复用标准双 ZIP 构建、中文空格路径解压、空白用户资料和防火墙隔离。冻结窗口在总览和手势训练接收 F8，测试读回 ZIP 索引、可读报告、窗口标题和 `BUNDLE.json`。回执按同一包指纹关联标准 Windows 回执，保留截图生成结果。草稿检查只保存回执，提交关系变化后复查并将可长期运行的检查接入标准候选流程。
+现有 `windows-zip` 直接构建工作流检出的修订。在中文空格路径解压，通过独立的冻结程序进程操作七页，在进程内拒绝网络和外部进程调用。模拟流程完成后，标准验收继续用隔离回环验证离线训练和电脑试练。不使用真实魔杖。
 
-回执验证的负例包含旧提交、旧窗口、重复现场和可读报告失配。GitHub runner 中的冻结程序由现有验收观察器触发 Tk 事件。真实键盘、原生截图在不同缩放下的效果和 Windows 上含 #14 的完整组合分别记录为待验，直到拿到对应环境与构建回执。
+冻结窗口在总览和录制中接收 F8。检查 PNG、ZIP 索引、可读报告、窗口标题及 `BUNDLE.json`。标准 Windows 回执同时保存两个 EXE 的文件版本和两个 ZIP 的大小及摘要。工作流按同一提交和包指纹核对两份回执，PR CI 只上传回执。回执验证的负例包含旧提交、旧窗口、重复现场和可读报告失配。
 
 ## 待续验收
 
-- 对主线最终合并修订复验完整组合，并核对预检后替换文件、旧版可复现缺陷及新的写入计数。联合验证期间出现的业务失败由负责相应 PR 的 Worker 修复。
-- Windows Alpha 双包以回执绑定的候选为准。最终组合还应验收模拟试练、模板同步和故障回读。真实魔杖、真实动作、端侧最长时长和识别准确率由后续实机验收覆盖。
+- 真实键盘和中文输入法、不同 Windows 显示缩放、真实魔杖、真实动作、端侧最长时长与识别准确率分别需要对应环境。

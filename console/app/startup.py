@@ -42,7 +42,8 @@ def _observe_windows_acceptance(app):
         return
     report = app_data() / "windows-ci-window.json"
     action = report.with_name("windows-ci-click.txt")
-    alpha_feedback = os.environ.get("MUGGLESWAND_ALPHA_RECEIPT")
+    alpha_simulation = os.environ.get("MUGGLESWAND_ALPHA_SIMULATION") == "1"
+    simulation_state = {}
     trial_port = os.environ.get("MUGGLESWAND_TRIAL_LOOPBACK_PORT", "")
     trial_host = (f"127.0.0.1:{trial_port}" if trial_port.isascii() and trial_port.isdecimal()
                   and len(trial_port) <= 5 and 1 <= int(trial_port) <= 65535 else None)
@@ -65,6 +66,10 @@ def _observe_windows_acceptance(app):
                 return
             if name == "export-build-log":
                 app.runtime.export(report.with_name("windows-ci-runtime-log.json"))
+            if alpha_simulation and name == "run-alpha-simulation" and not simulation_state:
+                from console.app.windows_simulation import start
+                simulation_state["status"] = "starting"
+                start(app, report.parent, simulation_state)
             widget = controls.get(name)
             if name == "pov-preview" and app.page_name.get() == "灯光与光绘":
                 app.light_tabs.select(1)
@@ -78,13 +83,6 @@ def _observe_windows_acceptance(app):
                     widget = {"begin-trial": app.begin_button, "end-trial": app.end_button}.get(name, widget)
             if widget and widget.winfo_ismapped():
                 widget.invoke()
-            if alpha_feedback and name == "record-alpha-feedback":
-                app.root.focus_force()
-                app.root.event_generate("<KeyPress-F8>", when="tail")
-            if alpha_feedback and name == "export-alpha-feedback":
-                store = app.feedback_records.store
-                store.export(report.with_name("windows-ci-feedback.zip"),
-                             [row["id"] for row in store.records()])
         try:
             state = {
                 "pid": os.getpid(), "window_title": app.root.title(),
@@ -92,6 +90,8 @@ def _observe_windows_acceptance(app):
                 "task": app.background, "status": app.training_note.get(), "cancelled": app.app_cancel.is_set(),
                 "training_ready": app.train_button.instate(["!disabled"]),
             }
+            if alpha_simulation:
+                state["alpha_simulation"] = simulation_state
             if trial_host:
                 preview = app.pov_preview
                 session = app.session
