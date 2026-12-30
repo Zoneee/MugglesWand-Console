@@ -2,6 +2,12 @@
 import tkinter as tk
 from tkinter import ttk
 
+from console.diagnostics.hang_dialog import (
+    confirmation_trace,
+    observe_confirmation,
+    stage,
+)
+
 _CHOICES = {
     "abortretryignore": ("abort", "retry", "ignore"),
     "ok": ("ok",),
@@ -33,12 +39,16 @@ def _show(root, on_open, args):
     if default not in choices:
         return root.tk.call("::console_native_messageBox", *args)
     parent = root.nametowidget(options.get("-parent", ".")).winfo_toplevel()
-    prior_focus, prior_grab = root.focus_get(), root.grab_current()
-    prior_grab_status = prior_grab.grab_status() if prior_grab else None
-    window = tk.Toplevel(parent)
-    window.withdraw()
-    if parent.winfo_viewable():
-        window.transient(parent)
+    trace = confirmation_trace(root, options.get("-title"))
+    with stage(trace, "confirm.create"):
+        prior_focus, prior_grab = root.focus_get(), root.grab_current()
+        prior_grab_status = prior_grab.grab_status() if prior_grab else None
+        window = tk.Toplevel(parent)
+        window.withdraw()
+        if parent.winfo_viewable():
+            window.transient(parent)
+    if trace is not None:
+        observe_confirmation(root, window, trace=trace)
     icon = options.get("-icon", "info")
     window.title(options.get("-title") or HEADERS[icon])
     content = ttk.Frame(window, padding=16)
@@ -57,6 +67,8 @@ def _show(root, on_open, args):
     def finish(choice):
         nonlocal result
         result = choice
+        if trace is not None:
+            trace.mark("confirm.accept" if choice == "yes" else "confirm.cancel")
         window.destroy()
 
     buttons = {}
@@ -71,18 +83,23 @@ def _show(root, on_open, args):
         return "break"
 
     window.bind("<Return>", enter)
-    window.deiconify()
-    on_open(window, icon)
-    if not window.winfo_viewable():
-        window.wait_visibility()
-    window.grab_set()
-    buttons[default].focus_set()
+    with stage(trace, "confirm.show"):
+        window.deiconify()
+        on_open(window, icon)
+        if not window.winfo_viewable():
+            window.wait_visibility()
+    with stage(trace, "confirm.grab"):
+        window.grab_set()
+        buttons[default].focus_set()
     window.wait_window()
-    if prior_grab and prior_grab.winfo_exists():
-        if prior_grab_status == "global":
-            prior_grab.grab_set_global()
-        else:
-            prior_grab.grab_set()
-    if prior_focus and prior_focus.winfo_exists():
-        prior_focus.focus_set()
+    with stage(trace, "confirm.restore"):
+        if prior_grab and prior_grab.winfo_exists():
+            if prior_grab_status == "global":
+                prior_grab.grab_set_global()
+            else:
+                prior_grab.grab_set()
+        if prior_focus and prior_focus.winfo_exists():
+            prior_focus.focus_set()
+            if trace is not None:
+                trace.mark("confirm.focus_restored")
     return result

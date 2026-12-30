@@ -28,6 +28,7 @@ from console.storage.paths import BUNDLE
 from console.training.training_runtime import selected_asset
 from console.ui.components.feedback_capture import screenshot
 from console.ui.dialogs import feedback_modal
+from console.diagnostics.hang_dialog import stage
 
 try:
     from console.simulation.scenarios import SCENARIOS
@@ -156,12 +157,15 @@ class Feedback:
         self._last_attempt = None
         self._button_context = None
         self._dialog = None
+        self._automatic_dialog = None
         self._status = tk.StringVar(self.root)
         self.record_button = ttk.Button(parent, text="记个问题", command=self._record_button)
         self.record_button.pack(side="left", padx=(0, 3))
         self.records_button = ttk.Button(parent, text="问题记录", command=self.show)
         self.records_button.pack(side="left", padx=(0, 8))
         ttk.Label(parent, textvariable=self._status).pack(side="left", padx=(0, 8))
+        self._automatic_button = ttk.Button(parent, command=self.show_automatic)
+        self._automatic_parent = parent
         self.root.bind_class(_BINDTAG, "<KeyPress-F8>", self._hotkey)
         self.root.bind_class(_BINDTAG, "<ButtonPress-1>", self._pointer)
         for key in ("space", "Return"):
@@ -343,11 +347,39 @@ class Feedback:
         self.record(*context, trigger="记个问题")
 
     def _hotkey(self, event):
-        widget = self._focus() or event.widget
-        self.record(self._window(widget), widget, self._page(), trigger="F8")
+        trace = self.app.hang.f8()
+        with trace.span("f8.prepare"):
+            widget = self._focus() or event.widget
+        self.record(self._window(widget), widget, self._page(), trigger="F8", trace=trace)
         return "break"
 
-    def record(self, window, focus, page, *, trigger):
+    def record(self, window, focus, page, *, trigger, trace=None):
+        if trace is None and trigger == "F8":
+            trace = self.app.hang.f8()
+        with stage(trace, "f8.prepare"):
+            snapshot, target = self._snapshot(window, focus, page, trigger)
+        try:
+            with stage(trace, "f8.screenshot"):
+                png = screenshot(window, _public_regions(window, self.pages), trace=trace)
+        except tk.TclError:
+            png = None
+        if trace is not None:
+            trace.mark("f8.screenshot_available" if png else "f8.screenshot_unavailable")
+        try:
+            self.store.save(snapshot, png, trace=trace)
+        except (OSError, ValueError):
+            if trace is not None:
+                trace.mark("f8.failed")
+            self._notice(window, "写入问题记录失败，请检查本机存储后重试。")
+            return
+        self._notice(window, "现场已保存，可在「问题记录」补充说明。" if png else SCREENSHOT_MISSING)
+        if trace is not None:
+            trace.mark("f8.receipt")
+        if self._dialog is not None:
+            self._dialog.refresh()
+        self._add("保存问题现场", target, page)
+
+    def _snapshot(self, window, focus, page, trigger):
         created = timestamp()
         context = self._context(page)
         self._remember_inputs()
@@ -373,19 +405,7 @@ class Feedback:
                         focus=focused, attempted=attempted, environment=self._environment(identity),
                         console_build=identity,
                         recent=list(self.history), logs=self._logs())
-        try:
-            png = screenshot(window, _public_regions(window, self.pages))
-        except tk.TclError:
-            png = None
-        try:
-            self.store.save(snapshot, png)
-        except (OSError, ValueError):
-            self._notice(window, "写入问题记录失败，请检查本机存储后重试。")
-            return
-        self._notice(window, "现场已保存，可在「问题记录」补充说明。" if png else SCREENSHOT_MISSING)
-        if self._dialog is not None:
-            self._dialog.refresh()
-        self._add("保存问题现场", target, page)
+        return snapshot, target
 
     def _notice(self, window, message):
         self._status.set(message)
@@ -418,13 +438,32 @@ class Feedback:
             self._dialog.lift()
             return
         self._dialog = FeedbackDialog(self.root, self.store, self.redact_description,
-                                      lambda: setattr(self, "_dialog", None))
+                                      lambda: setattr(self, "_dialog", None), automatic=self.show_automatic)
+
+    def automatic_notice(self, kind):
+        if kind == "unavailable":
+            self._automatic_button.configure(text="自动诊断暂不可写")
+        else:
+            self._automatic_button.configure(text="发现卡顿记录 · 查看")
+        self._automatic_button.pack(in_=self._automatic_parent, side="left", padx=(0, 8))
+
+    def show_automatic(self):
+        self._automatic_button.pack_forget()
+        if self._automatic_dialog is not None and self._automatic_dialog.winfo_exists():
+            self._automatic_dialog.refresh()
+            self._automatic_dialog.lift()
+            return
+        self._automatic_dialog = FeedbackDialog(
+            self._dialog or self.root, self.app.hang.store, self.redact_description,
+            lambda: setattr(self, "_automatic_dialog", None), automatic_only=True,
+        )
+        self._automatic_dialog.lift()
 
 
 class FeedbackDialog(tk.Toplevel):
-    def __init__(self, root, store, redact_description, on_close):
+    def __init__(self, root, store, redact_description, on_close, *, automatic=None, automatic_only=False):
         super().__init__(root)
-        self.title("问题记录")
+        self.title("问题记录 · 自动卡顿诊断" if automatic_only else "问题记录")
         self.transient(root)
         self.geometry("850x630")
         self.store, self.redact_description, self.on_close = store, redact_description, on_close
@@ -460,6 +499,10 @@ class FeedbackDialog(tk.Toplevel):
         actions.pack(fill="x", padx=10, pady=6)
         self.save_button = ttk.Button(actions, text="保存说明", command=self.save)
         self.save_button.pack(side="left", padx=(0, 5))
+        if automatic:
+            ttk.Button(actions, text="查看自动卡顿记录", command=automatic).pack(side="left", padx=(5, 0))
+        if automatic_only:
+            ttk.Button(actions, text="刷新", command=self.refresh).pack(side="left", padx=(5, 0))
         ttk.Button(actions, text="删除所选", command=self.delete).pack(side="left")
         ttk.Button(actions, text="全选", command=lambda: self.table.selection_set(self.table.get_children())).pack(side="right")
         ttk.Button(actions, text="导出所选 ZIP", command=self.export).pack(side="right", padx=5)

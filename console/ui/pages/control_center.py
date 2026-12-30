@@ -34,6 +34,9 @@ from console.ui.pages.upgrade import Upgrade
 from console.device import center_device as dev
 from console.bindings import binding_drafts as bd
 from console.diagnostics import runtime_log as runtime_log
+from console.diagnostics import hang_dialog
+from console.diagnostics.hang import HangMonitor
+from console.diagnostics.hang_reports import HangReportStore
 
 PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "手势训练", "模型与固件", "魔杖设置")
 BG = "#f1f5f9"
@@ -80,6 +83,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.return_to_gesture = None
         self.restore_selection = None
         self.root = root
+        self.hang = HangMonitor(HangReportStore(self.storage / "hang-reports"))
         root.title(f"魔杖控制中心 · {get_build_info().display}")
         root.geometry("1440x980")
         root.minsize(1150, 850)
@@ -106,6 +110,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.root.bind_all("<Enter>", self._hint, add="+")
         self.root.bind_all("<Leave>", lambda e: self.help_hint.set(""), add="+")
         self.root.after(100, self._center_tick)
+        hang_dialog.install(self)
 
     def _hint(self, event):
         if isinstance(event.widget, tk.Misc):
@@ -260,7 +265,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         for i, name in enumerate(GESTURES):
             grid.columnconfigure(i % 5, weight=1, uniform="buttons")
             b = ttk.Button(
-                grid, text=str(i) + "  " + name + "\n待读取", command=lambda n=i: self._perform("trigger", n)
+                grid, text=str(i) + "  " + name + "\n待读取", command=lambda n=i: self._perform("trigger", n, origin="overview")
             )
             b.grid(row=i // 5, column=i % 5, padx=3, pady=3, sticky="ew")
             self.home_play.append(b)
@@ -937,7 +942,22 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self._can_execute_binding() and not self._mode_problem() and self.draft and not self.draft.uncertain
         )
 
-    def _perform(self, operation, number=None):
+    def _perform(self, operation, number=None, *, origin="other"):
+        idx = number
+        if operation == "preview":
+            try:
+                idx = int(self.binding_gesture.get())
+            except (TypeError, ValueError):
+                idx = None
+        changed = bool(self.draft and type(idx) is int and 0 <= idx < len(self._saved_rows)
+                       and self.draft.row(idx) != self._saved_rows[idx])
+        trace = self.hang.begin_trial(operation, idx, origin=origin, draft_changed=changed)
+        try:
+            self._prepare_binding_execution(operation, number, trace)
+        finally:
+            trace.mark("trial.finished")
+
+    def _prepare_binding_execution(self, operation, number, trace):
         if self._runtime_blocked() or not self.linked:
             self.notice("请重新连接设备或结束占用任务")
             return
@@ -948,14 +968,15 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             idx = int(self.binding_gesture.get()) if operation == "preview" else number
             row = self.draft.row(idx) if operation == "preview" else self._saved_rows[idx]
             if row["enabled"] and row["function"]["type"] != "none":
-                if not messagebox.askyesno(
-                    "执行模拟绑定" if self.simulated else "执行完整绑定",
-                    (f"在模拟魔杖试播手势 {idx}\n" if self.simulated else f"手势 {idx} 将执行外部功能\n")
-                    + f"{bd.row_text(row, self._assets())}\n确认试播？",
-                    parent=self.root,
-                ):
-                    return
-        self._execute_binding(operation, number)
+                with hang_dialog.opening(self.root, trace):
+                    if not messagebox.askyesno(
+                        "执行模拟绑定" if self.simulated else "执行完整绑定",
+                        (f"在模拟魔杖试播手势 {idx}\n" if self.simulated else f"手势 {idx} 将执行外部功能\n")
+                        + f"{bd.row_text(row, self._assets())}\n确认试播？",
+                        parent=self.root,
+                    ):
+                        return
+        self._execute_binding(operation, number, trace=trace)
 
     def _refresh_device_controls(self):
         if not self._controls_ready:

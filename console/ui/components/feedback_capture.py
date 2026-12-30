@@ -6,16 +6,20 @@ from io import BytesIO
 
 from PIL import Image
 
+from console.diagnostics.hang_dialog import stage
+
 MASK = (49, 57, 70)
 
 
-def screenshot(window, regions, *, grab=None):
+def screenshot(window, regions, *, grab=None, trace=None):
     """Only explicitly approved static UI rectangles can contribute pixels."""
     try:
         width, height = window.winfo_width(), window.winfo_height()
         if not window.winfo_viewable() or not regions or not (1 < width <= 4096 and 1 < height <= 4096):
             return None
-        with (grab or _grab_client)(window, width, height) as source:
+        with stage(trace, "f8.capture"):
+            source = (grab or _grab_client)(window, width, height)
+        with source:
             if source.size != (width, height):
                 return None
             with Image.new("RGB", source.size, MASK) as safe:
@@ -25,7 +29,8 @@ def screenshot(window, regions, *, grab=None):
                 if not any(source.crop(box).getbbox() for box in regions):
                     return None
                 output = BytesIO()
-                safe.save(output, format="PNG")
+                with stage(trace, "f8.encode"):
+                    safe.save(output, format="PNG")
                 return output.getvalue()
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
         return None

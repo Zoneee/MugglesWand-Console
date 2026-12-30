@@ -9,6 +9,7 @@ import re
 import secrets
 import tempfile
 from collections import deque
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -111,7 +112,7 @@ class FeedbackStore:
     def _read(self, record_id):
         return json.loads(self._path(record_id).read_bytes())
 
-    def save(self, snapshot, png):
+    def save(self, snapshot, png, *, trace=None):
         record_id = uuid4().hex
         record = {
             "schema": 1, "id": record_id, "description": "",
@@ -119,8 +120,11 @@ class FeedbackStore:
             "screenshot": "saved" if png else "unavailable",
             "png": base64.b64encode(png).decode("ascii") if png else None,
         }
-        with self._lock():
-            atomic_json(self._path(record_id), record)
+        with ExitStack() as stack:
+            with trace.span("f8.lock") if trace else nullcontext():
+                stack.enter_context(self._lock())
+            with trace.span("f8.write") if trace else nullcontext():
+                atomic_json(self._path(record_id), record)
         return record
 
     def records(self):
@@ -191,6 +195,8 @@ def _control_label(control):
 
 
 def format_record(row, logs=None):
+    if row.get("kind") == "hang":
+        return _format_hang(row, logs)
     context = row["context"]
     where = " → ".join(filter(None, (context["page"], context["section"], row["window"])))
     env = row["environment"]
@@ -229,4 +235,41 @@ def format_record(row, logs=None):
     if "log_file" in row:
         lines.append(f"脱敏日志 {row['log_file']}")
     lines.append(f"补充说明 {row['description'] or '未填写'}")
+    return "\n".join(lines)
+
+
+def _format_hang(row, report):
+    if not report:
+        return "诊断内容不可用，请查看导出的事件文件。"
+    build_info = report["build"] or {}
+    build = build_info.get("build_id") or build_info.get("version") or "未知"
+
+    def step(event):
+        elapsed = f" · {event['duration_ms']} ms" if "duration_ms" in event else ""
+        operation = event["operation"][:8]
+        return f"+{event['elapsed_ms']} ms · {operation} · {event['node']} · {event['phase']}{elapsed}"
+
+    lines = [
+        f"自动卡顿诊断 · {report['created']}",
+        f"控制台 {build} · {report['platform']} · {report['device_mode']} · {report['page']}",
+        f"最后界面心跳 {report['last_heartbeat']}",
+        f"取证时心跳已中断 {report['heartbeat_age_ms']} ms · 阈值 {report['threshold_ms']} ms",
+        "最后返回的节点",
+        step(report["last_completed"]) if report["last_completed"] else "无可用节点",
+        "尚未返回的节点",
+        *([step(event) for event in report["pending"]] or ["无可用节点"]),
+        "时间线",
+        *([step(event) for event in report["events"]] or ["无可用节点"]),
+        "各线程调用位置" + ("（线程数超出上限）" if report["threads_truncated"] else ""),
+    ]
+    for thread in report["threads"]:
+        lines.append(f"  线程 {thread['thread']} · {thread['role']}")
+        for frame in thread["frames"]:
+            if frame["module"] == "external":
+                lines.append("    外部位置（已省略）")
+            else:
+                lines.append(f"    {frame['module']}.{frame['function']} · 第 {frame['line']} 行")
+    if not report["threads"]:
+        lines.append("无可用线程快照")
+    lines.extend(["未执行自动截图。", f"补充说明 {row['description'] or '未填写'}"])
     return "\n".join(lines)
