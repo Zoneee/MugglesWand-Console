@@ -242,21 +242,23 @@ class FeedbackGui(CenterFixture):
         password = "private-LINK-894"
         key = "MQTT-PRIVATE-KEY-964"
         path = "/home/private-user/personal-gesture-007.csv"
+        device_id = "abcdeabcdeab"
         frames = "0.12345,8.42031,3.70123,4.00081,9.10098"
         self.app.password_values["wifi-pass"].set(password)
         self.app.host.set("10.117.234.251")
+        self.app.global_host.focus_force()
         self.pump()
         self.app.password_values["wifi-pass"].set(password)
         self.app.cmd_history.append(key)
         self.app._append_device_log(key + " " + path)
         self.feedback.error("device_job", ValueError(key + " " + path))
         self.app.linked = True
-        self.app._wand_id = "abcdeabcdeab"
+        self.app._wand_id = device_id
         self.app.telemetry["firmware"] = "4.4.1"
-        self.app.runtime.feed.cursor = (self.app._wand_id, 1, 2)
+        self.app.runtime.feed.cursor = (device_id, 1, 2)
         self.app.runtime.feed.rows.append(dict(
             seq=2, ms=16, source="system", code="connect_failed", category="network", level="error",
-            function=key, arbitrary_password=password, a=123456,
+            function=key, arbitrary_password=password, device_id=device_id, a=123456,
         ))
         public = _public_regions(self.root, self.feedback.pages)
         x = self.app.global_host.winfo_rootx() - self.root.winfo_rootx() + 2
@@ -273,9 +275,11 @@ class FeedbackGui(CenterFixture):
             return raw
 
         with patch("console.ui.components.feedback_capture._grab_client", seeded_pixels):
-            row = self.hotkey(self.app.global_host)
+            # Deliver F8 at the seeded state before idle readback can replace it.
+            self.app.global_host.event_generate("<KeyPress-F8>")
+            row = self.store.records()[-1]
         self.assertEqual(row["context"]["firmware"], "4.4.1")
-        secret_values = [password, key, path, frames, "10.117.234.251", self.app._wand_id]
+        secret_values = [password, key, path, frames, "10.117.234.251", device_id]
         # Simulate the normal page or link-change callback before the user
         # adds a note. The revealed value has already left the form.
         self.app.hide_passwords()
