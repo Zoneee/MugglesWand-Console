@@ -96,7 +96,6 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._bind_training()
         self._bind_library()
         self.host.trace_add("write", self._host_changed)
-        self.root.bind("<space>", self._space)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.after(50, self._poll_device_events)
         self.refresh()

@@ -81,7 +81,7 @@ class CaptureSession:
         self.reader_thread = None
 
     def command(self, command):
-        if command not in ("begin", "end", "save", "retry"):
+        if command not in ("begin", "end", "save", "retry", "retake", "cancel"):
             raise ValueError("未知采集操作")
         with self._receive_lock:
             boundary = self._received_sample
@@ -137,8 +137,8 @@ class CaptureSession:
             self._phase("轨迹已保留；数据不完整，不能保存为训练样本")
             self.emit("feedback", kind="error", message=attempt["reason"])
         else:
-            self._phase("请查看轨迹，选择保存本次或重试")
-            message = f"已到 {self.max_seconds:g} 秒上限，请预览后决定是否保存。" if reason else "本次已录完；只有点击保存才计数。"
+            self._phase("请查看轨迹，采纳、放弃或重录本次")
+            message = f"已到 {self.max_seconds:g} 秒上限，请预览后决定是否采纳。" if reason else "本次已录完；只有采纳后才计数。"
             if attempt.get("weak_signal"):
                 message += " 此段运动信号较弱，请确认是否符合你的动作意图。"
             self.emit("feedback", kind="info", message=message)
@@ -149,7 +149,12 @@ class CaptureSession:
         if self.preview.get("status") in ("rejected", "interrupted") or self.preview.get("invalid_reasons"):
             self.emit("feedback", kind="error", message="本次数据不完整，不能保存；请查看轨迹后重试。")
             return
-        saved = save_attempt(self.directory, self.gesture, self.preview, save_sample=True)
+        try:
+            saved = save_attempt(self.directory, self.gesture, self.preview, save_sample=True)
+        except (OSError, ValueError) as error:
+            self.emit("feedback", kind="error", message=f"保存失败，当前预览已保留：{error}")
+            self._set_state("preview")
+            return
         self.count = saved["row"]
         self.preview = saved
         self.emit("preview", attempt=saved)
@@ -157,6 +162,14 @@ class CaptureSession:
         self.emit("feedback", kind="success", message=f"已保存第 {self.count}／{self.target} 条")
         self._set_state("ready")
         self._phase("实时数据已连接，点击开始本次录制")
+
+    def _begin_manual(self, boundary):
+        self.recording, self.invalid_reasons = [], []
+        self.recording_clock = time.monotonic()
+        self._begin_after, self._end_at = boundary, None
+        self.preview = None
+        self._set_state("recording")
+        self._phase(f"正在录制你的动作；完成后点击结束本次，最长 {self.max_seconds:g} 秒")
 
     def _commands(self):
         while True:
@@ -167,23 +180,22 @@ class CaptureSession:
             if self.mode != "manual":
                 continue
             if command == "begin" and self.state == "ready" and self.started:
-                self.recording, self.invalid_reasons = [], []
-                self.recording_clock = time.monotonic()
-                self._begin_after, self._end_at = boundary, None
-                self.preview = None
-                self._set_state("recording")
-                self._phase(f"正在录制你的动作；完成后点击结束本次，最长 {self.max_seconds:g} 秒")
+                self._begin_manual(boundary)
             elif command == "end" and self.state == "recording":
                 self._end_at = boundary
                 if self._processed_sample >= boundary:
                     self._finish_manual()
             elif command == "save":
                 self._save_preview()
-            elif command == "retry" and self.state == "preview":
+            elif command == "retake" and self.state == "preview":
+                self._begin_manual(boundary)
+            elif (command, self.state) in (("retry", "preview"), ("cancel", "recording")):
                 self.preview = None
                 self.recording, self.invalid_reasons = [], []
+                self.recording_clock, self._end_at = None, None
                 self._set_state("ready")
-                self._phase("上次轨迹已保留，点击开始本次重新录制")
+                self._phase("本次采集已取消，可以重新开始" if command == "cancel"
+                            else "已放弃本次样本，未保存轨迹可在历史中查看")
 
     def _quality(self, frame):
         try:
@@ -550,7 +562,7 @@ class CaptureSession:
                             self._finish_manual("连续 3 秒未收到运动帧，片段已中断", interrupted=True)
                     if now - last_received > TIMEOUT_SECONDS:
                         raise TimeoutError("V2 数据流已超时；当前轨迹会保留，但不会计为样本。")
-                    if now - last_ping >= PING_SECONDS:
+                    if self.started and now - last_ping >= PING_SECONDS:
                         send({"type": "ping"})
                         last_ping = now
                     try:

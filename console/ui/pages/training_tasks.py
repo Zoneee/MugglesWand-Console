@@ -81,7 +81,7 @@ class Training(TrainingCapture):
         round_directory = self.sample_directory
         try:
             if restore:
-                choice = filedialog.askdirectory(parent=self.root, title="选择 Console 手势备份文件夹")
+                choice = self._choose_training_directory("选择 Console 手势备份文件夹")
                 if not choice:
                     return
                 source = self.session_path(choice).resolve()
@@ -92,7 +92,7 @@ class Training(TrainingCapture):
                 if not initial.strip():
                     raise ValueError("请先选择手势目录。")
                 source = round_directory(initial.strip())
-                choice = filedialog.askdirectory(parent=self.root, title="选择备份要存放的位置")
+                choice = self._choose_training_directory("选择备份要存放的位置")
                 if not choice:
                     return
                 parent = self.session_path(choice).resolve()
@@ -204,14 +204,17 @@ class Training(TrainingCapture):
             self.phase.set("选择左侧手势，点击「开始电脑试练」")
             self.feedback.set("电脑试练不会执行杖上功能。完成后可确认标签加入补采。")
         elif not self.busy and not training and not trial:
-            self.phase.set("选择左侧手势，点击采集" if self.capabilities else "请查找魔杖并核对采集通道")
+            self.phase.set("选择左侧手势后开始采集" if self.capabilities else "请查找魔杖并核对采集通道")
             self.feedback.set("样本保存到上方手势目录。手动录制结束后预览并确认保存。")
         if training:
             self.source_box.grid(row=2, column=0, sticky="nsew")
         else:
             self.source_box.grid_remove()
         for w in (
-            self.capture_buttons + self.recollect_buttons + [self.restore_button.master, self.save_button]
+            self.capture_buttons + self.recollect_buttons + [
+                self.restore_button.master, self.save_button, self.discard_button,
+                self.cancel_recording_button, self.gesture_navigation,
+            ]
         ):
             self._show_field(w, not trial)
         for w in (self.train_button, self.upload_button):
@@ -222,6 +225,7 @@ class Training(TrainingCapture):
             self.reset_model,
             self.promote_button,
             self.trial_context,
+            self.trial_info_label,
         ):
             self._show_field(w, trial)
         for w in self.train_button.master.winfo_children():

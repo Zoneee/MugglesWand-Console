@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from console.app.tasks import start_capture_job
 from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
+from console.ui.components.capture_keys import CaptureKeys
 from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from console.ui.components.sound import FeedbackSound
 from console.ui.dialogs.common import choose_directory
@@ -50,6 +51,9 @@ class TrainingCapture:
         self.attempts = []
         self.attempt_index = -1
         self.manual_state = "connecting"
+        self.capture_command_pending = None
+        self.begin_on_connect = False
+        self.next_capture_gesture = None
         self.preview = None
         self.displayed_attempt_id = None
         self.host = tk.StringVar(value="192.168.4.1")
@@ -87,6 +91,8 @@ class TrainingCapture:
         self.mode.trace_add("write", self._schedule_refresh)
         self.seconds.trace_add("write", self._schedule_refresh)
         self.root.bind("<FocusIn>", self._focus_refresh, add=True)
+        self.capture_keys = CaptureKeys(self.training_shell.master, self._capture_key_button)
+        self.notebook.bind("<<NotebookTabChanged>>", self._focus_capture_page, add=True)
         self.root.after(50, self._poll)
 
     def _build_training_widgets(self, parent):
@@ -193,6 +199,12 @@ class TrainingCapture:
         self.archive_button.pack(side="left")
         self.recover_button = ttk.Button(archive, text="恢复中断操作", command=self._recover)
         self.recover_button.pack(side="left", padx=(5, 0))
+        self.gesture_navigation = ttk.Frame(left, style="Card.TFrame")
+        self.gesture_navigation.grid(row=4, column=0, columnspan=2, sticky="w")
+        self.previous_gesture = ttk.Button(self.gesture_navigation, text="上个手势", command=lambda: self._change_gesture(-1))
+        self.previous_gesture.grid(row=0, column=0, padx=(0, 6))
+        self.next_gesture = ttk.Button(self.gesture_navigation, text="下个手势", command=lambda: self._change_gesture(1))
+        self.next_gesture.grid(row=0, column=1)
 
     def _layout_training_trace(self, body):
         right = ttk.Frame(body, style="Card.TFrame", padding=(14, 12))
@@ -226,6 +238,7 @@ class TrainingCapture:
                         command=self._raw_toggle).pack(side="right", padx=8)
         self.trace = StableTraceView(right)
         self.trace.wave.configure(height=245)
+        self.trace.wave.bind("<Button-1>", lambda _event: self.trace.wave.focus_set(), add=True)
         self.trace.path.configure(height=245)
         self.trace.grid(row=3, column=0, sticky="nsew")
         ttk.Label(right, textvariable=self.trace_meta, style="CardMuted.TLabel", wraplength=730).grid(row=4, column=0, sticky="w", pady=(6, 4))
@@ -239,19 +252,27 @@ class TrainingCapture:
         self.feedback_label.grid(row=7, column=0, sticky="ew", pady=(0, 7))
         controls = ttk.Frame(right, style="Card.TFrame")
         controls.grid(row=8, column=0, sticky="ew")
-        self.begin_button = ttk.Button(controls, text="开始本次", style="Primary.TButton", command=lambda: self._manual("begin"))
-        self.end_button = ttk.Button(controls, text="结束本次", command=lambda: self._manual("end"))
-        self.save_button = ttk.Button(controls, text="保存本次样本", style="Save.TButton", command=lambda: self._manual("save"))
-        self.retry_button = ttk.Button(controls, text="重录", style="Retry.TButton", command=lambda: self._manual("retry"))
+        primary = ttk.Frame(controls, style="Card.TFrame")
+        primary.grid(row=0, column=0, sticky="w")
+        secondary = ttk.Frame(controls, style="Card.TFrame")
+        secondary.grid(row=1, column=0, sticky="w", pady=(7, 0))
+        self.begin_button = ttk.Button(primary, text="开始本次", style="Primary.TButton", command=self._begin_capture)
+        self.end_button = ttk.Button(primary, text="结束本次", command=lambda: self._manual("end"))
+        self.save_button = ttk.Button(primary, text="采纳本次", style="Save.TButton", command=lambda: self._manual("save"))
+        self.retry_button = ttk.Button(primary, text="重录", style="Retry.TButton", command=self._retry_capture)
         for i, button in enumerate((self.begin_button, self.end_button, self.save_button, self.retry_button)):
             button.grid(row=0, column=i, padx=(0, 6))
-        self.stop_button = ttk.Button(controls, text="停止任务", command=self._stop)
-        self.stop_button.grid(row=0, column=4)
-        self.promote_button = ttk.Button(controls, text="加入补采样本", style="Save.TButton", command=self._promote)
-        self.promote_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        self.discard_button = ttk.Button(secondary, text="放弃本次", command=lambda: self._manual("retry"))
+        self.discard_button.grid(row=0, column=0, padx=(0, 6))
+        self.cancel_recording_button = ttk.Button(secondary, text="取消本次", command=lambda: self._manual("cancel"))
+        self.cancel_recording_button.grid(row=0, column=1, padx=(0, 6))
+        self.stop_button = ttk.Button(secondary, text="停止任务", command=self._stop)
+        self.stop_button.grid(row=0, column=2)
+        self.promote_button = ttk.Button(primary, text="加入补采样本", style="Save.TButton", command=self._promote)
+        self.promote_button.grid(row=0, column=4, sticky="w")
         self.trial_info = tk.StringVar(value="试练在电脑上运行，不执行手势绑定。")
-        ttk.Label(controls, textvariable=self.trial_info, style="CardMuted.TLabel",
-                  wraplength=430).grid(row=1, column=2, columnspan=3, sticky="w", pady=(7, 0))
+        self.trial_info_label = ttk.Label(secondary, textvariable=self.trial_info, style="CardMuted.TLabel", wraplength=320)
+        self.trial_info_label.grid(row=0, column=3, sticky="w", padx=(6, 0))
 
     def _layout_training_actions(self, shell):
         bottom = ttk.Frame(shell)
@@ -340,19 +361,86 @@ class TrainingCapture:
         self._manual_buttons()
 
     def _manual_buttons(self):
-        active = self.session is not None and (self.busy == "试练" or self.busy == "采集" and self.mode.get() == "手动")
-        self.begin_button.configure(state="normal" if active and self.manual_state == "ready" else "disabled")
-        self.end_button.configure(state="normal" if active and self.manual_state == "recording" else "disabled")
+        capture_page = self.train_section.get() == "手势采集"
+        capture_ready = (self.busy == "采集" and self.mode.get() == "手动"
+                         and not self.capture_command_pending and not self.critical)
+        active = self.session is not None and not self.cancel.is_set() and (self.busy == "试练" or capture_ready)
+        ready = active and self.manual_state == "ready"
+        recording = active and self.manual_state == "recording"
         preview = active and self.manual_state == "preview"
-        savable = (preview and self.busy == "采集" and self.preview is not None and self.preview.get("status") == "preview"
-                   and not self.preview.get("invalid_reasons") and self.displayed_attempt_id == self.preview.get("id"))
-        self.save_button.configure(state="normal" if savable else "disabled")
-        self.retry_button.configure(state="normal" if preview else "disabled")
-        self.stop_button.configure(state="normal" if self.busy and not self.critical else "disabled",
+        begin = ready or (capture_page and self._can_start_capture())
+        savable = (preview and capture_page and self.busy == "采集" and self.preview is not None
+                   and self.preview.get("status") == "preview" and not self.preview.get("invalid_reasons")
+                   and self.view_mode == "preview" and self.displayed_attempt_id == self.preview.get("id"))
+        navigate = capture_page and (not self.busy or capture_ready and ready)
+        actions = (
+            (self.begin_button, begin, "开始本次", "Space"),
+            (self.end_button, recording, "结束本次", "Space"),
+            (self.save_button, savable, "采纳本次", "A"),
+            (self.discard_button, preview and capture_page, "放弃本次", "D"),
+            (self.retry_button, preview, "重录", "R"),
+            (self.cancel_recording_button, recording and capture_page, "取消本次", "Esc"),
+            (self.previous_gesture, navigate, "上个手势", "Q"),
+            (self.next_gesture, navigate, "下个手势", "E"),
+        )
+        for button, enabled, label, key in actions:
+            available_key = enabled and (capture_page or key == "Space")
+            button.configure(state="normal" if enabled else "disabled",
+                             text=f"{label} [{key}]" if available_key else label)
+        stoppable = self.busy and not self.critical and not self.cancel.is_set()
+        self.stop_button.configure(state="normal" if stoppable else "disabled",
                                    text="写入中，请等待" if self.critical else "停止任务")
         if hasattr(self, "promote_button"):
             self.promote_button.configure(state="normal" if self.last_trial and (not self.busy or self.busy == "试练" and preview)
                                           and self.displayed_attempt_id == self.last_trial.get("id") else "disabled")
+
+    def _can_start_capture(self):
+        return (not self.busy and not self.critical and not self.closing and self.mode.get() == "手动"
+                and self.background not in self.ROUND_FILE_JOBS
+                and not (self.background == "训练" and not self.snapshot_ready)
+                and not (self._finder or self._device_job_active or self._view_thread is not None or self.wizard_running)
+                and self.capture_buttons[self.selected].instate(("!disabled",)))
+
+    def _capture_key_button(self, key):
+        if self.train_section.get() != "手势采集":
+            if self.train_section.get() != "识别试练" or key != "space":
+                return None
+        return {
+            "space": self.end_button if self.busy and self.manual_state == "recording" else self.begin_button,
+            "a": self.save_button,
+            "d": self.discard_button,
+            "r": self.retry_button,
+            "q": self.previous_gesture,
+            "e": self.next_gesture,
+            "escape": self.cancel_recording_button,
+        }[key]
+
+    def _focus_capture_page(self, _event=None):
+        if (self.train_section.get() == "模型训练" or not self.training_shell.winfo_ismapped()
+                or self.root.grab_current() is not None):
+            return
+        focus = self.root.focus_get()
+        if focus and focus.winfo_toplevel() == self.root:
+            if focus in (self.root, self.notebook, *self.nav_buttons.values()) or not focus.winfo_ismapped():
+                self.trace.wave.focus_set()
+
+    def _begin_capture(self):
+        if self.busy:
+            self._manual("begin")
+        elif self._can_start_capture():
+            self._capture(self.selected)
+            self.begin_on_connect = self.busy == "采集"
+
+    def _retry_capture(self):
+        self._manual("retake" if self.busy == "采集" else "retry")
+
+    def _change_gesture(self, delta):
+        number = (self.selected + delta) % len(GESTURES)
+        if not self.busy:
+            self._select(number)
+        elif self.busy == "采集" and self.manual_state == "ready":
+            self.next_capture_gesture = number
+            self._stop()
 
     def _duration(self):
         return validate_seconds(self.seconds.get())
@@ -361,6 +449,7 @@ class TrainingCapture:
         if self.manual_state == "preview" and self.busy == "试练" and self.last_trial:
             self._display_trial(self.last_trial); return
         if self.manual_state == "preview" and self.busy == "采集" and self.preview:
+            self.view_mode = "preview"
             self._display_attempt(self.preview); return
         self.view_mode = "live"
         self.displayed_attempt_id = None
@@ -472,7 +561,19 @@ class TrainingCapture:
     def _manual(self, command):
         if self.session is None or self.busy not in ("采集", "试练"):
             return
-        if command in ("begin", "retry"):
+        button = {
+            "begin": self.begin_button, "end": self.end_button, "save": self.save_button,
+            "retry": self.discard_button if self.busy == "采集" else self.retry_button,
+            "retake": self.retry_button, "cancel": self.cancel_recording_button,
+        }[command]
+        if button.instate(("disabled",)):
+            return
+        if self.busy == "采集":
+            self.capture_command_pending = command
+            if command == "save":
+                self.critical = True
+            self._manual_buttons()
+        elif command in ("begin", "retry"):
             self.view_mode = "live"
             self.displayed_attempt_id = None
             self.trace.reset_view()
@@ -493,6 +594,10 @@ class TrainingCapture:
         self.live_frames, self.live_filtered, self.preview = [], [], None
         self.view_mode, self.manual_state = "live", "connecting"
         self.trace.reset_view()
+        if self.training_shell.winfo_ismapped() and self.root.grab_current() is None:
+            focus = self.root.focus_get()
+            if focus and focus.winfo_toplevel() == self.root:
+                self.trace.wave.focus_set()
         mode = "manual" if self.mode.get() == "手动" else "auto"
         expected_id = self.capabilities.get("device_id")
         access, lifetime = self.device_access, self.connection_epoch.lifetime
@@ -545,7 +650,7 @@ class TrainingCapture:
         except ValueError as error:
             self._error(str(error)); return
         if not is_v2(source):
-            chosen = filedialog.askdirectory(title="选择要转换的第二版数据目录")
+            chosen = self._choose_training_directory("选择要转换的第二版数据目录")
             if not chosen:
                 return
             try:
@@ -677,13 +782,6 @@ class TrainingCapture:
             self.trace.set_data([])
         self._schedule_refresh()
 
-    def _space(self, event):
-        if event.widget.winfo_class() in ("Entry", "TEntry", "TSpinbox", "TCombobox", "Text", "TCheckbutton", "Checkbutton", "TButton", "Button"):
-            return
-        if self.busy in ("采集", "试练") and self.manual_state in ("ready", "recording"):
-            self._manual("end" if self.manual_state == "recording" else "begin")
-            return "break"
-
     def _poll(self):
         latest = None
         for event, payload in pending(self.events, 500):
@@ -705,9 +803,20 @@ class TrainingCapture:
                     self._display_attempt(self.preview)
             elif event == "manual_state":
                 self.manual_state = payload["state"]
+                command, self.capture_command_pending = self.capture_command_pending, None
+                if command == "save":
+                    self.critical = False
+                if self.busy == "采集" and command in ("begin", "retake", "retry", "cancel") and self.manual_state != "preview":
+                    self.preview = None
+                    self.view_mode = "live"
+                    self.displayed_attempt_id = None
+                    self.trace.reset_view()
+                    self._live()
                 self._manual_buttons()
-                if self.manual_state in ("ready", "recording"):
-                    self.trace.wave.focus_set()
+                if self.begin_on_connect and self.manual_state == "ready":
+                    self.begin_on_connect = False
+                    if self.capture_keys.accepts(self.trace.wave, "space"):
+                        self.begin_button.invoke()
             elif event == "phase":
                 finalized_trial = (self.busy == "试练" and self.manual_state == "preview" and self.last_trial
                                    and self.view_mode == "preview" and self.displayed_attempt_id == self.last_trial.get("id"))
@@ -743,6 +852,9 @@ class TrainingCapture:
             elif event in ("done", "failed"):
                 name = self.busy
                 self.busy, self.worker, self.session, self.critical = None, None, None, False
+                self.capture_command_pending = None
+                self.begin_on_connect = False
+                next_gesture, self.next_capture_gesture = self.next_capture_gesture, None
                 self.progressbar.stop(); self.progressbar.configure(mode="determinate")
                 if event == "failed":
                     if payload.get("cancelled"):
@@ -761,6 +873,8 @@ class TrainingCapture:
                 else:
                     self.phase.set(f"{name}完成；数据已核验")
                     self._history(self.selected)
+                if next_gesture is not None:
+                    self._select(next_gesture)
                 self.refresh()
                 if self.closing:
                     return
@@ -824,6 +938,7 @@ class TrainingCapture:
             self.trace_meta.set("点击当前轨迹，可回看本手势已保存和未保存的记录")
         self._update_counter()
         self._draw_guide()
+        self._manual_buttons()
 
     @staticmethod
     def _attempt_label(attempt, index):
@@ -878,7 +993,7 @@ class TrainingCapture:
         if self.busy and not self.critical:
             self.cancel.set()
             self.phase.set("正在停止；已成功保存的样本会保留")
-            self.stop_button.configure(state="disabled")
+            self._manual_buttons()
 
     def _log(self, message):
         text = f"[{datetime.now():%H:%M:%S}] {message}\n"
@@ -907,7 +1022,12 @@ class TrainingCapture:
             self.root.geometry(f"{self.root.winfo_width()}x900")
 
     def _browse(self):
-        choose_directory(self.root, self.directory, "选择本轮手势目录")
+        with self.capture_keys.suspend():
+            choose_directory(self.root, self.directory, "选择本轮手势目录")
+
+    def _choose_training_directory(self, title):
+        with self.capture_keys.suspend():
+            return filedialog.askdirectory(parent=self.root, title=title)
 
     def _start(self, name, operation, *, with_events=False):
         if self._finder or self._device_job_active or self._view_thread is not None:

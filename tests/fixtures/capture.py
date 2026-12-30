@@ -3,6 +3,7 @@ import json
 import queue
 import socket
 import threading
+import time
 
 from console.capture.raw_preprocessing import PROFILE_HASH, PROFILE_ID
 
@@ -13,7 +14,8 @@ def frame(seq, strength=.04, **changes):
 
 
 class LocalV2Wand:
-    def __init__(self):
+    def __init__(self, *, hello_delay=0):
+        self.hello_delay = hello_delay
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -29,6 +31,8 @@ class LocalV2Wand:
             connection, _ = self.listener.accept()
             with connection:
                 connection.settimeout(.03)
+                if self.hello_delay:
+                    time.sleep(self.hello_delay)
                 hello = {"type": "hello", "protocol": 2, "capture_preprocess": PROFILE_ID,
                          "capture_preprocess_hash": PROFILE_HASH, "model_preprocess": "legacy100-v1"}
                 encoded = (json.dumps(hello) + "\n").encode()
