@@ -24,6 +24,7 @@ from console.device.device_client import DeviceClient, DeviceError
 from console.bindings.center_bindings import BindingEditor
 from console.device.center_panels import Panels
 from console.ui.components.controls import btn, block, enable, line
+from console.ui.pages.feedback import Feedback
 from console.ui.dialogs import common as dialogs
 from console.ui.pages.training_tasks import Training
 from console.ui.pages.library import Library
@@ -86,6 +87,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._initialize_library(root, pov_api)
         self._style()
         self._layout()
+        self.feedback_records.track_private_inputs()
         self._controls_ready = True
         self._bind_training()
         self._bind_library()
@@ -185,6 +187,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         foot.pack(side="bottom", fill="x")
         self.task_cancel = btn(foot, "取消任务", self.cancel_task, side="right")
         self.global_stop = btn(foot, "停止效果 / 退出模式", lambda: self._perform("stop"), side="right")
+        self.feedback_records = Feedback(self, foot, PAGES, legacy_version=globals().get("VERSION"))
         self.foot_text = tk.StringVar()
         ttk.Label(foot, textvariable=self.foot_text, style="Card.TLabel", wraplength=650).pack(anchor="w")
         self.notebook = ttk.Notebook(root, style="Pages.TNotebook")
@@ -799,6 +802,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             if not self.connection_epoch.accepts_status(gen, ticket) or self._runtime_read_blocked():
                 return
             if isinstance(result, Exception):
+                self.feedback_records.error("device_status", result)
                 self.hide_passwords()
                 self.status_failures += 1
                 self.next_status = time.monotonic() + 2
@@ -821,6 +825,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                 except Exception as exc:
                     error = exc
             if error:
+                self.feedback_records.error("device_job", error)
                 msg = str(error)
                 self.notice(msg)
                 if name in ("查看密码", "读取配置", "保存设备设置", "核验安装与绑定"):
@@ -857,6 +862,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.next_status = time.monotonic() + 0.4
             self.refresh()
         elif kind == "background":
+            if item[1] is self.app_cancel and self.background and item[2] == "error":
+                self.feedback_records.error("background")
             self.background_event(*item[1:])
         elif kind == "scan":
             self.show_scan(*item[1:])
