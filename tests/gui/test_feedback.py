@@ -60,6 +60,26 @@ class FeedbackGui(CenterFixture):
         self.assertEqual(rows[0]["context"]["firmware"], UNKNOWN)
         self.assertEqual(self.feedback._status.get(), SCREENSHOT_MISSING)
 
+    def test_feedback_status_shares_the_footer_button_row(self):
+        button = self.feedback.record_button
+        footer = button.master
+        notice = next(widget for widget in footer.pack_slaves()
+                      if "textvariable" in widget.keys() and str(widget.cget("textvariable")) == str(self.feedback._status))
+        task_notice = next(widget for widget in footer.pack_slaves()
+                           if "textvariable" in widget.keys()
+                           and str(widget.cget("textvariable")) == str(self.app.foot_text))
+        initial_height = footer.winfo_height()
+        with patch("console.ui.pages.feedback.screenshot", return_value=None):
+            self.hotkey(self.app.global_host)
+        self.assertEqual(self.feedback._status.get(), SCREENSHOT_MISSING)
+        self.assertEqual(footer.winfo_height(), initial_height)
+        self.assertTrue(notice.winfo_viewable())
+        self.assertLess(notice.winfo_y(), button.winfo_y() + button.winfo_height())
+        self.assertLess(button.winfo_y(), notice.winfo_y() + notice.winfo_height())
+        self.assertLess(notice.winfo_y(), task_notice.winfo_y() + task_notice.winfo_height())
+        self.assertLess(task_notice.winfo_y(), notice.winfo_y() + notice.winfo_height())
+        self.assertGreaterEqual(notice.winfo_width(), notice.winfo_reqwidth())
+
     def test_disabled_no_callback_and_capture_state(self):
         self.app.go("手势训练")
         self.pump()

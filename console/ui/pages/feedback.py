@@ -161,7 +161,7 @@ class Feedback:
         self.record_button.pack(side="left", padx=(0, 3))
         self.records_button = ttk.Button(parent, text="问题记录", command=self.show)
         self.records_button.pack(side="left", padx=(0, 8))
-        ttk.Label(parent, textvariable=self._status).pack(side="bottom", anchor="w")
+        ttk.Label(parent, textvariable=self._status).pack(side="left", padx=(0, 8))
         self.root.bind_class(_BINDTAG, "<KeyPress-F8>", self._hotkey)
         self.root.bind_class(_BINDTAG, "<ButtonPress-1>", self._pointer)
         for key in ("space", "Return"):
