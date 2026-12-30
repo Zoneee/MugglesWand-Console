@@ -20,7 +20,7 @@ jobs:
       PYTHONUTF8: '1'
       ALPHA_MAIN: 5509103484d23856908d90d660d89938a92c49c3
       ALPHA_VERSION: ecbca8b55c00e4f55c1b2d3fdddc5c5c03fef997
-      ALPHA_FEEDBACK: 15ab5cf4afbdf07f343d032f720e2ee0a116bd71
+      ALPHA_FEEDBACK: ce05ae199f690f5a6624f2e5de6b9e9cb3d8115a
     steps:
       - uses: actions/checkout@v4
         with:

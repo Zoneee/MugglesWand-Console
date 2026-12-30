@@ -25,12 +25,21 @@ class AlphaGui(simulator.SimulatedWandGUI):
         self.panel.fault.set(FAULTS[fault])
         self.panel.arm_button.invoke()
 
-    def f8(self, widget):
-        store = self.app.feedback_records.store
+    def f8(self, widget, *, password=None):
+        feedback = self.app.feedback_records
+        store = feedback.store
         count = len(store.records())
         widget.focus_force()
         self.pump()
-        widget.event_generate("<KeyPress-F8>")
+        if password is None:
+            widget.event_generate("<KeyPress-F8>")
+        else:
+            field = self.app.password_values["wifi-pass"]
+            with patch.object(feedback.private_text, "remember", wraps=feedback.private_text.remember) as remember:
+                field.set(password)
+                self.assertEqual(field.get(), password)
+                widget.event_generate("<KeyPress-F8>")
+            remember.assert_any_call(password)
         self.pump(lambda: len(store.records()) != count)
         rows = store.records()
         self.assertEqual(len(rows), count + 1, "每次 F8 应生成一条现场")
@@ -51,8 +60,7 @@ class AlphaGui(simulator.SimulatedWandGUI):
             self.page("魔杖设置")
             app.device_tabs.select(2)
             self.pump()
-            app.password_values["wifi-pass"].set(canary)
-            captured.append(self.f8(app.global_host))
+            captured.append(self.f8(app.global_host, password=canary))
             expected.append(("simulation", scenario))
         self.panel.recover_button.invoke()
         self.pump()
@@ -140,6 +148,7 @@ class AlphaGui(simulator.SimulatedWandGUI):
         span = frames[-1]["t_us"] - frames[0]["t_us"]
         self.assertTrue(3_000_000 < span <= 4_500_000, span)
         self.page("模型与固件")
+        self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._device_job_active)
         initial_boot = app.boot()
         app.demo_templates.invoke()
         self.pump(lambda: app.current_caps.get("simulation_template") and not app._device_job_active)
