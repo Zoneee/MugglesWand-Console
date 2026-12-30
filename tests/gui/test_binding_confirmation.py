@@ -1,8 +1,12 @@
+from base64 import b64decode
 from copy import deepcopy
+from io import BytesIO
 import sys
 import tkinter as tk
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
+
+from PIL import Image
 
 from console.bindings.effects import LIGHTS, FUNCTIONS
 from tests.fixtures.center import CenterFixture
@@ -78,8 +82,26 @@ class BindingConfirmationTests(CenterFixture):
                 self.pump(lambda: ticks and app.binding_theme.timer is not None)
                 self.assert_untouched()
                 if cancel == "Escape":
+                    store = app.feedback_records.store
+                    previous_ids = {row["id"] for row in store.records()}
+                    size = window.winfo_width(), window.winfo_height()
+
+                    def new_records():
+                        return [row for row in store.records() if row["id"] not in previous_ids]
+
                     no.event_generate("<KeyPress-F8>")
-                    self.assertEqual(app.feedback_records.store.records()[-1]["window"], "请确认弹窗")
+                    self.pump(new_records)
+                    records = new_records()
+                    self.assertEqual(len(records), 1)
+                    record = records[0]
+                    self.assertEqual(record["trigger"], "F8")
+                    self.assertEqual(record["window"], "请确认弹窗")
+                    self.assertEqual(record["focus"]["id"], str(no))
+                    if self.root.tk.call("tk", "windowingsystem") in ("x11", "win32"):
+                        self.assertEqual(record["screenshot"], "saved")
+                        with Image.open(BytesIO(b64decode(record["png"], validate=True))) as image:
+                            self.assertEqual((image.format, image.size), ("PNG", size))
+                            image.verify()
                 if cancel == "否":
                     no.invoke()
                 elif cancel in ("Escape", "Return"):
