@@ -43,14 +43,32 @@ def exercise(app, profile, facts):
         panel.arm_button.invoke()
 
     def f8(expected_page):
-        store = app.feedback_records.store
-        before = len(store.records())
+        feedback = app.feedback_records
         app.global_host.focus_force()
+        last_layout = feedback._layout_version
+        quiet_since = monotonic()
+
+        def ready_to_capture():
+            nonlocal last_layout, quiet_since
+            layout = feedback._layout_version
+            if (layout != last_layout or app.page_name.get() != expected_page
+                    or app.root.focus_get() is not app.global_host):
+                last_layout = layout
+                quiet_since = monotonic()
+                return False
+            return monotonic() - quiet_since >= 0.10
+
+        # A user sees the settled page before pressing F8. The simulator can
+        # reach its device or recording milestone before Tk has drawn it.
+        yield f"feedback layout · {expected_page}", ready_to_capture
+        before = len(feedback.store.records())
         app.global_host.event_generate("<KeyPress-F8>")
-        yield f"feedback record · {expected_page}", lambda: not app.feedback_records._working
-        rows = store.records()
+        yield f"feedback record · {expected_page}", lambda: not feedback._working
+        rows = feedback.store.records()
         require(len(rows) == before + 1 and rows[-1]["context"]["page"] == expected_page,
                 f"F8 did not save one record on {expected_page}")
+        require(rows[-1]["screenshot"] == "saved" and rows[-1]["png"],
+                f"F8 did not save a window screenshot on {expected_page}")
         return rows[-1]
 
     real_marker = profile / "windows-ci-real-marker"

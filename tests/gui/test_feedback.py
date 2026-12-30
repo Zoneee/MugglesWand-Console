@@ -2,10 +2,11 @@
 import base64
 import json
 import sys
+import tkinter as tk
 from importlib.util import find_spec
 from io import BytesIO
 from threading import Event
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from PIL import Image
 
 from console.diagnostics.feedback import SCREENSHOT_MISSING, UNKNOWN, FeedbackStore
 from console.ui.components.feedback_capture import MASK
-from console.ui.pages.feedback import _public_regions
+from console.ui.pages.feedback import _overlap, _public_regions
 from tests.fixtures.center import CenterFixture
 
 
@@ -473,6 +474,45 @@ class FeedbackGui(CenterFixture):
         self.assertEqual(row["context"]["page"], "魔杖总览")
         self.assertIsNone(row["png"])
         self.assertNotIn("SYNTHETIC-HIDDEN-SSID", json.dumps(row))
+
+    def test_private_text_resize_is_allowed_only_outside_captured_pixels(self):
+        self.root.focus_force()
+        self.pump()
+        regions = _public_regions(self.root, self.feedback.pages)
+        x, y = next((x, y) for y in range(50, 500, 25) for x in range(200, 900, 60)
+                    if all(not _overlap((x, y, x + 58, y + 20), box) for box in regions))
+        text = tk.StringVar(self.root, "Synthetic private label")
+        private = ttk.Label(self.root, textvariable=text)
+        private.place(x=x, y=y, width=20, height=20)
+        self.pump()
+        protected_x, protected_y, *_ = regions[0]
+
+        for crosses_public_pixels in (False, True):
+            with self.subTest(crosses_public_pixels=crosses_public_pixels):
+                started, release = Event(), Event()
+
+                def pixels(plan, width, height):
+                    started.set()
+                    release.wait(3)
+                    return Image.new("RGB", (width, height), (83, 129, 161))
+
+                with patch("console.ui.components.feedback_capture._grab_client", side_effect=pixels):
+                    self.root.event_generate("<KeyPress-F8>")
+                    try:
+                        self.pump(started.is_set)
+                        if crosses_public_pixels:
+                            private.place_configure(x=protected_x, y=protected_y)
+                            self.pump()
+                            private.place_configure(x=x, y=y)
+                        else:
+                            private.place_configure(width=58)
+                        self.pump()
+                    finally:
+                        release.set()
+                    self.pump(lambda: not self.feedback._working)
+                self.assertEqual(self.store.records()[-1]["screenshot"],
+                                 "unavailable" if crosses_public_pixels else "saved")
+        private.destroy()
 
     def test_delayed_native_capture_and_repeated_f8_keep_distinct_receipts(self):
         from contextlib import contextmanager

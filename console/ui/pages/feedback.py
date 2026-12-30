@@ -189,6 +189,8 @@ class Feedback:
         self._jobs = deque()
         self._capture_worker = None
         self._capture_geometry = {}
+        self._capture_regions = ()
+        self._private_label_origins = {}
         self._saving = None
         self._working = False
         self._saved_count = 0
@@ -216,6 +218,15 @@ class Feedback:
             before = self._capture_geometry.get(str(event.widget))
             if before == (event.x, event.y, event.width, event.height):
                 return  # Tk may still have a Configure notification for the sampled bounds.
+            origin = self._private_label_origins.get(str(event.widget))
+            if origin is not None:
+                x, y = origin[0] + event.x, origin[1] + event.y
+                updated = (x, y, x + event.width, y + event.height)
+                # A private text label can change its requested width as the
+                # clock/status updates. It cannot affect any retained pixel
+                # while its old and new bounds both miss the captured regions.
+                if not any(_overlap(updated, region) for region in self._capture_regions):
+                    return
         self._layout_version += 1
 
     def _mapped(self, event):
@@ -442,9 +453,16 @@ class Feedback:
         if plan is not None and (self._capture_worker is None or not self._capture_worker.is_alive()):
             job.plan = plan
             job.layout_version = self._layout_version
+            visible = [w for w in (window, *_walk(window)) if w.winfo_viewable()]
             self._capture_geometry = {
-                str(w): (w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height())
-                for w in (window, *_walk(window)) if w.winfo_viewable()
+                str(w): (w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()) for w in visible
+            }
+            self._capture_regions = plan.regions
+            origin = window.winfo_rootx(), window.winfo_rooty()
+            self._private_label_origins = {
+                str(w): (w.winfo_rootx() - w.winfo_x() - origin[0], w.winfo_rooty() - w.winfo_y() - origin[1])
+                for w in visible if isinstance(w, (tk.Label, ttk.Label)) and w.cget("textvariable")
+                and not any(_overlap(_box(w, origin), region) for region in plan.regions)
             }
             job.deadline = time.monotonic() + self._capture_timeout
             job.image = image_result = Queue(maxsize=1)
@@ -454,9 +472,8 @@ class Feedback:
             )
         self._jobs.append(job)
         if not self._working:
-            # Only a receipt opens the separate row. Existing pages keep
-            # their space, and a first capture doesn't resize itself.
-            self._status.set("正在保存问题现场…")
+            # A receipt can wrap into more lines. Keep the existing text
+            # and bounds until the screenshot has been checked and saved.
             self._working = True
             self.root.after(15, self._poll_records)
 
