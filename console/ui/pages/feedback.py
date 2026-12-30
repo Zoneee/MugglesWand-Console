@@ -2,15 +2,19 @@
 import base64
 import platform
 import re
+import time
 import tkinter as tk
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image
 
+from console.app.tasks import submit_result
 from console.device import center_device
 from console.device.session import FIRMWARE_LABELS
 from console.diagnostics import runtime_log
@@ -26,7 +30,7 @@ from console.diagnostics.feedback import (
 )
 from console.storage.paths import BUNDLE
 from console.training.training_runtime import selected_asset
-from console.ui.components.feedback_capture import screenshot
+from console.ui.components.feedback_capture import WindowCapture, prepare_capture, screenshot
 from console.ui.dialogs import feedback_modal
 
 try:
@@ -49,7 +53,7 @@ _PIXEL_CONTROL = (tk.Button, tk.Label, ttk.Button, ttk.Checkbutton, ttk.Label, t
 # table contents, paths, textvariables, terminal lines and user graphics are private.
 _CAPTIONS = frozenset("""
 检查|查找魔杖|读取绑定|重新读取绑定|取消任务|停止效果 / 退出模式|使用帮助|网页控制台  ↗
-记个问题|问题记录|魔杖总览|手势与效果|运行日志|灯光与光绘|手势训练|模型与固件|魔杖设置
+记个问题|问题记录|查看连接要求|魔杖总览|手势与效果|运行日志|灯光与光绘|手势训练|模型与固件|魔杖设置
 设备与网络|设备与电源|无线网络|蓝牙与智能家居|查找|重新查找|取消|关闭|确定|是|否|中止|重试|忽略
 错误|警告|提示|请确认|返回编辑|确认保存|选择|保存|删除|导出所选 ZIP|补充说明|保存说明|删除所选|全选
 手势采集|模型训练|识别试练|开始训练|开始录制|结束录制|保存样本|放弃本次|停止|开始本次|结束本次|保存本次样本|停止任务|开始电脑试练
@@ -85,7 +89,7 @@ def _fixed(value, allowed):
 
 
 def _caption(value, pages):
-    if value in _CAPTIONS or any(value == f"{i + 1:02}    {page}" for i, page in enumerate(pages)):
+    if value in _CAPTIONS or value in center_device.ESPNOW_LABELS.values() or any(value == f"{i + 1:02}    {page}" for i, page in enumerate(pages)):
         return value
     if re.fullmatch(r"保存绑定到魔杖 · (?:[0-9]|1[0-3]) 项", value):
         return value
@@ -109,6 +113,17 @@ def _overlap(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def _within_viewports(widget, window, origin, box):
+    parent = widget.master
+    while parent is not window and parent is not None:
+        if getattr(parent, "feedback_viewport", False):
+            left, top, right, bottom = _box(parent, origin)
+            if not (left <= box[0] < box[2] <= right and top <= box[1] < box[3] <= bottom):
+                return False
+        parent = parent.master
+    return True
+
+
 def _public_regions(window, pages):
     origin = window.winfo_rootx(), window.winfo_rooty()
     width, height = window.winfo_width(), window.winfo_height()
@@ -116,14 +131,16 @@ def _public_regions(window, pages):
     for widget in _walk(window):
         if not widget.winfo_viewable():
             continue
-        if widget.winfo_class() in ("Frame", "TFrame", "TPanedwindow", "Panedwindow", "TNotebook"):
+        if (widget.winfo_class() in ("Frame", "TFrame", "TPanedwindow", "Panedwindow", "TNotebook")
+                or getattr(widget, "feedback_viewport", False)):
             continue
         box = _box(widget, origin)
         if (isinstance(widget, _PIXEL_CONTROL)
                 and _caption(str(widget.cget("text")), pages)
                 and not any(str(widget.cget(key)) for key in ("textvariable", "image", "bitmap", "selectimage")
                             if key in widget.keys())
-                and 0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height):
+                and 0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height
+                and _within_viewports(widget, window, origin, box)):
             public.append(box)
         else:
             blocked.append(box)
@@ -145,8 +162,19 @@ def _console_build():
         return None
 
 
+@dataclass
+class PendingRecord:
+    window: tk.Misc
+    snapshot: dict
+    trace: object
+    plan: WindowCapture | None = None
+    layout_version: int = 0
+    deadline: float = 0
+    image: Queue | None = None
+
+
 class Feedback:
-    def __init__(self, app, parent, pages, *, legacy_version=None):
+    def __init__(self, app, parent, pages, *, status_parent=None, legacy_version=None):
         self.app, self.root, self.pages = app, app.root, pages
         self.legacy_version = legacy_version
         self.store = FeedbackStore(app.storage / "feedback")
@@ -157,21 +185,41 @@ class Feedback:
         self._button_context = None
         self._dialog = None
         self._status = tk.StringVar(self.root)
+        self._layout_version = 0
+        self._jobs = deque()
+        self._capture_worker = None
+        self._capture_geometry = {}
+        self._saving = None
+        self._working = False
+        self._saved_count = 0
+        self._capture_timeout = 0.65
         self.record_button = ttk.Button(parent, text="记个问题", command=self._record_button)
         self.record_button.pack(side="left", padx=(0, 3))
         self.records_button = ttk.Button(parent, text="问题记录", command=self.show)
         self.records_button.pack(side="left", padx=(0, 8))
-        ttk.Label(parent, textvariable=self._status).pack(side="left", padx=(0, 8))
+        self._status_label = ttk.Label(status_parent if status_parent is not None else parent,
+                                       textvariable=self._status)
+        self._status_label.bind("<Configure>", lambda event: self._status_label.configure(wraplength=event.width))
         self.root.bind_class(_BINDTAG, "<KeyPress-F8>", self._hotkey)
         self.root.bind_class(_BINDTAG, "<ButtonPress-1>", self._pointer)
         for key in ("space", "Return"):
             self.root.bind_class(_BINDTAG, f"<KeyPress-{key}>", self._activation)
         self.root.bind_all("<Map>", self._mapped, add="+")
+        for event in ("<Unmap>", "<Configure>", "<Destroy>"):
+            self.root.bind_all(event, self._layout_changed, add="+")
         self.root.bind_all("<KeyPress-F8>", self._hotkey, add="+")
         self.root.bind_all("<<NotebookTabChanged>>", self._navigation, add="+")
         feedback_modal.install(self.root, self._modal_open)
 
+    def _layout_changed(self, event):
+        if event.type == tk.EventType.Configure:
+            before = self._capture_geometry.get(str(event.widget))
+            if before == (event.x, event.y, event.width, event.height):
+                return  # Tk may still have a Configure notification for the sampled bounds.
+        self._layout_version += 1
+
     def _mapped(self, event):
+        self._layout_changed(event)
         widget = event.widget
         if isinstance(widget, tk.Misc):
             tags = widget.bindtags()
@@ -217,7 +265,10 @@ class Feedback:
         elif "state" in widget.keys():
             state = _fixed(str(widget.cget("state")), {"disabled", "normal", "readonly"})
         reason = getattr(widget, "disabled_reason", "")
-        if state != "disabled":
+        direct = getattr(widget, "feedback_condition", "")
+        if direct in center_device.ESPNOW_HINTS.values():
+            condition = direct
+        elif state != "disabled":
             condition = ""
         elif reason in _CONDITIONS:
             condition = reason
@@ -250,6 +301,7 @@ class Feedback:
             self._add("按空格" if event.keysym == "space" else "按回车", self._control(widget), self._page())
 
     def _navigation(self, event):
+        self._layout_changed(event)
         if isinstance(event.widget, tk.Misc) and event.widget.winfo_toplevel() is not self._dialog:
             self._add("切换页面" if event.widget is self.app.notebook else "切换区段", None, self._page())
 
@@ -285,7 +337,11 @@ class Feedback:
         firmware = next((found for candidate in (telemetry.get("firmware"),
                                                   info.get("firmware"), app.current_caps.get("firmware") if checked else None)
                          if (found := version(candidate)) != UNKNOWN), UNKNOWN)
+        espnow = telemetry.get("espnow")
+        radio_channel = app.radio_channel if app.linked else None
         return {
+            "espnow": espnow if type(espnow) is bool else None,
+            "radio_channel": radio_channel if type(radio_channel) is int and 1 <= radio_channel <= 14 else None,
             "page": page, "section": self._section(page), "firmware": firmware,
             "connection": "已核实连接" if app.linked else "未连接",
             "device_mode": device_mode,
@@ -348,7 +404,12 @@ class Feedback:
         return "break"
 
     def record(self, window, focus, page, *, trigger):
+        if len(self._jobs) >= 8:
+            self._notice(window, "还有问题记录正在保存，请稍后再试。")
+            return
         created = timestamp()
+        hang = getattr(self.app, "hang", None)
+        trace = hang.f8() if hang is not None else None
         context = self._context(page)
         self._remember_inputs()
         focused = self._control(focus)
@@ -373,27 +434,100 @@ class Feedback:
                         focus=focused, attempted=attempted, environment=self._environment(identity),
                         console_build=identity,
                         recent=list(self.history), logs=self._logs())
+        job = PendingRecord(window, snapshot, trace)
         try:
-            png = screenshot(window, _public_regions(window, self.pages))
+            plan = prepare_capture(window, _public_regions(window, self.pages))
         except tk.TclError:
-            png = None
+            plan = None
+        if plan is not None and (self._capture_worker is None or not self._capture_worker.is_alive()):
+            job.plan = plan
+            job.layout_version = self._layout_version
+            self._capture_geometry = {
+                str(w): (w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height())
+                for w in (window, *_walk(window)) if w.winfo_viewable()
+            }
+            job.deadline = time.monotonic() + self._capture_timeout
+            job.image = image_result = Queue(maxsize=1)
+            self._capture_worker = submit_result(
+                "feedback-image", lambda: screenshot(plan, trace=trace),
+                lambda png, error: image_result.put_nowait((png, error)),
+            )
+        self._jobs.append(job)
+        if not self._working:
+            # Only a receipt opens the separate row. Existing pages keep
+            # their space, and a first capture doesn't resize itself.
+            self._status.set("正在保存问题现场…")
+            self._working = True
+            self.root.after(15, self._poll_records)
+
+    def _matching_capture(self, job):
         try:
-            self.store.save(snapshot, png)
-        except (OSError, ValueError):
-            self._notice(window, "写入问题记录失败，请检查本机存储后重试。")
+            return (job.layout_version == self._layout_version
+                    and self._page() == job.snapshot["context"]["page"]
+                    and self._window(self._focus()) is job.window
+                    and job.plan == prepare_capture(job.window, _public_regions(job.window, self.pages)))
+        except tk.TclError:
+            return False
+
+    def _poll_records(self):
+        if self._saving is not None:
+            try:
+                record, error = self._saving.get_nowait()
+            except Empty:
+                self.root.after(15, self._poll_records)
+                return
+            self._saving = None
+            job = self._jobs.popleft()
+            self._receipt(job, record, error)
+        if not self._jobs:
+            self._working = False
             return
-        self._notice(window, "现场已保存，可在「问题记录」补充说明。" if png else SCREENSHOT_MISSING)
-        if self._dialog is not None:
+        job = self._jobs[0]
+        png = None
+        if job.image is not None and time.monotonic() < job.deadline:
+            try:
+                image, error = job.image.get_nowait()
+            except Empty:
+                self.root.after(15, self._poll_records)
+                return
+            if error is None and image and self._matching_capture(job):
+                png = image
+        snapshot, trace, store = job.snapshot, job.trace, self.store
+        self._saving = saved = Queue(maxsize=1)
+        submit_result("feedback-record", lambda: store.save(snapshot, png, trace=trace),
+                      lambda record, error: saved.put_nowait((record, error)))
+        self.root.after(15, self._poll_records)
+
+    def _receipt(self, job, record, error):
+        if error is not None:
+            message = "写入问题记录失败，请检查本机存储后重试。"
+        else:
+            self._saved_count += 1
+            result = "现场已保存。" if record["png"] else SCREENSHOT_MISSING
+            message = f"已新增第 {self._saved_count} 条记录。{result}可在「问题记录」查看。"
+            self._add("保存问题现场", job.snapshot["target"], job.snapshot["context"]["page"])
+        try:
+            window = job.window if job.window.winfo_exists() else self.root
+        except tk.TclError:
+            window = self.root
+        self._notice(window, message)
+        if job.trace is not None:
+            job.trace.mark("f8.receipt")
+        if error is None and self._dialog is not None:
             self._dialog.refresh()
-        self._add("保存问题现场", target, page)
 
     def _notice(self, window, message):
         self._status.set(message)
-        if window is not self.root:
-            if not hasattr(window, "feedback_notice"):
-                window.feedback_notice = ttk.Label(window, style="Card.TLabel")
-            window.feedback_notice.configure(text=message)
-            window.feedback_notice.place(relx=0, rely=1, anchor="sw")
+        if not self._status_label.winfo_manager():
+            self._status_label.pack(fill="x")
+        if window is self.root or window.grid_slaves() or window.place_slaves():
+            return
+        if not hasattr(window, "feedback_notice"):
+            controls = window.pack_slaves()
+            window.feedback_notice = ttk.Label(window, style="Card.TLabel")
+            options = {"before": controls[0]} if controls else {}
+            window.feedback_notice.pack(side="bottom", fill="x", padx=6, **options)
+        window.feedback_notice.configure(text=message, wraplength=max(1, window.winfo_width() - 12))
 
     def track_private_inputs(self):
         # A page change, reconnect or password timeout can clear a revealed
@@ -426,13 +560,27 @@ class FeedbackDialog(tk.Toplevel):
         super().__init__(root)
         self.title("问题记录")
         self.transient(root)
-        self.geometry("850x630")
+        self.geometry(f"{min(850, self.winfo_screenwidth() - 32)}x{min(630, self.winfo_screenheight() - 80)}")
+        self.minsize(530, 400)
         self.store, self.redact_description, self.on_close = store, redact_description, on_close
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.status = tk.StringVar(self)
         self.current = None
         self.rows = {}
         self.photo = None
+        bottom = ttk.Frame(self)
+        bottom.pack(side="bottom", fill="x")
+        ttk.Label(bottom, text="补充说明 · 请勿填写凭据或个人资料").pack(anchor="w", padx=10)
+        self.description = tk.Text(bottom, height=3, wrap="word")
+        self.description.pack(fill="x", padx=10)
+        actions = ttk.Frame(bottom)
+        actions.pack(fill="x", padx=10, pady=6)
+        self.save_button = ttk.Button(actions, text="保存说明", command=self.save)
+        self.save_button.pack(side="left", padx=(0, 5))
+        ttk.Button(actions, text="删除所选", command=self.delete).pack(side="left")
+        ttk.Button(actions, text="全选", command=lambda: self.table.selection_set(self.table.get_children())).pack(side="right")
+        ttk.Button(actions, text="导出所选 ZIP", command=self.export).pack(side="right", padx=5)
+        ttk.Label(bottom, textvariable=self.status).pack(anchor="w", padx=10, pady=(0, 6))
         ttk.Label(self, text="记录保存在本机。选中记录可查看，多选后可一起导出。").pack(anchor="w", padx=10, pady=6)
         self.table = ttk.Treeview(self, columns=("time", "place", "screenshot"), show="headings",
                                   height=5, selectmode="extended")
@@ -448,22 +596,11 @@ class FeedbackDialog(tk.Toplevel):
         view.add(details, weight=2)
         scroll = ttk.Scrollbar(details)
         scroll.pack(side="right", fill="y")
-        self.details = tk.Text(details, width=42, wrap="word", state="disabled", yscrollcommand=scroll.set)
+        self.details = tk.Text(details, width=36, height=8, wrap="word", state="disabled", yscrollcommand=scroll.set)
         self.details.pack(fill="both", expand=True)
         scroll.configure(command=self.details.yview)
         self.preview = ttk.Label(view, anchor="center", text="请选择一条记录")
         view.add(self.preview, weight=1)
-        ttk.Label(self, text="补充说明 · 请勿填写凭据或个人资料").pack(anchor="w", padx=10)
-        self.description = tk.Text(self, height=3, wrap="word")
-        self.description.pack(fill="x", padx=10)
-        actions = ttk.Frame(self)
-        actions.pack(fill="x", padx=10, pady=6)
-        self.save_button = ttk.Button(actions, text="保存说明", command=self.save)
-        self.save_button.pack(side="left", padx=(0, 5))
-        ttk.Button(actions, text="删除所选", command=self.delete).pack(side="left")
-        ttk.Button(actions, text="全选", command=lambda: self.table.selection_set(self.table.get_children())).pack(side="right")
-        ttk.Button(actions, text="导出所选 ZIP", command=self.export).pack(side="right", padx=5)
-        ttk.Label(self, textvariable=self.status).pack(anchor="w", padx=10, pady=(0, 6))
         self.refresh()
 
     def refresh(self):

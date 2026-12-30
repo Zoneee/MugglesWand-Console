@@ -9,6 +9,7 @@ import re
 import secrets
 import tempfile
 from collections import deque
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -106,12 +107,12 @@ class FeedbackStore:
 
     def _lock(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        return file_lock(self.directory / "records.lock", exclusive=True)
+        return file_lock(self.directory / "records.lock", exclusive=True, blocking=False)
 
     def _read(self, record_id):
         return json.loads(self._path(record_id).read_bytes())
 
-    def save(self, snapshot, png):
+    def save(self, snapshot, png, *, trace=None):
         record_id = uuid4().hex
         record = {
             "schema": 1, "id": record_id, "description": "",
@@ -119,16 +120,23 @@ class FeedbackStore:
             "screenshot": "saved" if png else "unavailable",
             "png": base64.b64encode(png).decode("ascii") if png else None,
         }
-        with self._lock():
-            atomic_json(self._path(record_id), record)
+        with ExitStack() as stack:
+            with trace.span("f8.lock") if trace else nullcontext():
+                stack.enter_context(self._lock())
+            with trace.span("f8.write") if trace else nullcontext():
+                atomic_json(self._path(record_id), record)
         return record
 
     def records(self):
         if not self.directory.is_dir():
             return []
-        with self._lock():
-            records = [self._read(path.stem) for path in self.directory.glob("*.json")
-                       if _RECORD.fullmatch(path.stem)]
+        records = []
+        for path in self.directory.glob("*.json"):
+            if _RECORD.fullmatch(path.stem):
+                try:
+                    records.append(self._read(path.stem))
+                except FileNotFoundError:
+                    continue  # Concurrent deletion. Existing files are replaced atomically.
         return sorted(records, key=lambda row: (row["created"], row["id"]))
 
     def describe(self, record_id, description, redact_known=None):
@@ -220,6 +228,12 @@ def format_record(row, logs=None):
         "最近操作（先后顺序，点击记录表示尝试）", recent,
         f"截图 {screenshot}",
     ]
+    if "espnow" in context:
+        active = context["espnow"]
+        radio = context.get("radio_channel")
+        espnow = "已开启" if active is True else "已关闭" if active is False else UNKNOWN
+        channel = str(radio) if type(radio) is int and 1 <= radio <= 14 else UNKNOWN
+        lines.append(f"设备直连 ESP-NOW {espnow} · 无线频道 {channel}")
     if logs:
         errors = ", ".join(f"{item['source']}/{item['type']}"
                            for item in logs["console_errors"]) or "暂无"

@@ -47,6 +47,7 @@ def exercise(app, profile, facts):
         before = len(store.records())
         app.global_host.focus_force()
         app.global_host.event_generate("<KeyPress-F8>")
+        yield f"feedback record · {expected_page}", lambda: not app.feedback_records._working
         rows = store.records()
         require(len(rows) == before + 1 and rows[-1]["context"]["page"] == expected_page,
                 f"F8 did not save one record on {expected_page}")
@@ -69,7 +70,7 @@ def exercise(app, profile, facts):
     app.global_check.invoke()
     yield "device overview and recovery", linked
     require(app.device_access.scenario == "no_device" and "76%" in app.headline.get(), "Wrong recovered device")
-    overview = f8("魔杖总览")
+    overview = yield from f8("魔杖总览")
 
     app.nav_buttons["魔杖设置"].invoke()
     app.recognition_switch.invoke()
@@ -145,7 +146,7 @@ def exercise(app, profile, facts):
     yield "retake started", lambda: app.manual_state == "recording" and app.session
     app.password_values["wifi-pass"].set(SECRET)
     require(app.password_values["wifi-pass"].get() == SECRET, "Missing F8 redaction input")
-    capture = f8("手势训练")
+    capture = yield from f8("手势训练")
     require(capture["context"]["capture_phase"] == "recording" and app.manual_state == "recording",
             "F8 changed capture")
     yield "retake with four seconds of input", lambda: app.session and len(app.session.recording) >= 405

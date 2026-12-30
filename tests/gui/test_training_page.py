@@ -224,6 +224,7 @@ class TrainingPageTests(unittest.TestCase):
             self.assertEqual(capture_snapshot(), before)
 
             if feedback is not None:
+                self.pump(lambda: not feedback._working)
                 current = {row["id"]: row for row in feedback.store.records()}
                 self.assertEqual({key: current[key] for key in records}, records)
                 created = [row for key, row in current.items() if key not in records]

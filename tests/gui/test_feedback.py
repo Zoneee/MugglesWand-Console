@@ -4,6 +4,7 @@ import json
 import sys
 from importlib.util import find_spec
 from io import BytesIO
+from threading import Event
 from tkinter import messagebox
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -13,7 +14,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 from console.diagnostics.feedback import SCREENSHOT_MISSING, UNKNOWN, FeedbackStore
-from console.ui.components.feedback_capture import MASK, _grab_client
+from console.ui.components.feedback_capture import MASK
 from console.ui.pages.feedback import _public_regions
 from tests.fixtures.center import CenterFixture
 
@@ -32,7 +33,7 @@ class FeedbackGui(CenterFixture):
         widget.focus_force()
         self.pump()
         widget.event_generate("<KeyPress-F8>")
-        self.pump()
+        self.pump(lambda: not self.feedback._working)
         return self.store.records()[-1]
 
     def click(self, widget):
@@ -48,6 +49,7 @@ class FeedbackGui(CenterFixture):
                 self.app.global_host.focus_force()
                 self.pump()
                 self.click(self.feedback.record_button)
+                self.pump(lambda: not self.feedback._working)
                 self.assertEqual(self.store.records()[-1]["focus"]["id"], str(self.app.global_host))
                 self.assertEqual(self.hotkey(self.app.global_host)["focus"]["id"], str(self.app.global_host))
         rows = self.store.records()
@@ -58,27 +60,37 @@ class FeedbackGui(CenterFixture):
         self.assertEqual(rows[0]["environment"]["console_version"],
                          shared["version"] if shared else self.feedback.legacy_version)
         self.assertEqual(rows[0]["context"]["firmware"], UNKNOWN)
-        self.assertEqual(self.feedback._status.get(), SCREENSHOT_MISSING)
+        self.assertIn(SCREENSHOT_MISSING, self.feedback._status.get())
 
-    def test_feedback_status_shares_the_footer_button_row(self):
+    def test_feedback_status_and_dialog_actions_fit_the_small_window(self):
+        self.root.minsize(0, 0)
+        self.root.geometry("1150x680+0+0")
+        self.pump()
         button = self.feedback.record_button
-        footer = button.master
-        notice = next(widget for widget in footer.pack_slaves()
-                      if "textvariable" in widget.keys() and str(widget.cget("textvariable")) == str(self.feedback._status))
-        task_notice = next(widget for widget in footer.pack_slaves()
-                           if "textvariable" in widget.keys()
-                           and str(widget.cget("textvariable")) == str(self.app.foot_text))
-        initial_height = footer.winfo_height()
+        notice = self.feedback._status_label
+        self.assertFalse(notice.winfo_ismapped())
         with patch("console.ui.pages.feedback.screenshot", return_value=None):
             self.hotkey(self.app.global_host)
-        self.assertEqual(self.feedback._status.get(), SCREENSHOT_MISSING)
-        self.assertEqual(footer.winfo_height(), initial_height)
+        self.assertIn(SCREENSHOT_MISSING, self.feedback._status.get())
         self.assertTrue(notice.winfo_viewable())
-        self.assertLess(notice.winfo_y(), button.winfo_y() + button.winfo_height())
-        self.assertLess(button.winfo_y(), notice.winfo_y() + notice.winfo_height())
-        self.assertLess(notice.winfo_y(), task_notice.winfo_y() + task_notice.winfo_height())
-        self.assertLess(task_notice.winfo_y(), notice.winfo_y() + notice.winfo_height())
-        self.assertGreaterEqual(notice.winfo_width(), notice.winfo_reqwidth())
+        self.assertGreaterEqual(notice.winfo_rooty(), button.winfo_rooty() + button.winfo_height())
+        self.assertLessEqual(notice.winfo_rooty() + notice.winfo_height(), 680)
+        self.assertEqual(int(notice.cget("wraplength")), notice.winfo_width())
+        overview = self.app.quick_services[1].master.master
+        viewport = overview.master
+        self.assertGreater(viewport.winfo_height(), 100)
+        self.assertLess(viewport.yview()[1], 1.0)
+        viewport.yview_moveto(1)
+        self.pump()
+        self.assertEqual(viewport.yview()[1], 1.0)
+        self.assertLess(self.app.recent.winfo_rooty(), button.winfo_rooty())
+        self.feedback.show()
+        dialog = self.feedback._dialog
+        dialog.geometry("850x630")
+        self.pump()
+        self.assertTrue(dialog.description.winfo_ismapped())
+        self.assertTrue(dialog.save_button.winfo_ismapped())
+        self.assertIn("导出所选 ZIP", [child.cget("text") for child in dialog.save_button.master.winfo_children()])
 
     def test_disabled_no_callback_and_capture_state(self):
         self.app.go("手势训练")
@@ -125,13 +137,25 @@ class FeedbackGui(CenterFixture):
 
         def capture_and_close():
             window = self.root.grab_current()
+            # A missing asynchronous receipt must fail the test rather than
+            # leave the modal waiting indefinitely.
+            timeout = self.root.after(3000, window.destroy)
             self.assertIsNotNone(window)
+            if self.root.focus_get() is None or self.root.focus_get().winfo_toplevel() is not window:
+                window.focus_force()
             focus = self.root.focus_get()
             (focus or self.root).event_generate("<KeyPress-F8>")
             self.assertIs(self.root.grab_current(), window)
             self.assertIs(self.root.focus_get(), focus)
-            observed.append(window.feedback_notice.cget("text"))
-            window.destroy()
+            def close_after_receipt():
+                if not hasattr(window, "feedback_notice"):
+                    self.root.after(20, close_after_receipt)
+                    return
+                self.assertIs(self.root.focus_get(), focus)
+                observed.append(window.feedback_notice.cget("text"))
+                self.root.after_cancel(timeout)
+                window.destroy()
+            self.root.after(20, close_after_receipt)
 
         with patch("console.ui.pages.feedback.screenshot", return_value=None):
             self.root.after(100, capture_and_close)
@@ -141,7 +165,8 @@ class FeedbackGui(CenterFixture):
         rows = self.store.records()
         self.assertEqual([row["window"] for row in rows], ["查看修改", "错误弹窗"])
         self.assertEqual(rows[-1]["logs"]["console_errors"][-1]["type"], "error")
-        self.assertEqual(observed, [SCREENSHOT_MISSING, SCREENSHOT_MISSING])
+        self.assertEqual(len(observed), 2)
+        self.assertTrue(all(SCREENSHOT_MISSING in item for item in observed))
         self.assertNotIn(secret, json.dumps(rows, ensure_ascii=False))
 
     def test_f8_ignores_unknown_device_metadata(self):
@@ -160,7 +185,8 @@ class FeedbackGui(CenterFixture):
             ):
                 with patch.object(self.app, "device_access", access, create=True):
                     self.app.global_host.event_generate("<KeyPress-F8>")
-                    row = self.store.records()[-1]
+                self.pump(lambda: not self.feedback._working)
+                row = self.store.records()[-1]
                 self.assertEqual(row["context"]["device_mode"], expected_mode)
                 self.assertEqual(row["context"]["scenario"], UNKNOWN)
                 self.assertNotIn(secret, json.dumps(row))
@@ -289,6 +315,7 @@ class FeedbackGui(CenterFixture):
         with patch("console.ui.components.feedback_capture._grab_client", seeded_pixels):
             # Deliver F8 at the seeded state before idle readback can replace it.
             self.app.global_host.event_generate("<KeyPress-F8>")
+            self.pump(lambda: not self.feedback._working)
             row = self.store.records()[-1]
         self.assertEqual(row["context"]["firmware"], "4.4.1")
         secret_values = [password, key, path, frames, "10.117.234.251", device_id]
@@ -415,13 +442,95 @@ class FeedbackGui(CenterFixture):
         self.root.geometry("1150x850+0+0")
         self.pump()
         row = self.hotkey(self.root)
-        if row["screenshot"] != "saved":
-            # Reveal the native error only in this isolated test, while the
-            # exported record keeps a privacy-preserving status.
-            with _grab_client(self.root, self.root.winfo_width(), self.root.winfo_height()) as native:
-                self.assertIsNotNone(native.getbbox())
         self.assertEqual(row["screenshot"], "saved")
         with Image.open(BytesIO(base64.b64decode(row["png"]))) as image:
             self.assertEqual(image.size, (self.root.winfo_width(), self.root.winfo_height()))
             self.assertEqual(image.getpixel((0, 0)), MASK)
             self.assertGreater(len(image.getcolors(maxcolors=100000)), 4)
+
+
+    def test_fast_page_switch_discards_native_pixels_and_preserves_context(self):
+        release = Event()
+        captured = Event()
+
+        def delayed_pixels(plan, width, height):
+            captured.set()
+            release.wait(4)
+            return Image.new("RGB", (width, height), (220, 20, 170))
+
+        with patch("console.ui.components.feedback_capture._grab_client", side_effect=delayed_pixels):
+            self.app.global_host.focus_force()
+            self.pump()
+            self.app.global_host.event_generate("<KeyPress-F8>")
+            self.pump(captured.is_set)
+            self.app.go("魔杖设置")
+            self.app.device_tabs.select(2)
+            self.app.field_values["wifi"].set("SYNTHETIC-HIDDEN-SSID")
+            self.pump()
+            release.set()
+            self.pump(lambda: not self.feedback._working)
+        row, = self.store.records()
+        self.assertEqual(row["context"]["page"], "魔杖总览")
+        self.assertIsNone(row["png"])
+        self.assertNotIn("SYNTHETIC-HIDDEN-SSID", json.dumps(row))
+
+    def test_delayed_native_capture_and_repeated_f8_keep_distinct_receipts(self):
+        from contextlib import contextmanager
+
+        tasks = []
+
+        class Trace:
+            @contextmanager
+            def span(self, name):
+                self.marks.append(name)
+                yield
+            def mark(self, name):
+                self.marks.append(name)
+            def __init__(self):
+                self.marks = []
+                tasks.append(self)
+
+        self.app.hang = SimpleNamespace(f8=Trace)
+        self.feedback._capture_timeout = 0.10
+        started, finish = Event(), Event()
+
+        def delayed(plan, *, trace):
+            with trace.span("f8.capture"):
+                started.set()
+                finish.wait(4)
+            with trace.span("f8.encode"):
+                return b"too late"
+
+        try:
+            with patch("console.ui.pages.feedback.screenshot", side_effect=delayed):
+                self.app.global_host.focus_force()
+                self.pump()
+                self.app.global_host.event_generate("<KeyPress-F8>")
+                self.pump(started.is_set)
+                self.app.global_host.event_generate("<KeyPress-F8>")
+                self.pump(lambda: not self.feedback._working)
+                self.assertEqual([r["screenshot"] for r in self.store.records()], ["unavailable", "unavailable"])
+                self.assertIn("第 2 条", self.feedback._status.get())
+        finally:
+            finish.set()
+            self.pump(lambda: not self.feedback._capture_worker.is_alive())
+        self.assertEqual(len(self.store.records()), 2)
+        self.assertEqual(tasks[1].marks, ["f8.lock", "f8.write", "f8.receipt"])
+        self.assertEqual(tasks[0].marks.count("f8.receipt"), 1)
+        self.assertEqual(set(tasks[0].marks), {"f8.capture", "f8.encode", "f8.lock", "f8.write", "f8.receipt"})
+
+    def test_record_lock_contention_keeps_tk_live_and_allows_retry(self):
+        from console.storage.io import file_lock
+        self.app.global_host.focus_force()
+        self.pump()
+        self.store.directory.mkdir(parents=True)
+        events = []
+        with file_lock(self.store.directory / "records.lock", exclusive=True):
+            self.app.global_host.event_generate("<KeyPress-F8>")
+            self.root.after(0, lambda: events.append("Tk still runs"))
+            self.pump(lambda: not self.feedback._working)
+            self.assertEqual(events, ["Tk still runs"])
+            self.assertIn("写入问题记录失败", self.feedback._status.get())
+            self.assertEqual(self.store.records(), [])
+        self.hotkey(self.app.global_host)
+        self.assertEqual(len(self.store.records()), 1)
