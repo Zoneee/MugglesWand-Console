@@ -50,6 +50,41 @@ class VersionSequenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "full target"):
                     select_version([dict(public, target_commitish="main")], NEXT, seed)
 
+    def test_short_alpha_alias_uses_the_exact_peeled_tag_for_version_and_predecessor(self):
+        alpha7 = record(ALPHA + "7", ANCHOR, short=True) | {"target_commitish": "main"}
+        tag_ref = "refs/tags/" + alpha7["tag_name"]
+        annotated = {tag_ref: "c" * 40, tag_ref + "^{}": ANCHOR}
+        history = [record(ALPHA + "6", "d" * 40), alpha7]
+        with (patch.object(publisher, "remote_tag_refs", return_value=annotated),
+              patch.object(publisher, "is_commit_object", side_effect=lambda oid: oid == ANCHOR)):
+            bound = publisher.bind_release_targets(publisher.REPOSITORY, history)
+            self.assertEqual(select_version(bound, NEW), ALPHA + "8")
+            self.assertEqual(select_version(bound, ANCHOR), ALPHA + "7")
+            self.assertEqual(published_tags(bound)[ANCHOR], alpha7["tag_name"])
+        self.assertEqual(alpha7["target_commitish"], "main")
+
+        failures = [
+            (alpha7, {}, True, "lacks"),
+            (alpha7, {tag_ref + "^{}": ANCHOR}, True, "Invalid upstream ref"),
+            (alpha7, {tag_ref: ANCHOR}, False, "available commit"),
+            (dict(alpha7, target_commitish=NEXT), annotated, True, "different commit"),
+            (dict(alpha7, target_commitish="deadbeef"), annotated, True, "lacks"),
+        ]
+        for row, refs, commit_object, error in failures:
+            with (self.subTest(row=row, refs=refs, commit_object=commit_object),
+                  patch.object(publisher, "remote_tag_refs", return_value=refs),
+                  patch.object(publisher, "is_commit_object", return_value=commit_object),
+                  self.assertRaisesRegex(ValueError, error)):
+                publisher.bind_release_targets(publisher.REPOSITORY, [row])
+        with self.assertRaisesRegex(ValueError, "same short"):
+            publisher.bind_release_targets(publisher.REPOSITORY, [alpha7, dict(alpha7)])
+        with (patch.object(publisher, "remote_tag_refs", return_value=annotated),
+              patch.object(publisher, "is_commit_object", return_value=True),
+              self.assertRaisesRegex(ValueError, "Multiple Console release versions")):
+            publisher.bind_release_targets(publisher.REPOSITORY, [alpha7, record(ALPHA + "6", ANCHOR)])
+        with self.assertRaisesRegex(ValueError, "Unexpected release history repository"):
+            publisher.bind_release_targets("fork/Console", [alpha7])
+
     def test_short_history_needs_correct_remote_tag_and_drafts_cannot_steal_tags(self):
         for draft in (False, True):
             previous = record(ALPHA + "3", ANCHOR, short=True, draft=draft)

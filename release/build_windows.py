@@ -80,8 +80,8 @@ def run(*command, **options):
     subprocess.run([str(part) for part in command], check=True, **options)
 
 
-def git(*command):
-    return subprocess.check_output(["git", "-C", str(ROOT), *command]).decode("utf-8").strip()
+def git(*command, root=ROOT):
+    return subprocess.check_output(["git", "-C", str(root), *command]).decode("utf-8").strip()
 
 
 def candidate_build(commit, version=CONSOLE_VERSION):
@@ -92,26 +92,28 @@ def candidate_build(commit, version=CONSOLE_VERSION):
     return BuildInfo(version, build_date, commit)
 
 
-def fingerprint_sources():
-    tracked = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"])
+def fingerprint_sources(root=ROOT):
+    tracked = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"])
     return sorted(
-        ROOT / name for name in tracked.decode("utf-8").split("\0") if name
+        root / name for name in tracked.decode("utf-8").split("\0") if name
         and (name == "main.py" or name in ASSET_FILES
              or name.startswith("console/") and name.endswith(".py"))
     )
 
 
-def package_fingerprint():
-    _, manual_images = render_manual(MANUAL_SOURCE)
-    paths = [*fingerprint_sources(), ROOT / "LICENSE", *RELEASE.glob("*.txt"),
-             *RELEASE.glob("windows-*-requirements.in"), RELEASE / "windows-requirements.in",
-             RELEASE / "build_manual.py", MANUAL_SOURCE,
-             *(MANUAL_SOURCE.parent / image for image in manual_images),
-             RELEASE / "windows-inputs.json", Path(__file__).resolve(),
-             RELEASE / "console_launcher.c", RELEASE / "windows_native.py"]
+def package_fingerprint(root=ROOT):
+    release = root / "release"
+    manual = root / MANUAL_SOURCE.relative_to(ROOT)
+    _, manual_images = render_manual(manual)
+    paths = [*fingerprint_sources(root), root / "LICENSE", *release.glob("*.txt"),
+             *release.glob("windows-*-requirements.in"), release / "windows-requirements.in",
+             release / "build_manual.py", manual,
+             *(manual.parent / image for image in manual_images),
+             release / "windows-inputs.json", release / "build_windows.py",
+             release / "console_launcher.c", release / "windows_native.py"]
     digest = sha256()
-    for name in sorted(path.relative_to(ROOT).as_posix() for path in paths):
-        blob = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:" + name])
+    for name in sorted(path.relative_to(root).as_posix() for path in paths):
+        blob = subprocess.check_output(["git", "-C", str(root), "show", "HEAD:" + name])
         digest.update(name.encode("utf-8") + b"\0")
         digest.update(sha256(blob).digest())
     return digest.hexdigest()
@@ -246,14 +248,14 @@ def licenses_for_wheels(installed, output, *, pins=None, pip_report=None):
     return sorted(recorded, key=lambda item: item["name"].casefold())
 
 
-def validate_package_members(names, *, training=False):
+def validate_package_members(names, *, training=False, manual_source=MANUAL_SOURCE):
     allowed = {"python", "licenses", COMPONENT.lower()} if training else {
         "program", "project", "licenses", BUNDLE_MANIFEST.lower(), MANIFEST.lower(), "muggleswand-console.exe",
     }
     project_files = set()
     project_paths = set()
     if not training:
-        _, images = render_manual(MANUAL_SOURCE)
+        _, images = render_manual(manual_source)
         console_files = script_members() | {GUIDE.as_posix(), *((GUIDE.parent / image).as_posix() for image in images)}
         project_files = {PurePosixPath("project", CONSOLE, name).as_posix().lower() for name in console_files}
         project_files.update({f"project/{DEFAULT_DATA.as_posix().lower()}/{label}.csv" for label in range(13)})
@@ -278,9 +280,9 @@ def validate_package_members(names, *, training=False):
             raise ValueError(f"Windows ZIP contains an unexpected member: {name}")
 
 
-def audit_package(zip_path, *, training=False):
+def audit_package(zip_path, *, training=False, manual_source=MANUAL_SOURCE):
     with ZipFile(zip_path) as archive:
-        validate_package_members(archive.namelist(), training=training)
+        validate_package_members(archive.namelist(), training=training, manual_source=manual_source)
         for name in archive.namelist():
             if PurePosixPath(name).suffix.lower() != ".zip":
                 continue

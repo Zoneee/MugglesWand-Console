@@ -426,6 +426,7 @@ class PublicationTests(unittest.TestCase):
             {"status": "ahead", "merge_base_commit": {"sha": self.commit}})))
         self.tag_check = self.start_patch(patch.object(release, "verify_tag"))
         self.start_patch(patch.object(release, "remote_tag_refs", return_value={f"refs/tags/{self.tag}": self.commit}))
+        self.start_patch(patch.object(release, "is_commit_object", side_effect=lambda oid: oid == self.commit))
         self.sleep = self.start_patch(patch.object(release.time, "sleep"))
         self.api = self.start_patch(patch.object(release, "release_request", side_effect=self.provider))
 
@@ -543,6 +544,18 @@ class PublicationTests(unittest.TestCase):
                          ["GET", "GET"])
         self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
 
+    def test_alias_publication_reuse_still_requires_exact_paired_assets(self):
+        public = dict(self.public, target_commitish="main")
+        self.discover(public)
+        self.read(public)
+        self.assertEqual(self.run_publish(), self.url)
+        self.discover(public)
+        self.read(public)
+        changed = self.assets | {TRAINING_ZIP: {"bytes": 301, "sha256": "f" * 64}}
+        with self.assertRaisesRegex(ValueError, "does not match the tested candidate"):
+            self.run_publish(changed)
+        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in self.api.call_args_list))
+
     def test_rerunning_with_different_bytes_at_the_same_tag_is_read_only(self):
         self.discover(self.public)
         self.read(self.public)
@@ -555,7 +568,9 @@ class PublicationTests(unittest.TestCase):
         previous = BuildInfo(BUILD.version, BUILD.build_date, "b" * 40)
         self.discover({"tag_name": previous.release_tag, "target_commitish": previous.commit,
                        "draft": False, "prerelease": previous.prerelease})
-        with self.assertRaisesRegex(ValueError, "version changed after the Windows build"):
+        with (patch.object(release, "remote_tag_refs", return_value={f"refs/tags/{self.tag}": previous.commit}),
+              patch.object(release, "is_commit_object", side_effect=lambda oid: oid == previous.commit),
+              self.assertRaisesRegex(ValueError, "version changed after the Windows build")):
             self.run_publish()
         self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list], ["GET"])
 
@@ -585,7 +600,7 @@ class PublicationTests(unittest.TestCase):
     def test_short_tag_owned_by_another_commit_blocks_before_writing(self):
         with patch.object(release, "verify_tag") as check:
             check.side_effect = lambda _repo, tag, sha: release.verify_tag_refs(
-                {f"refs/tags/{tag}^{{}}": "b" * 40}, tag, sha)
+                {f"refs/tags/{tag}": "c" * 40, f"refs/tags/{tag}^{{}}": "b" * 40}, tag, sha)
             with self.assertRaisesRegex(ValueError, "different commit"):
                 self.run_publish()
         self.api.assert_not_called()
@@ -638,7 +653,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_wrong_id_tag_sha_or_draft_state_fails_immediately_after_create(self):
         for field, value, diagnostic in (("id", 456, "response ID"), ("tag_name", "other", "tag or commit"),
-                                         ("target_commitish", "b" * 40, "tag or commit"),
+                                         ("target_commitish", "b" * 40, "different commit"),
                                          ("draft", False, "unexpected draft state"),
                                          ("prerelease", False, "prerelease state"),
                                          ("name", "5.0.0", "Release title")):

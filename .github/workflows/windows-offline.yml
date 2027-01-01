@@ -106,9 +106,10 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
+      # Recovery uses release policy from the trusted main event checkout.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.CANDIDATE_SHA }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Resolve the version from upstream main and release history
@@ -211,16 +212,24 @@ jobs:
       group: windows-release-${{ needs.release-version.outputs.version }}
       cancel-in-progress: false
     steps:
+      # Run current main's release policy; verify the packages against their exact source.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
+          path: accepted-source
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.windows-zip.outputs.candidate-artifact }}
           path: candidate
-      - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish
+      - run: >-
+          python3 release/publish_windows.py --candidate candidate --source accepted-source
+          --commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
