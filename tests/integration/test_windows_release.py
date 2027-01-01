@@ -645,6 +645,18 @@ class PublicationTests(unittest.TestCase):
         redirect_handler, = opener.call_args.args
         self.assertIsNone(redirect_handler.redirect_request(None, None, 307, "", {}, "https://example.org"))
 
+    def test_public_run_and_release_evidence_reads_require_cache_revalidation(self):
+        url = f"{release.API}/repos/{self.repo}/actions/workflows/windows-offline.yml/runs"
+        with (patch.dict(os.environ, GH_TOKEN="fake-test-token"),
+              patch.object(release, "build_opener") as opener):
+            opener.return_value.open.side_effect = HTTPError(url, 500, "retry", {}, None)
+            for authenticated in (False, True):
+                with self.subTest(authenticated=authenticated), self.assertRaises(release.ReleaseRequestError):
+                    release_request("Read evidence", url, authenticated=authenticated)
+                request = opener.return_value.open.call_args.args[0]
+                self.assertEqual(request.get_header("Cache-control"), "no-cache")
+                self.assertEqual(request.has_header("Authorization"), authenticated)
+
 
 class MergedMainTests(unittest.TestCase):
     commit = "a" * 40

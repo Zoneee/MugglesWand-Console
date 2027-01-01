@@ -139,6 +139,9 @@ def release_request(phase, url, *, method="GET", payload=None, archive=None, aut
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if method == "GET":
+        # A retry or release may have appeared since the previous gate read.
+        headers["Cache-Control"] = "no-cache"
     if authenticated:
         headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
     opener = build_opener(NoRedirect())
