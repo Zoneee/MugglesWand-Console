@@ -27,6 +27,9 @@ def record(version, commit, *, draft=False, short=False):
 
 
 class VersionSequenceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(publisher, "candidate_version_seed", return_value=ALPHA + "1"))
+
     def test_mixed_tag_history_allocates_short_alpha_and_stable_revisions(self):
         for previous, current, following, seed in (
             (ALPHA + "2", ALPHA + "3", ALPHA + "4", ALPHA + "1"),
@@ -262,3 +265,28 @@ class VersionSequenceTests(unittest.TestCase):
                   patch.object(publisher, "release_request", side_effect=responses) as api):
                 self.assertIs(publisher.failed_main_run(publisher.REPOSITORY, PR43, run_id), expected)
                 self.assertTrue(all(call.kwargs == {"authenticated": False} for call in api.call_args_list))
+
+class CandidateSeedTests(unittest.TestCase):
+    def test_candidate_git_object_contains_one_literal_seed(self):
+        cases = (
+            ('VERSION = "5.0.0-alpha.1"', "5.0.0-alpha.1"),
+            ('VERSION = "5.0.0-beta.1"', "5.0.0-beta.1"),
+            ('OTHER = "5.0.0-beta.1"', None),
+            ('VERSION = "5.0.0-beta." + "1"', None),
+            ('VERSION = "5.0.0-invalid.1"', None),
+            ('VERSION = "5.0.0-alpha.1"\nVERSION = "5.0.0-beta.1"', None),
+            ('if flag:\n    VERSION = "5.0.0-alpha.1"', None),
+            ('VERSION = "5.0.0-alpha.1"\nfrom config import seed as VERSION', None),
+            ('VERSION = "5.0.0-alpha.1"\nif flag:\n    VERSION += "2"', None),
+        )
+        for contents, expected in cases:
+            with self.subTest(contents=contents), patch.object(publisher, "git", return_value=contents) as git:
+                if expected:
+                    self.assertEqual(publisher.candidate_version_seed(NEW), expected)
+                else:
+                    with self.assertRaises(ValueError):
+                        publisher.candidate_version_seed(NEW)
+                git.assert_called_once_with("show", f"{NEW}:console/build_info.py")
+        with patch.object(publisher, "git") as git, self.assertRaisesRegex(ValueError, "full candidate"):
+            publisher.candidate_version_seed("main")
+        git.assert_not_called()

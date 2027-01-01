@@ -33,6 +33,24 @@ TRAINING_ZIP = BUILD.archive("Training")
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_retry_after_is_preserved_for_evidence_reads_but_plain_denial_is_terminal(self):
+        from urllib.error import HTTPError
+
+        endpoint = release.API + "/repos/" + release.REPOSITORY + "/actions/runs/1"
+        for headers, expected_transient, expected_delay in (
+            ({"Retry-After": "7"}, True, 7),
+            ({}, False, None),
+        ):
+            with (self.subTest(headers=headers), patch.object(release, "build_opener") as opener):
+                opener.return_value.open.side_effect = HTTPError(endpoint, 403, "Forbidden", headers, None)
+                with self.assertRaises(release.ReleaseRequestError) as failure:
+                    release.release_request("read", endpoint, authenticated=False)
+                self.assertEqual(failure.exception.status, 403)
+                self.assertIs(failure.exception.transient, expected_transient)
+                self.assertEqual(failure.exception.retry_after, expected_delay)
+                request = opener.return_value.open.call_args.args[0]
+                self.assertNotIn("Authorization", request.headers)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -311,6 +329,7 @@ class ReleaseGateTests(unittest.TestCase):
         with (patch.object(release, "git", return_value=commit),
               patch.object(release, "RELEASE", self.folder),
               patch.object(release, "candidate_build", return_value=BUILD),
+              patch.object(release, "candidate_version_seed", return_value=BUILD.version),
               patch.object(release, "package_fingerprint", return_value=fingerprint)):
             with self.assertRaises(FileNotFoundError):
                 release.validated_candidate(self.folder, commit)
@@ -420,6 +439,7 @@ class PublicationTests(unittest.TestCase):
         self.addCleanup(self.assertEqual, self.expectations, [])
         self.start_patch(patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"))
         self.start_patch(patch.object(release, "require_main_push"))
+        self.start_patch(patch.object(release, "candidate_version_seed", return_value=BUILD.version))
         self.start_patch(patch.object(release, "merged_pull_request", return_value=1))
         self.ancestors = self.start_patch(patch.object(release, "first_parent_ancestors", return_value=[]))
         self.start_patch(patch.object(release, "gh", return_value=json.dumps(

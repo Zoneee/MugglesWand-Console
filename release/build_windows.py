@@ -84,8 +84,8 @@ def git(*command, root=ROOT):
     return subprocess.check_output(["git", "-C", str(root), *command]).decode("utf-8").strip()
 
 
-def candidate_build(commit, version=CONSOLE_VERSION):
-    if version_series(version) != version_series(CONSOLE_VERSION):
+def candidate_build(commit, version=CONSOLE_VERSION, *, seed=CONSOLE_VERSION):
+    if version_series(version) != version_series(seed):
         raise ValueError("Candidate version belongs to a different Console release series")
     timestamp = int(git("show", "-s", "--format=%ct", commit))
     build_date = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
