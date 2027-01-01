@@ -35,6 +35,7 @@ from console.device import center_device as dev
 from console.diagnostics import runtime_log as runtime_log
 
 PAGES = ("魔杖总览", "手势与效果", "运行日志", "灯光与光绘", "手势训练", "模型与固件", "魔杖设置")
+PAGE_TITLES = {"手势训练": "手势录制与试练", "模型与固件": "模板与固件"}
 BG = "#f1f5f9"
 INK = "#152c49"
 BLUE = "#225bd2"
@@ -73,6 +74,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.offline_reason = "尚未连接"
         self.headline = tk.StringVar(root)
         self.page_name = tk.StringVar(root, value=PAGES[0])
+        self.page_title = tk.StringVar(root, value=PAGES[0])
         self.wizard_running = False
         self.confirming = False
         self.last_follow = None
@@ -146,9 +148,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         for i, name in enumerate(PAGES):
             b = tk.Button(
                 rail,
-                text=f"{i + 1:02}    {name}",
+                text=f"{i + 1:02}  {PAGE_TITLES.get(name, name)}",
                 anchor="w",
-                padx=10,
+                padx=8,
                 pady=10,
                 relief="flat",
                 font=("Noto Sans CJK SC", 10, "bold"),
@@ -176,16 +178,17 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             ).pack(side="bottom", pady=10)
         top = ttk.Frame(root, padding=(14, 8), style="Card.TFrame")
         top.pack(fill="x")
-        ttk.Label(top, textvariable=self.page_name, style="Key.TLabel").pack(side="left")
-        self._layout_device_mode(top)
+        ttk.Label(top, textvariable=self.page_title, style="Key.TLabel").pack(side="left")
+        mode_controls = ttk.Frame(top, style="Card.TFrame")
+        mode_controls.pack(side="left")
+        self._layout_device_mode(mode_controls)
         self.find_button = btn(top, "查找魔杖", self._find_wand, "Primary.TButton", "right")
         self.global_check = btn(top, "检查", self._check, side="right")
         self.global_host = ttk.Entry(top, textvariable=self.host, width=18)
         self.global_host.pack(side="right", padx=2)
         self.global_host.bind("<Return>", lambda _: self._check())
-        ttk.Label(top, textvariable=self.headline, style="CardMuted.TLabel", wraplength=506).pack(
-            side="left", padx=14
-        )
+        headline = ttk.Label(top, textvariable=self.headline, style="CardMuted.TLabel")
+        headline.pack(side="left", fill="x", expand=True, padx=8)
         foot = ttk.Frame(root, padding=(10, 4), style="Card.TFrame")
         foot.pack(side="bottom", fill="x")
         self.task_cancel = btn(foot, "取消任务", self.cancel_task, side="right")
@@ -198,7 +201,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.pages = {}
         for name in PAGES:
             frame = ttk.Frame(self.notebook)
-            self.notebook.add(frame, text=name)
+            self.notebook.add(frame, text=PAGE_TITLES.get(name, name))
             self.pages[name] = frame
         self._layout_training(self.pages["手势训练"])
         self._layout_logs(self.pages["运行日志"])
@@ -249,7 +252,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             anchor="w", pady=3
         )
         ttk.Label(current, textvariable=self.output, style="Card.TLabel", wraplength=860).pack(anchor="w")
-        box = block(parent, "试播手势   ·   执行杖上保存的功能和灯光")
+        box = block(parent, "试播已保存绑定")
+        self.home_play_hint = ttk.Label(box, style="CardMuted.TLabel", wraplength=870)
+        self.home_play_hint.pack(anchor="w", pady=(1, 3))
         self.home_status = ttk.Label(
             box, textvariable=self.effects_status, style="CardMuted.TLabel", wraplength=870
         )
@@ -315,6 +320,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         if name != "魔杖设置":
             self.hide_passwords()
         self.page_name.set(name)
+        self.page_title.set(PAGE_TITLES.get(name, name))
         for key, w in self.nav_buttons.items():
             w.configure(bg=BLUE if key == name else INK, fg="white" if key == name else "#c8d9f2")
         if self.persist_timer:
@@ -683,7 +689,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.telemetry = {}
             self.radio_channel = None
         if self.connection_mode == "ota":
-            self.mark_offline("OTA 模式 · 请到模型与固件继续或核验上次任务")
+            self.mark_offline("固件升级模式 · 请到「模板与固件」继续或核验上次任务")
             return
         if not self._wand_id or (session is not None and not session.features.control):
             self._device_state = self._device_settings = None
@@ -1003,9 +1009,22 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             enable(w, managed, "需要 4.4 固件及空闲设备")
         self._refresh_espnow()
         editable = managed and self._config_current() and self.background != "编译"
-        for w in self.config_actions:
-            enable(w, editable, "请先刷新设备设置并结束占用任务")
         saving_config = self._device_job_active and getattr(self, "device_job", "") == "保存设备设置"
+        config_reason = ""
+        if not self.linked:
+            config_reason = "请先查找或重新连接魔杖。"
+        elif self.current_caps.get("management_version") != 1:
+            config_reason = "当前固件不支持此处保存。请使用「打开网页控制台」。"
+        elif saving_config:
+            config_reason = "正在逐项写入和核对设备设置，请等待完成。"
+        elif not managed or self.background == "编译":
+            config_reason = "请等待当前任务结束。"
+        elif not editable:
+            config_reason = "请点「刷新设备设置」核对当前值。"
+        if self.config_action_hint.get() != config_reason:
+            self.config_action_hint.set(config_reason)
+        for w in self.config_actions:
+            enable(w, editable, config_reason)
         for key, field in self.fields.items():
             provided = (self.config or {}).get(dev.PASSWORD_FLAGS.get(key, key)) is not None
             enable(
@@ -1025,9 +1044,21 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         count = len(d.edits) if d else 0
         pending = self._device_job_active or self.critical
         allow = not self.confirming and self._can_perform()
+        if self.confirming:
+            play_reason = "请先处理试播确认。"
+        elif special:
+            play_reason = special
+        elif blocked:
+            play_reason = "请等待当前任务结束。"
+        elif not self._runtime_supported:
+            play_reason = "当前固件未提供试播通道。"
+        else:
+            play_reason = "请重新读取绑定并核对设备。"
+        target = "模拟魔杖 · 无外部动作" if self.simulated else "实体魔杖 · 可能触发外部功能"
+        self.home_play_hint.configure(text=target if allow else play_reason)
         for i, (home, play) in enumerate(zip(self.home_play, self.trigger_buttons)):
             for w in (home, play):
-                enable(w, allow, special or "先读取绑定和 4.3 以上固件的状态")
+                enable(w, allow, play_reason)
             n, text, expiry = self._recent_action
             state = (
                 "请求中…"
@@ -1038,16 +1069,16 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             )
             if str(play.cget("text")) != state:
                 play.configure(text=state)
-        enable(self.play_saved, allow, special or "请重新读取绑定")
-        self.binding_play_hint.configure(text=(
-            "目标：模拟魔杖 · 无外部动作" if self.simulated else "目标：实体魔杖 · 可能触发外部功能"
-        ))
+        enable(self.play_saved, allow, play_reason)
         n = int(self.binding_gesture.get())
-        enable(
-            self.preview_device,
-            allow and not d.problem(n),
-            special or (d.problem(n) if d else "") or "请核实绑定",
-        )
+        draft_problem = d.problem(n) if allow else ""
+        enable(self.preview_device, allow and not draft_problem, draft_problem or play_reason)
+        hint = f"试播目标：{target}"
+        if not allow:
+            hint = f"暂不能试播：{play_reason}"
+        elif draft_problem:
+            hint = "草稿待修正，请查看编辑区提示。"
+        self.binding_play_hint.configure(text=hint)
         save_problem = self._binding_save_problem()
         enable(self.bindings_save_button, not save_problem, save_problem)
         save_hint = save_problem or f"{count} 项待保存，其余手势保持原样。"
