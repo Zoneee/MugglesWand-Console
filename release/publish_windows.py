@@ -389,6 +389,9 @@ def allocate_version(repo, commit):
 
 def rehearsal_version(commit):
     seed = candidate_version_seed(commit)
+    if seed.endswith("-beta.1"):
+        # The first Beta rehearses an empty Beta history.
+        return select_version([], None, seed=seed)
     previous = candidate_build(commit, seed, seed=seed)
     return select_version([{"tag_name": previous.historical_tag, "target_commitish": previous.commit,
                             "prerelease": previous.prerelease, "draft": False}], None, seed=seed)

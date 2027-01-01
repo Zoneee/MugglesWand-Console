@@ -10,7 +10,7 @@ from console.storage.paths import BUNDLE
 
 # First version of the source series. The Windows freezer supplies the
 # allocated version before the application reads its bundle manifest.
-VERSION = "5.0.0-alpha.1"
+VERSION = "5.0.0-beta.1"
 BUNDLE_MANIFEST = "BUNDLE.json"
 WINDOWS_PLATFORM = "windows-x64"
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
