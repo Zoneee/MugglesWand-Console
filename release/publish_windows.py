@@ -65,10 +65,11 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
     trial_finish = receipt.get("trial_finish")
     if (receipt.get("console_commit") != commit
             or receipt.get("console_build") != info.as_dict()
+            or receipt.get("diagnostic_build") != info.as_dict()
             or receipt.get("release_tag") != info.release_tag
             or receipt.get("platform") != WINDOWS_PLATFORM
             or receipt.get("window_title") != info.release_title
-            or receipt.get("about_text") != info.about_text
+            or receipt.get("about_text") != info.release_title
             or receipt.get("package_fingerprint") != fingerprint
             or receipt.get("package_layout") != PACKAGE_LAYOUT
             or set(receipt["assets"]) != set(assets)
@@ -416,14 +417,14 @@ def create_draft(repo, info, assets, number):
     body = ("## 下载 Console（Windows x64）\n\n"
             f"{console_download(repo, info)}\n\n完整解压后打开 `MugglesWand-Console.exe`。"
             "首次训练会下载配套的 CPU 组件，后续可离线训练。需要系统已安装 Visual C++ x64 运行库。\n\n"
-            "## 构建记录\n\n"
+            "<details>\n<summary>构建记录与校验值</summary>\n\n"
             f"[Console commit {commit}](https://github.com/{repo}/commit/{commit}) · "
             f"[PR #{number}](https://github.com/{repo}/pull/{number}) · "
             f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})\n\n"
             + build_line + "\n\n" + "\n".join(asset_lines)
             + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
               "offline CPU training and model protocol loopback. Physical hardware is unverified."
-              "\n\n## 可选配套固件\n\n"
+              "\n\n</details>\n\n## 可选配套固件\n\n"
               "如果需要升级魔杖以使用个人模型上传，请下载支持 **模型安装协议 v1** 的基础固件候选 "
             f"`{FIRMWARE_TAG}`，适用于 **ESP32-S3-FH4R2**。已有兼容固件的魔杖可以直接使用模型上传。"
               "升级条件和软件验证范围见固件说明。\n\n"

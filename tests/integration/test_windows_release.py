@@ -292,8 +292,9 @@ class ReleaseGateTests(unittest.TestCase):
                 **dict.fromkeys(release.WINDOWS_CHECKS, "passed"),
                 "console_commit": commit, "package_fingerprint": fingerprint,
                 "console_build": BUILD.as_dict(),
+                "diagnostic_build": BUILD.as_dict(),
                 "release_tag": BUILD.release_tag, "window_title": BUILD.release_title,
-                "about_text": BUILD.about_text, "platform": release.WINDOWS_PLATFORM,
+                "about_text": BUILD.release_title, "platform": release.WINDOWS_PLATFORM,
                 "windows_file_versions": {name: file_properties for name in release.WINDOWS_PROGRAMS},
                 "package_layout": build.PACKAGE_LAYOUT, "assets": {
                     path.name: {"bytes": path.stat().st_size, "sha256": build.sha(path)}
@@ -332,7 +333,11 @@ class ReleaseGateTests(unittest.TestCase):
                              {"assets": receipt()["assets"] | {"old.zip": {}}},
                              {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}},
                              {"release_tag": BUILD.historical_tag}, {"window_title": BUILD.display},
-                             {"about_text": "different"}, {"platform": "windows-arm64"}):
+                             {"about_text": f"{BUILD.release_title}\n{BUILD.build_date}"},
+                             {"about_text": f"{BUILD.release_title}\n{BUILD.commit}"},
+                             {"diagnostic_build": BUILD.as_dict() | {"commit": "e" * 40}},
+                             {"diagnostic_build": BUILD.as_dict() | {"build_date": "2027-01-01"}},
+                             {"platform": "windows-arm64"}):
                 with self.subTest(mismatch=mismatch):
                     build.write(proof, receipt() | mismatch)
                     with self.assertRaisesRegex(ValueError, "receipt failed"):
@@ -482,7 +487,14 @@ class PublicationTests(unittest.TestCase):
         body = writes[0]["payload"]["body"]
         self.assertIn(f"/{self.repo}/actions/runs/42", body)
         self.assertTrue(body.startswith("## 下载 Console（Windows x64）\n\n"))
-        self.assertIn(f"/releases/download/{self.tag}/{CONSOLE_ZIP}", body)
+        first_screen, details = body.split("<details>\n<summary>构建记录与校验值</summary>\n\n")
+        self.assertIn(f"/releases/download/{self.tag}/{CONSOLE_ZIP}", first_screen)
+        self.assertNotIn(BUILD.commit, first_screen)
+        self.assertNotIn(BUILD.build_date, first_screen)
+        self.assertNotIn("SHA-256", first_screen)
+        build_details, _ = details.split("</details>")
+        for line in release.release_evidence(BUILD, self.assets):
+            self.assertIn(line, build_details.splitlines())
         self.assertEqual(body.count("\n## 可选配套固件\n"), 1)
         self.assertIn("**模型安装协议 v1**", body)
         self.assertIn("**ESP32-S3-FH4R2**", body)

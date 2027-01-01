@@ -449,7 +449,8 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 if first["window_title"] != build.release_title:
                     raise RuntimeError("The extracted Console window title differs from its build")
                 click("about")
-                shown = wait_for("the extracted Console About text", observe(about_text=build.about_text))
+                shown = wait_for("the extracted Console About name and short version",
+                                 observe(about_text=build.release_title))
                 observed_identity.update(window_title=shown["window_title"], about_text=shown["about_text"],
                                          release_tag=manifest["release_tag"], platform=manifest["platform"])
                 if simulation:
@@ -460,6 +461,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 exported = wait_for("exported runtime log", exported_runtime_log)
                 if exported["console_build"] != build.as_dict():
                     raise RuntimeError("The extracted Console report differs from its build")
+                observed_identity["diagnostic_build"] = exported["console_build"]
                 modules = loaded_gui_modules(shell, first["pid"])
                 check_system_runtime(modules)
                 print(json.dumps({"console_system_modules": modules}), flush=True)

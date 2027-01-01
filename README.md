@@ -311,7 +311,7 @@ python3 3.Software/4.GestureTrainer/release/check_console.py --with-companion
 
 ## Windows x64 Console
 
-从 [Console Releases](https://github.com/Zoneee/MugglesWand-Console/releases) 选择所需版本，在发行说明的「下载 Console（Windows x64）」下载 `MugglesWand-Console-<版本>.zip`。历史发行仍使用原文件名。完整解压后双击根目录的 `MugglesWand-Console.exe`。在窗口标题、「关于」或 EXE 的「属性 → 详细信息」核对短版本。完整提交和构建日期可在「关于」核对。打开左下角「使用帮助」可阅读离线手册。个人样本、训练结果和设备任务记录保存在 `%LOCALAPPDATA%\MugglesWand`。
+从 [Console Releases](https://github.com/Zoneee/MugglesWand-Console/releases) 选择所需版本，在发行说明的「下载 Console（Windows x64）」下载 `MugglesWand-Console-<版本>.zip`。历史发行仍使用原文件名。完整解压后双击根目录的 `MugglesWand-Console.exe`。在窗口标题、「关于」或 EXE 的「属性 → 详细信息」核对短版本。默认「关于」仅显示产品名和短版本。完整提交和构建日期可在诊断导出、包元数据或发行说明折叠的「构建记录与校验值」核对。打开左下角「使用帮助」可阅读离线手册。个人样本、训练结果和设备任务记录保存在 `%LOCALAPPDATA%\MugglesWand`。
 
 - 有兼容的 Visual C++ x64 运行库时可以直接打开。启动器发现缺失或不兼容时会给出微软官方下载入口。请自行运行安装程序、阅读条款，并按 Windows 的提示确认。 [微软 x64 官方安装包](https://aka.ms/vc14/vc_redist.x64.exe)
 - 首次在「手势训练 → 模型训练」点击「开始训练」时，Console 显示实际下载量，从对应构建的 GitHub Release 获取匹配的 `MugglesWand-Training-<版本>.zip` 或该构建清单绑定的历史包。校验长度和 SHA-256、解包及 CPU 自检完成后，自动继续本次训练。

@@ -85,13 +85,6 @@ class BuildInfo:
     def release_title(self) -> str:
         return f"MugglesWand Console {self.version}"
 
-    @property
-    def about_text(self) -> str:
-        lines = [f"Console 版本：{self.version}"]
-        if self.commit:
-            lines.extend((f"构建日期（UTC）：{self.build_date}", f"Console 提交：{self.commit}"))
-        return "\n".join(lines)
-
     def archive(self, product: str, *, historical=False) -> str:
         if self.build_id is None:
             raise ValueError("A packaged build is required to name a ZIP")

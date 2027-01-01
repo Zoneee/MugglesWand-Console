@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tests.fixtures.device import ID
 from console.bindings import binding_drafts as bd
-from console.build_info import get_build_info
+from console.build_info import BuildInfo, get_build_info
 from console.ui.pages.control_center import PAGES
 from console.device.device_client import DeviceError
 from console.device import center_device as dev
@@ -317,17 +317,20 @@ class AppTests(CenterFixture):
 
     def test_console_title_about_and_runtime_exports_share_the_build(self):
         a = self.app
-        build = get_build_info()
-        self.assertEqual(a.root.title(), f"MugglesWand Console {build.version}")
-        with patch.object(a, "report") as show:
+        build = BuildInfo(get_build_info().version, "2027-01-01", "a" * 40)
+        public_name = f"MugglesWand Console {build.version}"
+        self.assertEqual(a.root.title(), public_name)
+        with (patch("console.ui.pages.control_center.get_build_info", return_value=build),
+              patch.object(a, "report") as show):
             about = next(widget for widget in a.root.winfo_children()[0].winfo_children()
                          if "text" in widget.keys() and widget["text"] == "关于")
             about.invoke()
-        self.assertEqual(show.call_args.args[1].splitlines()[0], f"Console 版本：{build.version}")
+        self.assertEqual(show.call_args.args[1], public_name)
         json_path, text_path = self.tmp / "runtime.json", self.tmp / "runtime.txt"
-        for path in (json_path, text_path):
-            with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=path):
-                a.runtime.export()
+        with patch("console.diagnostics.runtime_panel.get_build_info", return_value=build):
+            for path in (json_path, text_path):
+                with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=path):
+                    a.runtime.export()
         self.assertEqual(json.loads(json_path.read_bytes())["console_build"], build.as_dict())
         self.assertEqual(text_path.read_text(encoding="utf-8").splitlines()[0], f"Console：{build.display}")
 

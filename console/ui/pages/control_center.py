@@ -335,7 +335,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self._help_summary()
 
     def _about(self):
-        self.report("关于魔杖控制中心", get_build_info().about_text)
+        self.report("关于魔杖控制中心", get_build_info().release_title)
 
     def report(self, title, text, confirm=False):
         return dialogs.report(self.root, title, text, confirm)
