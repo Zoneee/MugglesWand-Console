@@ -64,6 +64,7 @@ class TemplatePractice(ttk.Frame):
         self.input = ttk.Combobox(selectors, state="readonly", width=14, values=INPUTS)
         self.input.pack(side="left", padx=5)
         self.input.current(0)
+        self.input.bind("<<ComboboxSelected>>", lambda _event: self.focus_set())
         self.open = ttk.Button(selectors, text="打开三轴记录…", command=self._open)
         self.open.pack(side="left", padx=5)
 
@@ -185,8 +186,8 @@ class TemplatePractice(ttk.Frame):
 
     @staticmethod
     def _load_picker(picker, items, selected=None):
-        # Full IDs keep all rows selectable even when prefixes collide.
-        picker.configure(values=[f"{item.id} · {item.source} · {item.duration:.2f} 秒" for item in items])
+        picker.configure(values=[f"{i}. {item.source} · {item.duration:.2f} 秒 · {item.id[:8]}"
+                                 for i, item in enumerate(items, 1)])
         if items:
             picker.current(next((i for i, item in enumerate(items) if item.id == selected), 0))
         else:
