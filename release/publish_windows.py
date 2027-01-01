@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 from dataclasses import asdict
+from email.utils import parsedate_to_datetime
 from functools import cache
 from hashlib import sha256
 from http.client import HTTPException
@@ -18,11 +20,11 @@ from urllib.parse import unquote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from build_windows import (BUNDLE_MANIFEST, COMPONENT, CONSOLE_VERSION, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
+from build_windows import (BUNDLE_MANIFEST, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
                            TrainingAsset, asset_url, audit_package, candidate_build, git, is_digest,
                            package_fingerprint, read, sha)
 from console.build_info import WINDOWS_PLATFORM, version_order
-from merged_main import REPOSITORY, merged_pull_request, require_main_push
+from merged_main import REPOSITORY, SHA, merged_pull_request, require_main_push
 from release_version import SHORT_TAG, predecessor, published_tags, release_build, select_version
 
 WINDOWS_CHECKS = (
@@ -52,14 +54,41 @@ def verified_file_versions(info, versions):
         raise ValueError("Windows executable properties differ from the candidate build")
 
 
-def validated_candidate(folder, commit, version=CONSOLE_VERSION, *, source=None):
+def candidate_version_seed(commit):
+    """Read the literal version declaration from the immutable candidate tree."""
+    if not isinstance(commit, str) or not SHA.fullmatch(commit) or commit == "0" * 40:
+        raise ValueError("Version seed requires the full candidate commit")
+    try:
+        source = ast.parse(git("show", f"{commit}:console/build_info.py"))
+    except (SyntaxError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Cannot read the candidate version seed at {commit}") from error
+    bindings = [node for node in ast.walk(source)
+                if isinstance(node, ast.Name) and node.id == "VERSION" and isinstance(node.ctx, (ast.Store, ast.Del))]
+    declarations = [node for node in source.body if isinstance(node, ast.Assign)
+                    and len(node.targets) == 1 and node.targets[0] in bindings]
+    other_binding = any(
+        isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) in ("VERSION", "*")
+        or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "VERSION"
+        or isinstance(node, ast.MatchAs) and node.name == "VERSION"
+        or isinstance(node, ast.ExceptHandler) and node.name == "VERSION"
+        for node in ast.walk(source)
+    )
+    if (len(bindings) != 1 or len(declarations) != 1 or other_binding
+            or not isinstance(value := declarations[0].value, ast.Constant) or type(value.value) is not str):
+        raise ValueError(f"Expected one literal VERSION declaration at {commit}")
+    version_order(value.value)
+    return value.value
+
+
+def validated_candidate(folder, commit, version=None, *, source=None):
     # The release policy can be newer than the candidate being recovered.
     source_git = {"root": source} if source is not None else {}
     if source is not None and Path(git("rev-parse", "--show-toplevel", **source_git)).resolve() != source.resolve():
         raise ValueError("Windows package source must be its own exact checkout")
     if not is_digest(commit, 40) or git("rev-parse", "HEAD", **source_git) != commit:
         raise ValueError("Release commit differs from the checked-out candidate")
-    info = candidate_build(commit, version)
+    seed = candidate_version_seed(commit)
+    info = candidate_build(commit, version if version is not None else seed, seed=seed)
     console_name, training_name = info.archive("Console"), info.archive("Training")
     receipt = read(folder / "verified-windows.json")
     fingerprint = package_fingerprint(**source_git)
@@ -142,10 +171,26 @@ def gh(*args):
 
 
 class ReleaseRequestError(ValueError):
-    def __init__(self, phase, evidence, *, status=None, transient=False):
+    def __init__(self, phase, evidence, *, status=None, transient=False, retry_after=None):
         super().__init__(f"{phase}: {evidence}")
         self.status = status
         self.transient = transient
+        self.retry_after = retry_after
+
+
+def github_retry_after(headers):
+    retry_after = headers.get("Retry-After")
+    reset = headers.get("X-RateLimit-Reset") if headers.get("X-RateLimit-Remaining") == "0" else None
+    try:
+        if retry_after is not None:
+            if retry_after.isascii() and retry_after.isdecimal():
+                return int(retry_after)
+            return max(0, parsedate_to_datetime(retry_after).timestamp() - time.time())
+        if reset is not None:
+            return max(0, int(reset) - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return float("inf")  # No safe retry deadline can be inferred.
+    return None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -183,9 +228,10 @@ def release_request(phase, url, *, method="GET", payload=None, archive=None, aut
         status = error.code
         rate_limited = status == 403 and (
             "Retry-After" in error.headers or error.headers.get("X-RateLimit-Remaining") == "0")
+        retry_after = github_retry_after(error.headers) if method == "GET" else None
         error.close()
         raise ReleaseRequestError(
-            phase, f"HTTP {status}", status=status,
+            phase, f"HTTP {status}", status=status, retry_after=retry_after,
             transient=rate_limited or status in (408, 429, 500, 502, 503, 504)) from None
     except (OSError, HTTPException, ValueError) as error:
         raise ReleaseRequestError(phase, f"response unavailable ({type(error).__name__})",
@@ -334,7 +380,7 @@ def allocate_version(repo, commit):
             status = f"run unknown ({error})"
         raise PublicationDeferred(f"Deferred {commit}: preceding main release {prior} ({status}) is unpublished "
                                   "or its exception is unconfirmed. A trusted workflow completion will recheck the order.")
-    version = select_version(records, commit)
+    version = select_version(records, commit, seed=candidate_version_seed(commit))
     if not any((identity := release_build(record)) and identity.commit == commit and not identity.short
                for record in records):
         verify_tag(repo, f"v{version}", commit)
@@ -342,9 +388,10 @@ def allocate_version(repo, commit):
 
 
 def rehearsal_version(commit):
-    previous = candidate_build(commit)
+    seed = candidate_version_seed(commit)
+    previous = candidate_build(commit, seed, seed=seed)
     return select_version([{"tag_name": previous.historical_tag, "target_commitish": previous.commit,
-                            "prerelease": previous.prerelease, "draft": False}], None)
+                            "prerelease": previous.prerelease, "draft": False}], None, seed=seed)
 
 
 def poll_release(phase, lookup, ready=lambda record: True, *, retry_404=False):
@@ -574,7 +621,7 @@ def short_release_target(repo, record, refs=None):
 
 
 def verify_publication_version(repo, info, records):
-    if select_version(records, info.commit) != info.version:
+    if select_version(records, info.commit, seed=candidate_version_seed(info.commit)) != info.version:
         raise ValueError("Allocated release version changed after the Windows build")
     if any((identity := release_build(record)) and identity.commit == info.commit and not identity.short
            for record in records):
@@ -682,7 +729,7 @@ def main():
             return
         if not args.candidate or (args.publish and not args.version):
             parser.error("Windows verification requires --candidate and publication also requires --version")
-        info, assets = validated_candidate(args.candidate, args.commit, args.version or CONSOLE_VERSION,
+        info, assets = validated_candidate(args.candidate, args.commit, args.version,
                                            source=args.source.resolve() if args.source else None)
         report(f"## Windows software acceptance passed\n\nConsole `{info.build_id}` from `{info.commit}`.\n\n"
                + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"

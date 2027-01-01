@@ -9,11 +9,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
-from publish_windows import API, pending_predecessor, poll_release, release_records, release_request, report, verify_tag
+from publish_windows import (API, ReleaseRequestError, candidate_version_seed, pending_predecessor, poll_release,
+                             release_records, release_request, report, verify_tag)
 from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
@@ -24,6 +25,8 @@ DEFERRED_STEP = "Record predecessor wait"
 ALLOCATE_STEP = "Resolve the version from upstream main and release history"
 ACTIONS = f"{API}/repos/{REPOSITORY}/actions"
 RUNS = f"{ACTIONS}/workflows/windows-offline.yml/runs"
+ACTION_READ_BACKOFF = (2, 5, 10, 0)
+ACTION_READ_WAIT_BUDGET = 45
 
 
 @dataclass(frozen=True)
@@ -48,10 +51,37 @@ class Source:
 VERSION_FAILURE_SOURCE = Source("f1a3bc994386893716b880ab78ac7562a4d41496", 53146577771, 1)
 VERSION_FAILURE_JOB = 164576188215
 
+# The official log for job 164612463967 records the Actions evidence GET 403
+# during version allocation, before any packaging or publishing.
+EVIDENCE_FAILURE_SOURCE = Source("fb48a1bf1a9719e059448a24e3d3ec2b5c0ceeda", 53153667942, 1)
+EVIDENCE_FAILURE_RUN = 53158164253
+EVIDENCE_FAILURE_CHECKOUT = "bdc3d70d262c273e7031d4d6977caef939f733fb"
+EVIDENCE_FAILURE_JOB = 164612463967
+
 
 def action_read(url):
-    # This public repository already uses these anonymous, read-only Actions endpoints.
-    return release_request("Read upstream Windows workflow evidence", url, authenticated=False)
+    # Keep public Actions evidence reads on the existing anonymous API route.
+    route = urlsplit(url)
+    upstream = urlsplit(ACTIONS)
+    if ((route.scheme, route.netloc) != (upstream.scheme, upstream.netloc)
+            or not route.path.startswith(upstream.path + "/") or "%" in route.path
+            or any(part in (".", "..") for part in route.path.split("/"))):
+        raise ValueError("Untrusted upstream Windows workflow evidence endpoint")
+    phase = f"Read upstream Windows workflow evidence ({route.path.removeprefix(upstream.path)})"
+    budget = ACTION_READ_WAIT_BUDGET
+    for fallback in ACTION_READ_BACKOFF:
+        try:
+            return release_request(phase, url, authenticated=False)
+        except ReleaseRequestError as error:
+            if not fallback or not error.transient:
+                raise
+            delay = max(fallback, error.retry_after or 0)
+            if delay > budget:
+                report(f"{error}; server retry delay exceeds the remaining evidence-read budget.")
+                raise
+            report(f"{error}; retrying evidence read in {delay:g}s.")
+            time.sleep(delay)
+            budget -= delay
 
 
 def action_rows(url, key):
@@ -205,11 +235,14 @@ def ready_source(commits, records):
         if prior is not None:
             report(f"Recovery held for {commit} by predecessor {prior}: {describe_run(source_run(prior))}.")
             return None
-        if source == VERSION_FAILURE_SOURCE:
+        if source in (VERSION_FAILURE_SOURCE, EVIDENCE_FAILURE_SOURCE):
             if any((identity := release_build(record)) and identity.commit == commit for record in records):
-                raise ValueError("The known version failure unexpectedly already has a release record")
-            version = select_version(records, commit)
-            verify_tag(REPOSITORY, f"v{version}", commit)
+                raise ValueError("The known prebuild failure unexpectedly already has a release record")
+            version = select_version(records, commit, seed=candidate_version_seed(commit))
+            requires_tag = source == EVIDENCE_FAILURE_SOURCE and bool(git(
+                "diff", "--name-only", "--no-renames", "--diff-filter=AM",
+                commits[0], commit, "--", ".github/workflows/"))
+            verify_tag(REPOSITORY, f"v{version}", commit, required=requires_tag)
         return source, run
     return None
 
@@ -223,7 +256,41 @@ def matching_dispatches(source, since):
     return [run for run in runs if trusted_run(run, "repository_dispatch") and run.get("display_title") == source.title]
 
 
-def consumes_dispatch(run):
+def pinned_evidence_failure(run):
+    return (trusted_run(run, "repository_dispatch") and run.get("id") == EVIDENCE_FAILURE_RUN
+            and run.get("head_sha") == EVIDENCE_FAILURE_CHECKOUT
+            and run.get("display_title") == EVIDENCE_FAILURE_SOURCE.title
+            and run.get("actor", {}).get("login") == "github-actions[bot]"
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
+            and (run.get("status"), run.get("conclusion")) == ("completed", "failure"))
+
+
+def verified_evidence_failure(source, run):
+    """Read back the one known failed dispatch and prove it never built or published."""
+    if source != EVIDENCE_FAILURE_SOURCE or not pinned_evidence_failure(run):
+        return False
+    jobs = completed_jobs(EVIDENCE_FAILURE_RUN, EVIDENCE_FAILURE_CHECKOUT)
+    expected = {"merged-main": "success", "tests": "skipped", "release-version": "failure",
+                "windows-zip": "skipped", "publish": "skipped", "signal-recheck": "skipped"}
+    if not (job_conclusions(jobs, expected) and all(
+            type(jobs[name].get("run_attempt")) is int and jobs[name]["run_attempt"] == 1 for name in expected)):
+        return False
+    allocation = jobs["release-version"]
+    failed_steps = [step.get("name") for step in allocation.get("steps", [])
+                    if isinstance(step, dict) and step.get("conclusion") == "failure"]
+    return (allocation.get("id") == EVIDENCE_FAILURE_JOB and failed_steps == [ALLOCATE_STEP]
+            and jobs["windows-zip"].get("steps") == [] and jobs["publish"].get("steps") == []
+            and step_ended(allocation, DEFERRED_STEP, "skipped")
+            and not action_rows(f"{ACTIONS}/runs/{EVIDENCE_FAILURE_RUN}/artifacts?per_page=100", "artifacts")
+            and pinned_evidence_failure(action_read(f"{ACTIONS}/runs/{EVIDENCE_FAILURE_RUN}"))
+            and deferred_source(source, source_run(source.commit)))
+
+
+def consumes_dispatch(run, source=None):
+    if source == EVIDENCE_FAILURE_SOURCE:
+        # Only the pinned prebuild failure can admit one new dispatch. Any
+        # other dispatch for this source occupies its slot, even if it fails.
+        return not verified_evidence_failure(source, run)
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         return True
     jobs = completed_jobs(run["id"], run["head_sha"])
@@ -237,7 +304,7 @@ def duplicate_recovery(source, run_id):
     origin = source_run(source.commit)
     if not matches_source(origin, source):
         raise ValueError("The original main run changed before recovery")
-    return any(row["id"] < run_id and consumes_dispatch(row)
+    return any(row["id"] < run_id and consumes_dispatch(row, source)
                for row in matching_dispatches(source, origin["created_at"]))
 
 
@@ -365,7 +432,7 @@ def reconcile():
         return
     source, run = ready
     previous = matching_dispatches(source, run["created_at"])
-    if any(consumes_dispatch(row) for row in previous):
+    if any(consumes_dispatch(row, source) for row in previous):
         report(f"Recovery already requested for {source.commit}, {describe_run(run)}.")
         return
     prior_ids = {row["id"] for row in previous}
