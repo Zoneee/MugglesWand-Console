@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 import tkinter as tk
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from console.device.session import DeviceSession, Features
 from console.ui.pages.control_center import GestureApp
 from console.capture.session import CaptureSession
-from tests.fixtures.training import attempt
+from tests.fixtures.training import attempt, personal
 from console.training import training_recipe
 from tests.fixtures.training import defaults
 from console.storage import gesture_dataset as data
@@ -86,6 +87,31 @@ class TrainingPageTests(unittest.TestCase):
         self.app.seconds.set("5.5")
         self.app.refresh()
         self.assertTrue(self.app.train_button.instate(("disabled",)))
+
+    def test_single_slot_reports_saved_count_and_actual_training_requirement(self):
+        app = self.app
+        app.train_tabs[1].invoke()
+        app.target.set("6")
+        for index in range(5):
+            personal(self.directory, label=4, number=index)
+        app.refresh_button.invoke()
+        self.pump(lambda: "手势 4 已采纳 5/6 条" in app.readiness.get())
+        self.assertIn("补足并采纳样本", app.readiness.get())
+        self.assertIn("个人采集 1 类 / 5 条", app.total.get())
+        self.assertTrue(app.train_button.instate(("disabled",)))
+        with patch.object(app, "start_background") as background:
+            app.train_button.invoke()
+            background.assert_not_called()
+            personal(self.directory, label=4, number=5)
+            app.refresh_button.invoke()
+            self.pump(lambda: app.train_button.instate(("!disabled",)))
+            self.assertIn("13 类已覆盖", app.readiness.get())
+            with patch("console.ui.pages.training_tasks.train_dataset_v3") as train:
+                app.train_button.invoke()
+                job, run = background.call_args.args
+                self.assertEqual(job, "训练")
+                run(None, None)
+                train.assert_called_once_with(self.directory.resolve(), 6, None, None, max_seconds=3, frozen=True)
 
     def test_real_capture_has_filtered_preview_and_commits_only_on_save(self):
         self.app.target.set("1")
@@ -307,6 +333,26 @@ class TrainingPageTests(unittest.TestCase):
         self.root.update()
         self.press("q")
         self.assertEqual(self.app.selected, 12)
+
+    def test_windows_virtual_keys_ignore_ime_input_and_allow_lock_keys(self):
+        self.show_capture_window()
+        app = self.app
+        session = CaptureSession("ignored", self.directory, 0, 5, "manual", app._emit)
+        app.busy, app.session, app.manual_state = "采集", session, "ready"
+        app.refresh()
+        keys = app.capture_keys
+        event = SimpleNamespace(widget=app.trace.wave, keysym="space", keycode=0xE5, state=0, time=10)
+        with patch.object(keys, "windows", True), patch.object(keys, "modifiers", keys.WINDOWS_MODIFIERS):
+            keys._press(event)  # VK_PROCESSKEY
+            event.keycode = 0xE7
+            keys._press(event)  # VK_PACKET
+            event.keycode, event.state = 0x20, 0x20000  # Alt+Space
+            keys._press(event)
+            self.assertTrue(session.commands.empty())
+            keys._release(event)
+            event.state, event.time = 0x2A, 20  # Caps Lock, Num Lock and Scroll Lock
+            keys._press(event)
+            self.assertEqual(session.commands.get_nowait()[0], "begin")
 
     def test_twenty_keyboard_recordings_preserve_counts_and_exact_frames(self):
         self.show_capture_window()
