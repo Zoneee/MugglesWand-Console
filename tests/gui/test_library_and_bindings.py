@@ -102,7 +102,8 @@ class LibraryAndBindingTests(unittest.TestCase):
             self.assert_visible(a.global_stop,a.preview_device,*a.trigger_buttons)
         self.assertFalse(sim.actions)
         for i,button in enumerate(a.trigger_buttons):
-            with patch.object(messagebox, "askyesno", return_value=True):
+            with patch("console.ui.dialogs.feedback_modal.confirm",
+                       side_effect=lambda _root, _title, _message, result, **_: result(True)):
                 button.invoke()
                 button.invoke()
             self.pump(lambda:not a._device_job_active)
@@ -110,7 +111,8 @@ class LibraryAndBindingTests(unittest.TestCase):
             self.assertEqual(sim.actions[-1][1]["gesture"],i)
             self.assertNotIn("binding",sim.actions[-1][1])
         a.binding_parameter.set("new_event")
-        with patch.object(messagebox, "askyesno", return_value=True):
+        with patch("console.ui.dialogs.feedback_modal.confirm",
+                   side_effect=lambda _root, _title, _message, result, **_: result(True)):
             a.preview_device.invoke()
         self.pump(lambda:not a._device_job_active)
         self.assertEqual(sim.actions[-1][0],"/api/gestures/preview")
