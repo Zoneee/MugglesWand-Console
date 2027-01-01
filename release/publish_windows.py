@@ -181,16 +181,18 @@ class ReleaseRequestError(ValueError):
 def github_retry_after(headers):
     retry_after = headers.get("Retry-After")
     reset = headers.get("X-RateLimit-Reset") if headers.get("X-RateLimit-Remaining") == "0" else None
+    delays = []
     try:
         if retry_after is not None:
             if retry_after.isascii() and retry_after.isdecimal():
-                return int(retry_after)
-            return max(0, parsedate_to_datetime(retry_after).timestamp() - time.time())
+                delays.append(int(retry_after))
+            else:
+                delays.append(max(0, parsedate_to_datetime(retry_after).timestamp() - time.time()))
         if reset is not None:
-            return max(0, int(reset) - time.time())
+            delays.append(max(0, int(reset) - time.time()))
     except (TypeError, ValueError, OverflowError, OSError):
         return float("inf")  # No safe retry deadline can be inferred.
-    return None
+    return max(delays, default=None)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -660,16 +662,16 @@ def require_release_source(commit):
     if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
         from resume_windows import require_resume_source
 
-        require_resume_source(commit)
-    else:
-        require_main_push(commit)
+        return require_resume_source(commit)
+    require_main_push(commit)
+    return None
 
 
 def publish(repo, info, folder, assets):
     if repo != REPOSITORY:
         raise ValueError("Unexpected publication repository")
     commit, tag = info.commit, info.release_tag
-    require_release_source(commit)
+    source = require_release_source(commit)
     number = merged_pull_request(commit)
     if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
         raise ValueError("Publication requires the exact merged main pull request identified by CI")
@@ -680,10 +682,19 @@ def publish(repo, info, folder, assets):
         raise ValueError("The exact merge commit must be on main")
     pinned_tag = verify_tag(repo, tag, commit) is not None
     records = poll_release(f"Discover {tag}", lambda: release_records(repo))
+    guarded_retry = False
+    if source is not None:
+        from resume_windows import PUBLISH_READ_FAILURE_SOURCE, require_clean_publish_recovery
+
+        guarded_retry = source == PUBLISH_READ_FAILURE_SOURCE
+        if guarded_retry:
+            require_clean_publish_recovery(commit, records, info.version)
     verify_publication_version(repo, info, records)
     discovered = release_record(repo, tag, records)
     if discovered is None:
         pinned_tag = verify_tag(repo, tag, commit, required=pinned_tag) is not None
+        if guarded_retry and pinned_tag:
+            raise ValueError("A tag appeared before the Alpha.11 recovery could create its draft")
         id_, expected_draft = create_draft(repo, info, assets, number, pinned_tag=pinned_tag)
     else:
         id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
@@ -721,12 +732,12 @@ def publish(repo, info, folder, assets):
     url = release.get("html_url")
     if not isinstance(url, str) or unquote(url) != f"https://github.com/{repo}/releases/tag/{tag}":
         raise ValueError(f"Public release ID {id_} returned an unexpected release URL")
-    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
+    if source is not None:
         from resume_windows import signal_publication
 
         # The notify attempt must not change the result of the verified publication.
         try:
-            signal_publication(commit)
+            signal_publication(source)
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
             report(f"Public release verified; next release recheck was not confirmed: {error}")
     return release["html_url"]

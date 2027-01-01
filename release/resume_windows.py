@@ -14,7 +14,8 @@ from urllib.parse import urlencode, urlsplit
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
 from publish_windows import (API, RETRY_DELAYS, ReleaseRequestError, candidate_version_seed, pending_predecessor,
-                             poll_release, release_records, release_request, report, verify_public_recovery, verify_tag)
+                             poll_release, release_records, release_request, remote_tag_refs, report,
+                             verify_public_recovery, verify_tag)
 from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
@@ -27,6 +28,7 @@ ACTIONS = f"{API}/repos/{REPOSITORY}/actions"
 RUNS = f"{ACTIONS}/workflows/windows-offline.yml/runs"
 ACTION_READ_BACKOFF = (2, 5, 10, 0)
 ACTION_READ_WAIT_BUDGET = 45
+ACTION_RATE_LIMIT_WAIT_BUDGET = 120
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,18 @@ EVIDENCE_FAILURE_RUN = 53158164253
 EVIDENCE_FAILURE_CHECKOUT = "bdc3d70d262c273e7031d4d6977caef939f733fb"
 EVIDENCE_FAILURE_JOB = 164612463967
 
+# Job 164633319686 accepted both exact Alpha.11 ZIPs, then failed on the
+# read-only source check at 16:19:22Z before calling the release mutation API.
+PUBLISH_READ_FAILURE_SOURCE = Source("91858cdccb29329b3c336c90a38e2fb17eed6dd3", 53155768105, 1)
+PUBLISH_READ_FAILURE_RUN = 53164083266
+PUBLISH_READ_FAILURE_CHECKOUT = "09dbee8d8f8174b02fbaa8f037c70de62b3826b3"
+PUBLISH_READ_FAILURE_JOB = 164633319686
+PUBLISH_READ_FAILURE_ARTIFACT = 18410813706
+PUBLISH_READ_FAILURE_ARTIFACT_DIGEST = "sha256:3444fb6d1405792a85d11231c248b314ce7ab6a598b6ca679d4cbe99fafa0105"
+PUBLISH_READ_FAILURE_VERSION = "5.0.0-alpha.11"
+PUBLISH_STEP = ('Run python3 release/publish_windows.py --candidate candidate --source accepted-source '
+                '--commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish')
+
 
 def action_read(url):
     # Keep public Actions evidence reads on the existing anonymous API route.
@@ -68,20 +82,24 @@ def action_read(url):
             or any(part in (".", "..") for part in route.path.split("/"))):
         raise ValueError("Untrusted upstream Windows workflow evidence endpoint")
     phase = f"Read upstream Windows workflow evidence ({route.path.removeprefix(upstream.path)})"
-    budget = ACTION_READ_WAIT_BUDGET
+    waited = 0
     for fallback in ACTION_READ_BACKOFF:
         try:
             return release_request(phase, url, authenticated=False)
         except ReleaseRequestError as error:
             if not fallback or not error.transient:
                 raise
+            is_throttle = error.status in (403, 429) and error.retry_after is not None
+            if error.status in (403, 429) and not is_throttle:
+                raise
+            budget = ACTION_RATE_LIMIT_WAIT_BUDGET if is_throttle else ACTION_READ_WAIT_BUDGET
             delay = max(fallback, error.retry_after or 0)
-            if delay > budget:
+            if waited + delay > budget:
                 report(f"{error}; server retry delay exceeds the remaining evidence-read budget.")
                 raise
             report(f"{error}; retrying evidence read in {delay:g}s.")
             time.sleep(delay)
-            budget -= delay
+            waited += delay
 
 
 def action_rows(url, key):
@@ -111,19 +129,28 @@ def source_run(commit):
 
 
 def matches_source(run, source):
+    if source.commit == PUBLISH_READ_FAILURE_SOURCE.commit and source != PUBLISH_READ_FAILURE_SOURCE:
+        return False
     expected = "failure" if source == VERSION_FAILURE_SOURCE else "success"
     return (run is not None and trusted_run(run, "push") and run.get("head_sha") == source.commit
             and run.get("id") == source.run_id and run.get("run_attempt") == source.attempt
             and run.get("status") == "completed" and run.get("conclusion") == expected)
 
 
-def completed_jobs(run_id, head_sha):
-    jobs = action_rows(f"{ACTIONS}/runs/{run_id}/jobs?filter=latest&per_page=100", "jobs")
+def read_source(source):
+    return action_read(f"{ACTIONS}/runs/{source.run_id}")
+
+
+def completed_jobs(run_id, head_sha, *, attempt=None):
+    route = (f"/attempts/{attempt}/jobs?per_page=100" if attempt is not None
+             else "/jobs?filter=latest&per_page=100")
+    jobs = action_rows(f"{ACTIONS}/runs/{run_id}{route}", "jobs")
     by_name = {}
     for job in jobs:
         name = job.get("name")
         if (not isinstance(name, str) or name in by_name or job.get("run_id") != run_id
-                or job.get("head_sha") != head_sha or job.get("status") != "completed"):
+                or job.get("head_sha") != head_sha or job.get("status") != "completed"
+                or (attempt is not None and job.get("run_attempt") != attempt)):
             raise ValueError(f"Unconfirmed jobs for run {run_id}")
         by_name[name] = job
     return by_name
@@ -148,7 +175,7 @@ def deferred_source(source, run):
     """Verify the original checks and why packaging was never entered."""
     if not matches_source(run, source):
         return False
-    jobs = completed_jobs(source.run_id, source.commit)
+    jobs = completed_jobs(source.run_id, source.commit, attempt=source.attempt)
     version_failed = source == VERSION_FAILURE_SOURCE
     expected = {"merged-main": "success", "release-version": "failure" if version_failed else "success",
                 "tests (ubuntu-latest)": "success", "tests (windows-2025)": "success",
@@ -170,7 +197,7 @@ def deferred_source(source, run):
             return False
     elif not passed_step(allocation, DEFERRED_STEP):
         return False
-    return matches_source(source_run(source.commit), source)
+    return matches_source(read_source(source), source)
 
 
 def main_event(kind):
@@ -199,7 +226,7 @@ def require_resume_source(commit=None):
         raise ValueError("Recovery dispatch has a different candidate")
     if source.commit not in git("rev-list", "--first-parent", os.environ["GITHUB_SHA"]).splitlines():
         raise ValueError("Recovery candidate is outside upstream main's first-parent history")
-    if not deferred_source(source, source_run(source.commit)):
+    if not deferred_source(source, read_source(source)):
         raise ValueError("Recovery source lacks completed main tests or a verified unbuilt release")
     return source
 
@@ -235,6 +262,12 @@ def ready_source(commits, records):
         if prior is not None:
             report(f"Recovery held for {commit} by predecessor {prior}: {describe_run(source_run(prior))}.")
             return None
+        if source == PUBLISH_READ_FAILURE_SOURCE:
+            version = select_version(records, commit, seed=candidate_version_seed(commit))
+            require_clean_publish_recovery(commit, records, version)
+            if git("rev-parse", f"{commits[0]}:.github/workflows") != git(
+                    "rev-parse", f"{commit}:.github/workflows"):
+                raise ValueError("Alpha.11 recovery requires the same upstream workflow tree")
         if source in (VERSION_FAILURE_SOURCE, EVIDENCE_FAILURE_SOURCE):
             if any((identity := release_build(record)) and identity.commit == commit for record in records):
                 raise ValueError("The known prebuild failure unexpectedly already has a release record")
@@ -254,6 +287,55 @@ def matching_dispatches(source, since):
     query = urlencode(dict(branch="main", event="repository_dispatch", created=f">={since}", per_page=100))
     runs = action_rows(f"{RUNS}?{query}", "workflow_runs")
     return [run for run in runs if trusted_run(run, "repository_dispatch") and run.get("display_title") == source.title]
+
+
+def require_clean_publish_recovery(commit, records, version):
+    tag = f"v{PUBLISH_READ_FAILURE_VERSION}"
+    if version != PUBLISH_READ_FAILURE_VERSION or any(
+            record.get("tag_name") == tag or record.get("target_commitish") == commit
+            or ((identity := release_build(record)) and identity.commit == commit) for record in records):
+        raise ValueError("The Alpha.11 recovery already has a Release or a different allocation")
+    refs = remote_tag_refs(REPOSITORY)
+    if f"refs/tags/{tag}" in refs or commit in refs.values():
+        raise ValueError("The Alpha.11 recovery already has a tag")
+
+
+def pinned_publish_read_failure(run):
+    return (trusted_run(run, "repository_dispatch") and run.get("id") == PUBLISH_READ_FAILURE_RUN
+            and run.get("head_sha") == PUBLISH_READ_FAILURE_CHECKOUT
+            and run.get("display_title") == PUBLISH_READ_FAILURE_SOURCE.title
+            and run.get("actor", {}).get("login") == "github-actions[bot]"
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
+            and (run.get("status"), run.get("conclusion")) == ("completed", "failure"))
+
+
+def verified_publish_read_failure(run):
+    if not pinned_publish_read_failure(run):
+        return False
+    jobs = completed_jobs(PUBLISH_READ_FAILURE_RUN, PUBLISH_READ_FAILURE_CHECKOUT, attempt=1)
+    states = {"merged-main": "success", "tests": "skipped", "release-version": "success",
+              "windows-zip": "success", "publish": "failure", "signal-recheck": "skipped"}
+    if not job_conclusions(jobs, states):
+        return False
+    publish_job, zip_job = jobs["publish"], jobs["windows-zip"]
+    failed_steps = [step.get("name") for step in publish_job.get("steps", [])
+                    if isinstance(step, dict) and step.get("conclusion") == "failure"]
+    if not (publish_job.get("id") == PUBLISH_READ_FAILURE_JOB and failed_steps == [PUBLISH_STEP]
+            and passed_step(publish_job, "Run actions/download-artifact@v4")
+            and passed_step(jobs["release-version"], ALLOCATE_STEP)
+            and passed_step(zip_job, "Accept the exact pair on an isolated Windows profile")
+            and passed_step(zip_job, "Verify the Windows software receipt and ZIPs")
+            and passed_step(zip_job, "Run actions/upload-artifact@v4")):
+        return False
+    artifact = action_read(f"{ACTIONS}/artifacts/{PUBLISH_READ_FAILURE_ARTIFACT}")
+    owner = artifact.get("workflow_run") or {}
+    return (artifact.get("id") == PUBLISH_READ_FAILURE_ARTIFACT and artifact.get("expired") is False
+            and artifact.get("name") == f"offline-windows-{PUBLISH_READ_FAILURE_SOURCE.commit}-1"
+            and artifact.get("digest") == PUBLISH_READ_FAILURE_ARTIFACT_DIGEST
+            and owner.get("id") == PUBLISH_READ_FAILURE_RUN and owner.get("head_branch") == "main"
+            and owner.get("head_sha") == PUBLISH_READ_FAILURE_CHECKOUT
+            and owner.get("repository_id") == owner.get("head_repository_id") == 1503319384
+            and pinned_publish_read_failure(action_read(f"{ACTIONS}/runs/{PUBLISH_READ_FAILURE_RUN}")))
 
 
 def pinned_evidence_failure(run):
@@ -283,10 +365,12 @@ def verified_evidence_failure(source, run):
             and step_ended(allocation, DEFERRED_STEP, "skipped")
             and not action_rows(f"{ACTIONS}/runs/{EVIDENCE_FAILURE_RUN}/artifacts?per_page=100", "artifacts")
             and pinned_evidence_failure(action_read(f"{ACTIONS}/runs/{EVIDENCE_FAILURE_RUN}"))
-            and deferred_source(source, source_run(source.commit)))
+            and deferred_source(source, read_source(source)))
 
 
 def consumes_dispatch(run, source=None):
+    if source == PUBLISH_READ_FAILURE_SOURCE:
+        return not verified_publish_read_failure(run)
     if source == EVIDENCE_FAILURE_SOURCE:
         # Only the pinned prebuild failure can admit one new dispatch. Any
         # other dispatch for this source occupies its slot, even if it fails.
@@ -301,11 +385,17 @@ def consumes_dispatch(run, source=None):
 
 
 def duplicate_recovery(source, run_id):
-    origin = source_run(source.commit)
+    origin = read_source(source)
     if not matches_source(origin, source):
         raise ValueError("The original main run changed before recovery")
-    return any(row["id"] < run_id and consumes_dispatch(row, source)
-               for row in matching_dispatches(source, origin["created_at"]))
+    previous = [row for row in matching_dispatches(source, origin["created_at"]) if row["id"] < run_id]
+    return prior_dispatch_consumes(source, previous)
+
+
+def prior_dispatch_consumes(source, previous):
+    if source == PUBLISH_READ_FAILURE_SOURCE and not any(pinned_publish_read_failure(row) for row in previous):
+        raise ValueError("Missing the pinned Alpha.11 failed recovery")
+    return any(consumes_dispatch(row, source) for row in previous)
 
 
 def trusted_main_commits():
@@ -339,8 +429,9 @@ def published_anchor(commit, commits, records):
     return True
 
 
-def signal_publication(commit=None):
-    source = require_resume_source(commit)
+def signal_publication(source=None):
+    if source is None:
+        source = require_resume_source()
     commits = trusted_main_commits()
     records = publication_history(source.commit)
     if not published_anchor(source.commit, commits, records):
@@ -385,7 +476,7 @@ def successful_recovery_signal(payload, commits):
     for delay in (*RETRY_DELAYS, 0):
         state = publish_state()
         if state != "pending" or not delay:
-            if state == "success" and deferred_source(source, source_run(source.commit)):
+            if state == "success" and deferred_source(source, read_source(source)):
                 return source.commit
             break
         report(f"Recovery publish job is still running. Checking again in {delay}s.")
@@ -453,7 +544,7 @@ def reconcile():
         return
     source, run = ready
     previous = matching_dispatches(source, run["created_at"])
-    if any(consumes_dispatch(row, source) for row in previous):
+    if prior_dispatch_consumes(source, previous):
         report(f"Recovery already requested for {source.commit}, {describe_run(run)}.")
         return
     prior_ids = {row["id"] for row in previous}
