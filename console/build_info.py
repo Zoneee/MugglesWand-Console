@@ -12,6 +12,7 @@ from console.storage.paths import BUNDLE
 # allocated version before the application reads its bundle manifest.
 VERSION = "5.0.0-alpha.1"
 BUNDLE_MANIFEST = "BUNDLE.json"
+WINDOWS_PLATFORM = "windows-x64"
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                       r"(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?")
 _STAGE = {"alpha": 0, "beta": 10000, "rc": 20000}
@@ -72,16 +73,31 @@ class BuildInfo:
     def release_tag(self) -> str:
         if self.build_id is None:
             raise ValueError("A packaged build is required to identify a release")
+        return f"v{self.version}"
+
+    @property
+    def historical_tag(self) -> str:
+        if self.build_id is None:
+            raise ValueError("A packaged build is required to identify a release")
         return "v" + self.build_id.removesuffix(self.short_commit) + self.commit
 
     @property
     def release_title(self) -> str:
-        return f"MugglesWand Console {self.display} · Windows x64"
+        return f"MugglesWand Console {self.version}"
 
-    def archive(self, product: str) -> str:
+    @property
+    def about_text(self) -> str:
+        lines = [f"Console 版本：{self.version}"]
+        if self.commit:
+            lines.extend((f"构建日期（UTC）：{self.build_date}", f"Console 提交：{self.commit}"))
+        return "\n".join(lines)
+
+    def archive(self, product: str, *, historical=False) -> str:
         if self.build_id is None:
             raise ValueError("A packaged build is required to name a ZIP")
-        return f"MugglesWand-{product}-v{self.build_id.replace('+', '-')}-windows-x64.zip"
+        if historical:
+            return f"MugglesWand-{product}-v{self.build_id.replace('+', '-')}-windows-x64.zip"
+        return f"MugglesWand-{product}-{self.version}.zip"
 
     def as_dict(self) -> dict:
         return dict(version=self.version, build_date=self.build_date, commit=self.commit,

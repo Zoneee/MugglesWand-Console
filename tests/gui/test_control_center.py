@@ -318,12 +318,12 @@ class AppTests(CenterFixture):
     def test_console_title_about_and_runtime_exports_share_the_build(self):
         a = self.app
         build = get_build_info()
-        self.assertEqual(a.root.title(), f"魔杖控制中心 · {build.display}")
+        self.assertEqual(a.root.title(), f"MugglesWand Console {build.version}")
         with patch.object(a, "report") as show:
             about = next(widget for widget in a.root.winfo_children()[0].winfo_children()
                          if "text" in widget.keys() and widget["text"] == "关于")
             about.invoke()
-        self.assertIn(build.display, show.call_args.args[1])
+        self.assertEqual(show.call_args.args[1].splitlines()[0], f"Console 版本：{build.version}")
         json_path, text_path = self.tmp / "runtime.json", self.tmp / "runtime.txt"
         for path in (json_path, text_path):
             with patch("console.diagnostics.runtime_panel.filedialog.asksaveasfilename", return_value=path):

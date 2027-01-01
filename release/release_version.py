@@ -1,12 +1,14 @@
 """Allocate Console release versions from published records, in main order."""
 
 import re
+from dataclasses import dataclass
 from datetime import date
 
 from build_windows import CONSOLE_VERSION
 from console.build_info import BuildInfo, version_order, version_series
 
 BUILD_TAG = re.compile(r"v([^+]+)\+([0-9]{8})\.g([0-9a-f]{40})")
+SHORT_TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?)")
 LEGACY_TAG = re.compile(r"windows-([0-9a-f]{40})")
 
 # Item 89, owner decision e1618. Keep these exceptions bound to the exact
@@ -18,18 +20,39 @@ FAILED_RELEASE_RUNS = {
 }
 
 
+@dataclass(frozen=True)
+class ReleaseIdentity:
+    version: str
+    commit: str
+    tag: str
+    draft: bool
+    short: bool
+
+
 def release_build(record):
     tag = record.get("tag_name")
-    match = BUILD_TAG.fullmatch(tag) if isinstance(tag, str) else None
-    if match is None:
+    if not isinstance(tag, str):
         return None
-    version, day, commit = match.groups()
-    info = BuildInfo(version, date.fromisoformat(day).isoformat(), commit)
-    if (info.release_tag != tag or record.get("target_commitish") != commit
-            or info.prerelease is not record.get("prerelease")
-            or type(record.get("draft")) is not bool):
+    target = record.get("target_commitish")
+    draft = record.get("draft")
+    if match := BUILD_TAG.fullmatch(tag):
+        version, day, commit = match.groups()
+        info = BuildInfo(version, date.fromisoformat(day).isoformat(), commit)
+        if info.historical_tag != tag or commit != target:
+            raise ValueError(f"Inconsistent Console release record: {tag}")
+        short = False
+    elif match := SHORT_TAG.fullmatch(tag):
+        version = match[1]
+        version_order(version)
+        commit = target
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError(f"Short Console release tag lacks a full target commit: {tag}")
+        short = True
+    else:
+        return None
+    if ("-" in version) is not record.get("prerelease") or type(draft) is not bool:
         raise ValueError(f"Inconsistent Console release record: {tag}")
-    return info
+    return ReleaseIdentity(version, commit, tag, draft, short)
 
 
 def published_tags(records):
@@ -39,7 +62,7 @@ def published_tags(records):
         if record.get("draft") is not False:
             continue
         if info := release_build(record):
-            tags[info.commit] = info.release_tag
+            tags[info.commit] = info.tag
         elif isinstance(tag := record.get("tag_name"), str) and (match := LEGACY_TAG.fullmatch(tag)):
             if record.get("target_commitish") == match[1]:
                 tags.setdefault(match[1], tag)
@@ -61,23 +84,26 @@ def next_version(published, seed):
 
 
 def select_version(records, commit, seed=CONSOLE_VERSION):
-    builds = [(info, record["draft"]) for record in records if (info := release_build(record))]
-    own = [(info, draft) for info, draft in builds if info.commit == commit]
+    builds = [info for record in records if (info := release_build(record))]
+    short_tags = [info.tag for info in builds if info.short]
+    if len(set(short_tags)) != len(short_tags):
+        raise ValueError("Multiple releases claim the same short Console tag")
+    own = [info for info in builds if info.commit == commit]
     if len(own) > 1:
         raise ValueError(f"Multiple release versions exist for Console commit {commit}")
     series = version_series(seed)
     if own:
-        [(info, draft)] = own
+        [info] = own
         if version_series(info.version) != series:
-            raise ValueError(f"Existing release has a different version series: {info.release_tag}")
-        if not draft:
+            raise ValueError(f"Existing release has a different version series: {info.tag}")
+        if not info.draft:
             return info.version
 
-    published = [info.version for info, draft in builds if not draft and version_series(info.version) == series]
+    published = [info.version for info in builds if not info.draft and version_series(info.version) == series]
     version = next_version(published, seed)
-    if own and own[0][0].version != version:
-        raise ValueError(f"Existing draft disagrees with the next version {version}: {own[0][0].release_tag}")
-    if any(info.version == version and info.commit != commit for info, _ in builds):
+    if own and own[0].version != version:
+        raise ValueError(f"Existing draft disagrees with the next version {version}: {own[0].tag}")
+    if any(info.version == version and info.commit != commit for info in builds):
         raise ValueError(f"Version {version} is already assigned to a different Console commit")
     return version
 

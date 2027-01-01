@@ -26,7 +26,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from build_manual import GUIDE, SOURCE as MANUAL_SOURCE, build as build_manual, render as render_manual
-from console.build_info import BUNDLE_MANIFEST, VERSION as CONSOLE_VERSION, BuildInfo, version_series
+from console.build_info import BUNDLE_MANIFEST, VERSION as CONSOLE_VERSION, WINDOWS_PLATFORM, BuildInfo, version_series
 from console.training.training_runtime import COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
 from windows_native import build_launcher, is_runtime, stage_system_runtime, write_version_files
 
@@ -413,6 +413,7 @@ def stage_console(inputs, work, info, asset, training_imports, python_license, *
     write(bundle / MANIFEST, asdict(asset))
     write(bundle / BUNDLE_MANIFEST, {
         "console_build": info.as_dict(), "console_commit": asset.console_commit,
+        "release_tag": info.release_tag, "platform": WINDOWS_PLATFORM,
         "package_fingerprint": package_fingerprint(),
         "test_only": test_only, "layout": PACKAGE_LAYOUT,
         "default_data": data_source, "system_runtime": native,

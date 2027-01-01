@@ -36,10 +36,14 @@ class CancelledError(RuntimeError):
     pass
 
 
-def asset_url(commit, build=None):
+def asset_url(commit, build=None, *, historical=False):
     if build is not None and build.commit != commit:
         raise ValueError("Training component belongs to a different Console commit")
-    tag, name = (build.release_tag, build.archive("Training")) if build else (f"windows-{commit}", ASSET)
+    if build:
+        tag = build.historical_tag if historical else build.release_tag
+        name = build.archive("Training", historical=historical)
+    else:
+        tag, name = f"windows-{commit}", ASSET
     return f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
 
 
@@ -53,11 +57,11 @@ class TrainingAsset:
     python_version: str
 
     @classmethod
-    def read(cls, path, *, build=None):
+    def read(cls, path, *, build=None, historical=False):
         try:
             asset = cls(**json.loads(path.read_bytes()))
             if (not re.fullmatch(r"[a-f0-9]{40}", asset.console_commit)
-                    or asset.url != asset_url(asset.console_commit, build)
+                    or asset.url != asset_url(asset.console_commit, build, historical=historical)
                     or type(asset.bytes) is not int or not 0 < asset.bytes < MAX_BYTES
                     or not re.fullmatch(r"[a-f0-9]{64}", asset.sha256)
                     or type(asset.unpacked_bytes) is not int or not 0 < asset.unpacked_bytes < 4 * MAX_BYTES
@@ -76,7 +80,9 @@ def selected_asset(bundle=None):
     try:
         manifest = json.loads((bundle / BUNDLE_MANIFEST).read_bytes())
         build = BuildInfo.from_dict(manifest["console_build"]) if "console_build" in manifest else None
-        asset = TrainingAsset.read(bundle / MANIFEST, build=build)
+        if "release_tag" in manifest and (build is None or manifest["release_tag"] != build.release_tag):
+            raise ValueError("candidate tag mismatch")
+        asset = TrainingAsset.read(bundle / MANIFEST, build=build, historical="release_tag" not in manifest)
         if manifest["console_commit"] != asset.console_commit:
             raise ValueError("candidate mismatch")
     except (OSError, ValueError, TypeError, KeyError) as error:

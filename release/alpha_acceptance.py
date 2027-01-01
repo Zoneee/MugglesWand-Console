@@ -15,7 +15,7 @@ def check_feedback(manifest, index, title, report, commit, *, pages=FEEDBACK_PAG
     if manifest["console_commit"] != commit or build["commit"] != commit:
         raise ValueError("BUNDLE.json does not identify the tested commit")
     build_id = build["build_id"]
-    if not build_id or title != f"魔杖控制中心 · {build_id}":
+    if not build_id or title != f"MugglesWand Console {build['version']}":
         raise ValueError("The actual window title does not match BUNDLE.json")
     records = index["records"]
     if [row["context"]["page"] for row in records] != list(pages):

@@ -79,7 +79,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.return_to_gesture = None
         self.restore_selection = None
         self.root = root
-        root.title(f"魔杖控制中心 · {get_build_info().display}")
+        root.title(get_build_info().release_title)
         root.geometry("1440x980")
         root.minsize(1150, 850)
         root.configure(background=BG)
@@ -335,11 +335,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self._help_summary()
 
     def _about(self):
-        info = get_build_info()
-        lines = [f"Console 版本：{info.version}", f"构建：{info.display}"]
-        if info.commit:
-            lines.extend((f"构建日期（UTC）：{info.build_date}", f"Console 提交：{info.commit}"))
-        self.report("关于魔杖控制中心", "\n".join(lines))
+        self.report("关于魔杖控制中心", get_build_info().about_text)
 
     def report(self, title, text, confirm=False):
         return dialogs.report(self.root, title, text, confirm)

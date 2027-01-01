@@ -47,7 +47,7 @@ class ReleaseGateTests(unittest.TestCase):
         launcher = (self.folder / "launcher-version.rc").read_text(encoding="ascii")
         for resource in (frozen, launcher):
             self.assertIn(info.version, resource)
-            self.assertIn(info.build_id, resource)
+            self.assertNotIn(info.build_id, resource)
         self.assertIn("filevers=(5, 0, 0, 2)", frozen)
         self.assertIn("FILEVERSION 5,0,0,2", launcher)
 
@@ -280,10 +280,11 @@ class ReleaseGateTests(unittest.TestCase):
                 output.writestr("BUNDLE.json", json.dumps({
                     "console_commit": commit, "package_fingerprint": fingerprint,
                     "layout": build.PACKAGE_LAYOUT, "test_only": test_only, "console_build": console_build,
+                    "release_tag": BUILD.release_tag, "platform": release.WINDOWS_PLATFORM,
                 }))
                 output.writestr(build.MANIFEST, json.dumps(asdict(pin)))
 
-        file_properties = dict(product_version=BUILD.version, file_version=BUILD.build_id,
+        file_properties = dict(product_version=BUILD.version, file_version=BUILD.version,
                                numeric_version=list(version_order(BUILD.version)), prerelease=BUILD.prerelease)
 
         def receipt():
@@ -291,6 +292,8 @@ class ReleaseGateTests(unittest.TestCase):
                 **dict.fromkeys(release.WINDOWS_CHECKS, "passed"),
                 "console_commit": commit, "package_fingerprint": fingerprint,
                 "console_build": BUILD.as_dict(),
+                "release_tag": BUILD.release_tag, "window_title": BUILD.release_title,
+                "about_text": BUILD.about_text, "platform": release.WINDOWS_PLATFORM,
                 "windows_file_versions": {name: file_properties for name in release.WINDOWS_PROGRAMS},
                 "package_layout": build.PACKAGE_LAYOUT, "assets": {
                     path.name: {"bytes": path.stat().st_size, "sha256": build.sha(path)}
@@ -327,7 +330,9 @@ class ReleaseGateTests(unittest.TestCase):
                              {"trial_finish": None}, {"trial_finish": receipt()["trial_finish"] | {"request_id": True}},
                              {"console_commit": "e" * 40}, {"console_build": BUILD.as_dict() | {"version": "5.0.0"}},
                              {"assets": receipt()["assets"] | {"old.zip": {}}},
-                             {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}}):
+                             {"package_fingerprint": "e" * 64}, {"protocol_evidence": {}},
+                             {"release_tag": BUILD.historical_tag}, {"window_title": BUILD.display},
+                             {"about_text": "different"}, {"platform": "windows-arm64"}):
                 with self.subTest(mismatch=mismatch):
                     build.write(proof, receipt() | mismatch)
                     with self.assertRaisesRegex(ValueError, "receipt failed"):
@@ -401,7 +406,8 @@ class PublicationTests(unittest.TestCase):
         }
         self.draft = {"id": 123, "html_url": self.url, "tag_name": self.tag, "target_commitish": self.commit,
                       "upload_url": self.upload_base + "{?name,label}", "assets": [], "draft": True,
-                      "name": BUILD.release_title, "prerelease": BUILD.prerelease}
+                      "name": BUILD.release_title, "prerelease": BUILD.prerelease,
+                      "body": "\n".join([release.console_download(self.repo, BUILD), *release.release_evidence(BUILD, self.assets)])}
         self.partial = dict(self.draft, assets=[self.records[CONSOLE_ZIP]])
         self.complete = dict(self.draft, assets=list(self.records.values()))
         self.public = dict(self.complete, draft=False)
@@ -414,6 +420,7 @@ class PublicationTests(unittest.TestCase):
         self.start_patch(patch.object(release, "gh", return_value=json.dumps(
             {"status": "ahead", "merge_base_commit": {"sha": self.commit}})))
         self.tag_check = self.start_patch(patch.object(release, "verify_tag"))
+        self.start_patch(patch.object(release, "remote_tag_refs", return_value={f"refs/tags/{self.tag}": self.commit}))
         self.sleep = self.start_patch(patch.object(release.time, "sleep"))
         self.api = self.start_patch(patch.object(release, "release_request", side_effect=self.provider))
 
@@ -443,6 +450,7 @@ class PublicationTests(unittest.TestCase):
 
     def publish(self, response):
         self.discover(self.complete)
+        self.read(self.complete)
         self.expectations.append(("PATCH", self.endpoint, response))
 
     def run_publish(self, assets=None):
@@ -473,6 +481,8 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(writes[0]["payload"]["name"], BUILD.release_title)
         body = writes[0]["payload"]["body"]
         self.assertIn(f"/{self.repo}/actions/runs/42", body)
+        self.assertTrue(body.startswith("## 下载 Console（Windows x64）\n\n"))
+        self.assertIn(f"/releases/download/{self.tag}/{CONSOLE_ZIP}", body)
         self.assertEqual(body.count("\n## 可选配套固件\n"), 1)
         self.assertIn("**模型安装协议 v1**", body)
         self.assertIn("**ESP32-S3-FH4R2**", body)
@@ -515,7 +525,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_rerunning_publication_reuses_the_exact_public_release_even_if_list_is_stale(self):
         self.discover(self.draft)
-        self.read(dict(self.public, body="已手工编辑的说明。\n\n## 可选配套固件\n\n设备升级说明。"))
+        self.read(dict(self.public, body=self.public["body"] + "\n\n## 可选配套固件\n\n设备升级说明。"))
         self.assertEqual(self.run_publish(), self.url)
         self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list],
                          ["GET", "GET"])
@@ -555,10 +565,30 @@ class PublicationTests(unittest.TestCase):
     def test_discovery_ignores_historical_releases_and_other_builds(self):
         legacy = dict(self.public, tag_name=f"windows-{self.commit}")
         other_build = BuildInfo(BUILD.version, BUILD.build_date, "c" * 40)
-        other = dict(self.public, tag_name=other_build.release_tag, target_commitish=other_build.commit)
+        other = dict(self.public, tag_name=other_build.historical_tag, target_commitish=other_build.commit)
         self.discover(legacy, other, self.public)
         self.read(self.public)
         self.assertEqual(self.run_publish(), self.url)
+
+    def test_short_tag_owned_by_another_commit_blocks_before_writing(self):
+        with patch.object(release, "verify_tag") as check:
+            check.side_effect = lambda _repo, tag, sha: release.verify_tag_refs(
+                {f"refs/tags/{tag}^{{}}": "b" * 40}, tag, sha)
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                self.run_publish()
+        self.api.assert_not_called()
+
+    def test_historical_same_commit_and_inconsistent_description_never_create_or_publish(self):
+        self.discover(dict(self.public, tag_name=BUILD.historical_tag))
+        with self.assertRaisesRegex(ValueError, "historical Console release"):
+            self.run_publish()
+        self.discover(self.complete)
+        self.read(self.complete)
+        self.discover(self.complete)
+        self.read(dict(self.complete, body="版本或资产描述已变更"))
+        with self.assertRaisesRegex(ValueError, "description differs"):
+            self.run_publish()
+        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in self.api.call_args_list))
 
     def test_lost_publish_response_still_verifies_public_release_by_id(self):
         self.discover(self.complete)

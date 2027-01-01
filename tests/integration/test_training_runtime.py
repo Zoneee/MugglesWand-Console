@@ -198,15 +198,19 @@ class TrainingRuntimeTests(unittest.TestCase):
     def test_legacy_and_versioned_bundles_only_accept_their_own_training_url(self):
         _, legacy = self.archive()
         build = BuildInfo(VERSION, "2026-12-29", self.commit)
+        historical = replace(legacy, url=runtime.asset_url(self.commit, build, historical=True))
         current = replace(legacy, url=runtime.asset_url(self.commit, build))
-        next_build = BuildInfo(VERSION, build.build_date, "a" * 40)
-        mismatched = replace(current, url=runtime.asset_url(next_build.commit, next_build))
+        wrong_commit = replace(current, console_commit="a" * 40)
         manifest = self.cache / BUNDLE_MANIFEST
         pin = self.cache / runtime.MANIFEST
         self.assertEqual(legacy.url, f"https://github.com/{runtime.REPOSITORY}/releases/download/"
                          f"windows-{self.commit}/{runtime.ASSET}")
-        for record, expected, rejected in (({}, legacy, (current,)),
-                                           ({"console_build": build.as_dict()}, current, (legacy, mismatched))):
+        self.assertTrue(historical.url.endswith(f"/{build.historical_tag}/{build.archive('Training', historical=True)}"))
+        self.assertTrue(current.url.endswith(f"/{build.release_tag}/MugglesWand-Training-{build.version}.zip"))
+        for record, expected, rejected in (({}, legacy, (historical, current)),
+                                           ({"console_build": build.as_dict()}, historical, (legacy, current)),
+                                           ({"console_build": build.as_dict(), "release_tag": build.release_tag},
+                                            current, (legacy, historical, wrong_commit))):
             manifest.write_text(json.dumps({"console_commit": self.commit} | record), encoding="utf-8")
             pin.write_text(json.dumps(asdict(expected)), encoding="utf-8")
             self.assertEqual(runtime.selected_asset(self.cache), expected)
@@ -214,6 +218,10 @@ class TrainingRuntimeTests(unittest.TestCase):
                 pin.write_text(json.dumps(asdict(wrong)), encoding="utf-8")
                 with self.assertRaisesRegex(RuntimeError, "清单无效"):
                     runtime.selected_asset(self.cache)
+        with self.assertRaisesRegex(RuntimeError, "不匹配"):
+            manifest.write_text(json.dumps({"console_commit": self.commit, "console_build": build.as_dict(),
+                                            "release_tag": build.historical_tag}), encoding="utf-8")
+            runtime.selected_asset(self.cache)
 
 
 if __name__ == "__main__":

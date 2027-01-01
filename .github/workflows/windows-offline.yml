@@ -168,7 +168,7 @@ jobs:
       contents: write
       pull-requests: read
     concurrency:
-      group: windows-release-${{ github.sha }}
+      group: windows-release-${{ needs.release-version.outputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4

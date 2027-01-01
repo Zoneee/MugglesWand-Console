@@ -95,7 +95,7 @@ def write_version_files(build_dir, info):
     flags = 2 if info.prerelease else 0  # VS_FF_PRERELEASE
     strings = {
         "FileDescription": "MugglesWand Console",
-        "FileVersion": info.build_id,
+        "FileVersion": info.version,
         "ProductName": "MugglesWand Console",
         "ProductVersion": info.version,
         "OriginalFilename": "MugglesWand-Console.exe",

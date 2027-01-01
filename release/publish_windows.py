@@ -19,9 +19,9 @@ from zipfile import ZipFile
 from build_windows import (BUNDLE_MANIFEST, COMPONENT, CONSOLE_VERSION, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
                            TrainingAsset, asset_url, audit_package, candidate_build, git, is_digest,
                            package_fingerprint, read, sha)
-from console.build_info import version_order
+from console.build_info import WINDOWS_PLATFORM, version_order
 from merged_main import REPOSITORY, merged_pull_request, require_main_push
-from release_version import predecessor, published_tags, select_version
+from release_version import predecessor, published_tags, release_build, select_version
 
 WINDOWS_CHECKS = (
     "gui", "build_identity", "system_runtime", "simulated_missing_runtime", "interrupted_download",
@@ -38,7 +38,7 @@ WINDOWS_PROGRAMS = ("MugglesWand-Console.exe", "program/MugglesWand-Console.exe"
 
 
 def verified_file_versions(info, versions):
-    expected = dict(product_version=info.version, file_version=info.build_id,
+    expected = dict(product_version=info.version, file_version=info.version,
                     numeric_version=list(version_order(info.version)), prerelease=info.prerelease)
     if (not isinstance(versions, dict) or set(versions) != set(WINDOWS_PROGRAMS)
             or any(not isinstance(record, dict) or type(record.get("prerelease")) is not bool
@@ -65,6 +65,10 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
     trial_finish = receipt.get("trial_finish")
     if (receipt.get("console_commit") != commit
             or receipt.get("console_build") != info.as_dict()
+            or receipt.get("release_tag") != info.release_tag
+            or receipt.get("platform") != WINDOWS_PLATFORM
+            or receipt.get("window_title") != info.release_title
+            or receipt.get("about_text") != info.about_text
             or receipt.get("package_fingerprint") != fingerprint
             or receipt.get("package_layout") != PACKAGE_LAYOUT
             or set(receipt["assets"]) != set(assets)
@@ -86,6 +90,8 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
             raise ValueError("An internal rehearsal ZIP cannot be published")
         if (provenance.get("console_commit") != commit
                 or provenance.get("console_build") != info.as_dict()
+                or provenance.get("release_tag") != info.release_tag
+                or provenance.get("platform") != WINDOWS_PLATFORM
                 or provenance.get("package_fingerprint") != fingerprint
                 or provenance.get("layout") != PACKAGE_LAYOUT):
             raise ValueError("Console ZIP provenance differs from the tested checkout")
@@ -242,12 +248,16 @@ def first_parent_ancestors(commit):
 
 def pending_predecessor(repo, commit, records, ancestors, is_merge):
     published = published_tags(records)
-    if commit in published:
-        return None
 
     @cache
     def tags():
         return remote_tag_refs(repo)
+
+    for record in records:
+        if (identity := release_build(record)) and identity.short:
+            verify_tag_refs(tags(), identity.tag, identity.commit, required=not identity.draft)
+    if commit in published:
+        return None
 
     def failed_exception(sha, run_id):
         if any(record.get("target_commitish") == sha
@@ -276,8 +286,6 @@ def allocate_version(repo, commit):
         raise ValueError("Version allocation requires the exact merged main pull request identified by CI")
 
     records = poll_release("Read version history", lambda: release_records(repo))
-    if commit in published_tags(records):
-        return select_version(records, commit)
     ancestors = first_parent_ancestors(commit)
     is_merge = cache(merged_pull_request)
     deadline = time.monotonic() + 80 * 60
@@ -291,12 +299,16 @@ def allocate_version(repo, commit):
                              "Retry this run after that predecessor is settled.")
         time.sleep(120)
         records = poll_release("Read preceding release", lambda: release_records(repo))
-    return select_version(records, commit)
+    version = select_version(records, commit)
+    if not any((identity := release_build(record)) and identity.commit == commit and not identity.short
+               for record in records):
+        verify_tag(repo, f"v{version}", commit)
+    return version
 
 
 def rehearsal_version(commit):
     previous = candidate_build(commit)
-    return select_version([{"tag_name": previous.release_tag, "target_commitish": previous.commit,
+    return select_version([{"tag_name": previous.historical_tag, "target_commitish": previous.commit,
                             "prerelease": previous.prerelease, "draft": False}], None)
 
 
@@ -366,6 +378,10 @@ def verify_record(record, repo, id_, info, assets, phase, *, draft=None, complet
         upload_base(record, repo, id_, phase)
     try:
         verified_release(record, info, assets, complete=complete or not record["draft"])
+        body = record.get("body")
+        required_lines = {console_download(repo, info), *release_evidence(info, assets)}
+        if not isinstance(body, str) or not required_lines <= set(body.splitlines()):
+            raise ValueError("Release description differs from the verified build or ZIPs")
     except ValueError as error:
         raise ValueError(f"{phase}, release ID {id_}: {error}") from None
     return record
@@ -380,20 +396,31 @@ def read_release(repo, id_, info, assets, phase, *, draft=None, complete=False,
     return poll_release(phase, lookup, ready, retry_404=True)
 
 
+def release_evidence(info, assets):
+    return [f"Build `{info.build_id}` ({info.build_date} UTC) · Commit `{info.commit}`",
+            *(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
+              for name, asset in assets.items())]
+
+
+def console_download(repo, info):
+    archive = info.archive("Console")
+    return f"[下载 {archive}](https://github.com/{repo}/releases/download/{info.release_tag}/{archive})"
+
+
 def create_draft(repo, info, assets, number):
     commit, tag = info.commit, info.release_tag
     run = os.environ["GITHUB_RUN_ID"]
     phase = f"Create draft for {tag}"
     firmware_releases = f"https://github.com/{FIRMWARE_REPOSITORY}/releases"
-    body = (f"Windows x64 Console `{info.version}`, build `{info.build_id}` ({info.build_date} UTC). "
-            f"[Console commit {commit}](https://github.com/{repo}/commit/{commit}) "
-            f"([PR #{number}](https://github.com/{repo}/pull/{number}), "
-            f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})). "
-            f"Download {info.archive('Console')} and open "
-            "MugglesWand-Console.exe. The first training downloads the matching CPU component. "
-            "Later training can run offline. The x64 Visual C++ runtime is installed separately.\n\n"
-            + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
-                        for name, asset in assets.items())
+    build_line, *asset_lines = release_evidence(info, assets)
+    body = ("## 下载 Console（Windows x64）\n\n"
+            f"{console_download(repo, info)}\n\n完整解压后打开 `MugglesWand-Console.exe`。"
+            "首次训练会下载配套的 CPU 组件，后续可离线训练。需要系统已安装 Visual C++ x64 运行库。\n\n"
+            "## 构建记录\n\n"
+            f"[Console commit {commit}](https://github.com/{repo}/commit/{commit}) · "
+            f"[PR #{number}](https://github.com/{repo}/pull/{number}) · "
+            f"[software CI and packaging](https://github.com/{repo}/actions/runs/{run})\n\n"
+            + build_line + "\n\n" + "\n".join(asset_lines)
             + "\n\nSoftware validation covers opening the Console, first-time training preparation, "
               "offline CPU training and model protocol loopback. Physical hardware is unverified."
               "\n\n## 可选配套固件\n\n"
@@ -453,6 +480,10 @@ def remote_tag_refs(repo, *patterns):
 
 def verify_tag(repo, tag, commit, *, required=False):
     refs = remote_tag_refs(repo, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    verify_tag_refs(refs, tag, commit, required=required)
+
+
+def verify_tag_refs(refs, tag, commit, *, required=False):
     oid = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
     if (required and oid is None) or (oid is not None and oid != commit):
         raise ValueError("Existing release tag is missing or resolves to a different commit")
@@ -461,6 +492,9 @@ def verify_tag(repo, tag, commit, *, required=False):
 def verify_publication_version(repo, info, records):
     if select_version(records, info.commit) != info.version:
         raise ValueError("Allocated release version changed after the Windows build")
+    if any((identity := release_build(record)) and identity.commit == info.commit and not identity.short
+           for record in records):
+        raise ValueError("This commit already belongs to a historical Console release")
     prior = pending_predecessor(repo, info.commit, records, first_parent_ancestors(info.commit), merged_pull_request)
     if prior is not None:
         raise ValueError(f"Preceding main release {prior} is still unpublished or its exception is unconfirmed")
@@ -498,6 +532,9 @@ def publish(repo, info, folder, assets):
         verify_tag(repo, tag, commit)
         records = poll_release("Recheck publication order", lambda: release_records(repo))
         verify_publication_version(repo, info, records)
+        if release_id(release_record(repo, tag, records), phase) != id_:
+            raise ValueError("The short tag no longer identifies the same release draft")
+        read_release(repo, id_, info, assets, phase, draft=True, complete=True)
         try:
             public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
                                      payload={"draft": False, "make_latest": "false" if info.prerelease else "true"})

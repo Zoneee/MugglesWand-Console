@@ -17,16 +17,22 @@ class BuildInfoTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 version_order(version)
 
-    def test_archive_names_and_tags_keep_same_version_builds_distinct(self):
+    def test_short_public_names_and_distinct_historical_identity(self):
         alpha = BuildInfo("5.0.0-alpha.1", "2026-12-29", "a" * 40)
         next_commit = BuildInfo(alpha.version, alpha.build_date, "b" * 40)
         stable = BuildInfo("5.0.0", alpha.build_date, alpha.commit)
         self.assertEqual(BuildInfo.from_dict(alpha.as_dict()), alpha)
         self.assertEqual(alpha.archive("Console"),
+                         "MugglesWand-Console-5.0.0-alpha.1.zip")
+        self.assertEqual(alpha.archive("Training"), "MugglesWand-Training-5.0.0-alpha.1.zip")
+        self.assertEqual(alpha.release_title, "MugglesWand Console 5.0.0-alpha.1")
+        self.assertEqual(alpha.archive("Console", historical=True),
                          "MugglesWand-Console-v5.0.0-alpha.1-20261229.gaaaaaaaaaaaa-windows-x64.zip")
-        self.assertEqual(len({item.archive("Console") for item in (alpha, next_commit, stable)}), 3)
-        self.assertEqual(len({item.release_tag for item in (alpha, next_commit, stable)}), 3)
-        self.assertTrue(alpha.release_tag.endswith(alpha.commit))
+        self.assertEqual(alpha.release_tag, "v5.0.0-alpha.1")
+        self.assertEqual(stable.release_tag, "v5.0.0")
+        self.assertEqual(alpha.release_tag, next_commit.release_tag)
+        self.assertNotEqual(alpha.build_id, next_commit.build_id)
+        self.assertTrue(alpha.historical_tag.endswith(alpha.commit))
         self.assertTrue(alpha.prerelease)
         self.assertFalse(stable.prerelease)
         for wrong in ({"build_id": "other"}, {"build_date": "2026-02-30"}, {"short_commit": "f" * 12},
