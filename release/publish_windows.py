@@ -445,7 +445,7 @@ def console_download(repo, info):
     return f"[下载 {archive}](https://github.com/{repo}/releases/download/{info.release_tag}/{archive})"
 
 
-def create_draft(repo, info, assets, number):
+def create_draft(repo, info, assets, number, *, pinned_tag):
     commit, tag = info.commit, info.release_tag
     run = os.environ["GITHUB_RUN_ID"]
     phase = f"Create draft for {tag}"
@@ -467,11 +467,13 @@ def create_draft(repo, info, assets, number):
               "升级条件和软件验证范围见固件说明。\n\n"
             f"[下载 {FIRMWARE_ASSET}]({firmware_releases}/download/{FIRMWARE_TAG}/{FIRMWARE_ASSET}) · "
             f"[固件说明与校验值]({firmware_releases}/tag/{FIRMWARE_TAG})")
+    payload = {"tag_name": tag, "draft": True,
+               "name": info.release_title, "prerelease": info.prerelease, "body": body}
+    # With an existing verified tag, ask GitHub only for its Release record.
+    if not pinned_tag:
+        payload["target_commitish"] = commit
     try:
-        record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload={
-            "tag_name": tag, "target_commitish": commit, "draft": True,
-            "name": info.release_title, "prerelease": info.prerelease, "body": body,
-        })
+        record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload=payload)
     except ReleaseRequestError as error:
         if not (error.transient or error.status in (409, 422)):
             raise
@@ -524,7 +526,7 @@ def remote_tag_refs(repo, *patterns):
 
 def verify_tag(repo, tag, commit, *, required=False):
     refs = remote_tag_refs(repo, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
-    verify_tag_refs(refs, tag, commit, required=required)
+    return verify_tag_refs(refs, tag, commit, required=required)
 
 
 def tag_target(refs, tag):
@@ -540,6 +542,7 @@ def verify_tag_refs(refs, tag, commit, *, required=False):
     oid = tag_target(refs, tag)
     if (required and oid is None) or (oid is not None and oid != commit):
         raise ValueError("Existing release tag is missing or resolves to a different commit")
+    return oid
 
 
 def is_commit_object(oid):
@@ -603,28 +606,31 @@ def publish(repo, info, folder, assets):
     if (comparison.get("status") not in ("identical", "ahead")
             or comparison.get("merge_base_commit", {}).get("sha") != commit):
         raise ValueError("The exact merge commit must be on main")
-    verify_tag(repo, tag, commit)
+    pinned_tag = verify_tag(repo, tag, commit) is not None
     records = poll_release(f"Discover {tag}", lambda: release_records(repo))
     verify_publication_version(repo, info, records)
     discovered = release_record(repo, tag, records)
     if discovered is None:
-        id_, expected_draft = create_draft(repo, info, assets, number)
+        pinned_tag = verify_tag(repo, tag, commit, required=pinned_tag) is not None
+        id_, expected_draft = create_draft(repo, info, assets, number, pinned_tag=pinned_tag)
     else:
         id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
     release = read_release(repo, id_, info, assets, f"Read {tag} by release ID {id_}", draft=expected_draft)
     print(f"Verified release ID {id_} for {tag} (draft={release['draft']}).", flush=True)
     if release["draft"]:
+        if pinned_tag:
+            verify_tag(repo, tag, commit, required=True)
         for name in assets:
             if all(asset["name"] != name for asset in release["assets"]):
                 release = upload_asset(repo, release, info, folder, assets, name)
         phase = f"Publish release ID {id_}"
         verify_record(release, repo, id_, info, assets, phase, draft=True, complete=True)
-        verify_tag(repo, tag, commit)
         records = poll_release("Recheck publication order", lambda: release_records(repo))
         verify_publication_version(repo, info, records)
         if release_id(release_record(repo, tag, records), phase) != id_:
             raise ValueError("The short tag no longer identifies the same release draft")
         read_release(repo, id_, info, assets, phase, draft=True, complete=True)
+        verify_tag(repo, tag, commit, required=pinned_tag)
         try:
             public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
                                      payload={"draft": False, "make_latest": "false" if info.prerelease else "true"})

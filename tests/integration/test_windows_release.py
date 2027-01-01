@@ -424,7 +424,7 @@ class PublicationTests(unittest.TestCase):
         self.ancestors = self.start_patch(patch.object(release, "first_parent_ancestors", return_value=[]))
         self.start_patch(patch.object(release, "gh", return_value=json.dumps(
             {"status": "ahead", "merge_base_commit": {"sha": self.commit}})))
-        self.tag_check = self.start_patch(patch.object(release, "verify_tag"))
+        self.tag_check = self.start_patch(patch.object(release, "verify_tag", return_value=None))
         self.start_patch(patch.object(release, "remote_tag_refs", return_value={f"refs/tags/{self.tag}": self.commit}))
         self.start_patch(patch.object(release, "is_commit_object", side_effect=lambda oid: oid == self.commit))
         self.sleep = self.start_patch(patch.object(release.time, "sleep"))
@@ -535,6 +535,74 @@ class PublicationTests(unittest.TestCase):
         self.read(*([self.partial] * (len(release.RETRY_DELAYS) + 1)))
         self.finish_partial_draft()
         self.assertEqual(self.run_publish(), self.url)
+
+    def test_existing_tag_creates_and_publishes_release_without_target_commitish(self):
+        self.tag_check.return_value = self.commit
+        draft, partial, complete, public = (dict(row, target_commitish="main")
+                                            for row in (self.draft, self.partial, self.complete, self.public))
+        self.discover()
+        self.create(draft)
+        self.read(draft)
+        self.upload(CONSOLE_ZIP, self.records[CONSOLE_ZIP])
+        self.read(partial)
+        self.upload(TRAINING_ZIP, self.records[TRAINING_ZIP])
+        self.read(complete)
+        self.discover(complete)
+        self.read(complete)
+        self.expectations.append(("PATCH", self.endpoint, public))
+        self.read(public)
+        self.assertEqual(self.run_publish(), self.url)
+        writes = [call.kwargs for call in self.api.call_args_list if "payload" in call.kwargs]
+        self.assertEqual([call["method"] for call in writes], ["POST", "PATCH"])
+        self.assertEqual(writes[0]["payload"]["tag_name"], self.tag)
+        self.assertNotIn("target_commitish", writes[0]["payload"])
+        self.assertEqual(writes[1]["payload"], {"draft": False, "make_latest": "false"})
+        self.tag_check.assert_called_with(self.repo, self.tag, self.commit, required=True)
+
+    def test_existing_tag_scope_refusal_does_not_retry_or_retarget_the_release(self):
+        self.tag_check.return_value = self.commit
+        self.discover()
+        self.create(release.ReleaseRequestError("Create draft", "HTTP 403", status=403))
+        with self.assertRaisesRegex(release.ReleaseRequestError, "HTTP 403"):
+            self.run_publish()
+        writes = [call.kwargs for call in self.api.call_args_list if "payload" in call.kwargs]
+        self.assertEqual([call["method"] for call in writes], ["POST"])
+        self.assertNotIn("target_commitish", writes[0]["payload"])
+
+        complete = dict(self.complete, target_commitish="main")
+        self.discover(complete)
+        self.read(complete)
+        self.discover(complete)
+        self.read(complete)
+        self.expectations.append((
+            "PATCH", self.endpoint, release.ReleaseRequestError("Publish draft", "HTTP 404", status=404)))
+        self.api.reset_mock()
+        with self.assertRaisesRegex(release.ReleaseRequestError, "HTTP 404"):
+            self.run_publish()
+        writes = [call.kwargs for call in self.api.call_args_list if "payload" in call.kwargs]
+        self.assertEqual([call["method"] for call in writes], ["PATCH"])
+        self.assertEqual(writes[0]["payload"], {"draft": False, "make_latest": "false"})
+
+    def test_preexisting_tag_disappearing_before_create_stops_without_writes(self):
+        real_verify = release.verify_tag_refs
+        self.tag_check.side_effect = lambda _repo, tag, sha, required=False: real_verify(
+            release.remote_tag_refs(self.repo), tag, sha, required=required)
+        with patch.object(release, "remote_tag_refs", side_effect=[{f"refs/tags/{self.tag}": self.commit}, {}]):
+            self.discover()
+            with self.assertRaisesRegex(ValueError, "tag is missing"):
+                self.run_publish()
+        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in self.api.call_args_list))
+
+    def test_existing_tag_disappearing_before_patch_stops_a_complete_draft(self):
+        complete = dict(self.complete, target_commitish="main")
+        self.discover(complete)
+        self.read(complete)
+        self.discover(complete)
+        self.read(complete)
+        self.tag_check.side_effect = [self.commit, self.commit, ValueError("Existing release tag is missing")]
+        with self.assertRaisesRegex(ValueError, "tag is missing"):
+            self.run_publish()
+        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in self.api.call_args_list))
 
     def test_rerunning_publication_reuses_the_exact_public_release_even_if_list_is_stale(self):
         self.discover(self.draft)

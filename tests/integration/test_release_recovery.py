@@ -123,6 +123,57 @@ class RecoveryTests(unittest.TestCase):
                 recovery.ready_source(chain, [anchor, public_predecessor,
                                                record(ALPHA + "9", source.commit, draft=True, short=True)])
 
+    def test_exact_existing_tags_do_not_replace_public_release_order(self):
+        alpha7_commit = "dd0caddb793dca512e2858e70b771f04e0ee7258"
+        sooner = recovery.Source("fc0dcc16b4ab9ce8adc1491612b4ae7f0c4f9170", 53139134287, 1)
+        later = recovery.VERSION_FAILURE_SOURCE
+        chain = [LAST, later.commit, sooner.commit, alpha7_commit]
+        refs = {"refs/tags/v5.0.0-alpha.7": alpha7_commit,
+                "refs/tags/v5.0.0-alpha.8": sooner.commit,
+                "refs/tags/v5.0.0-alpha.9": later.commit}
+        anchor = dict(record(ALPHA + "7", alpha7_commit, short=True), target_commitish="main")
+        predecessor = dict(record(ALPHA + "8", sooner.commit, short=True),
+                           target_commitish="main", published_at=NOW)
+        numbers = {sooner.commit: 50, later.commit: 51}
+        upstream = {sooner.commit: run(sooner.commit, sooner.run_id),
+                    later.commit: run(later.commit, later.run_id, conclusion="failure")}
+
+        def allocate(candidate, records):
+            with (patch.dict(os.environ, **MAIN_ENV, GITHUB_EVENT_NAME="repository_dispatch",
+                             MERGED_PULL_REQUEST=str(numbers[candidate.commit])),
+                  patch.object(publisher, "require_release_source"),
+                  patch.object(publisher, "git", return_value=LAST),
+                  patch.object(publisher, "first_parent_ancestors",
+                               return_value=chain[chain.index(candidate.commit) + 1:]),
+                  patch.object(publisher, "release_records", return_value=records)):
+                return publisher.allocate_version(REPOSITORY, candidate.commit)
+
+        with (patch.object(recovery, "merged_pull_request", side_effect=numbers.get),
+              patch.object(publisher, "merged_pull_request", side_effect=numbers.get),
+              patch.object(recovery, "source_run", side_effect=upstream.get),
+              patch.object(recovery, "deferred_source", return_value=True),
+              patch.object(publisher, "remote_tag_refs", return_value=refs),
+              patch.object(publisher, "is_commit_object", return_value=True)):
+            before = publisher.bind_release_targets(REPOSITORY, [anchor])
+            self.assertFalse(recovery.published_anchor(sooner.commit, chain, before))
+            self.assertEqual(recovery.ready_source(chain, before)[0], sooner)
+            self.assertEqual(allocate(sooner, before), ALPHA + "8")
+            with self.assertRaisesRegex(publisher.PublicationDeferred, sooner.commit):
+                allocate(later, before)
+            refs["refs/tags/v5.0.0-alpha.8"] = NEXT
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                allocate(sooner, before)
+            refs["refs/tags/v5.0.0-alpha.8"] = sooner.commit
+            after = publisher.bind_release_targets(REPOSITORY, [anchor, predecessor])
+            self.assertTrue(recovery.published_anchor(sooner.commit, chain, after))
+            self.assertEqual(recovery.ready_source(chain, after)[0], later)
+            self.assertEqual(allocate(later, after), ALPHA + "9")
+            refs["refs/tags/v5.0.0-alpha.9"] = NEXT
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                recovery.ready_source(chain, after)
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                allocate(later, after)
+
     def test_dispatch_refuses_untrusted_sender_branch_and_original_run(self):
         trusted = {"action": recovery.EVENT, "repository": {"full_name": REPOSITORY},
                    "sender": {"login": "github-actions[bot]", "type": "Bot"},
