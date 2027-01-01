@@ -58,7 +58,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_candidate_uses_the_committer_day_in_utc_and_writes_both_version_resources(self):
         with patch.object(build, "git", return_value="1798502400") as git:
-            info = build.candidate_build(BUILD.commit, "5.0.0-alpha.2")
+            info = build.candidate_build(BUILD.commit, "5.0.0-alpha.2", seed=BUILD.version)
         git.assert_called_once_with("show", "-s", "--format=%ct", BUILD.commit)
         self.assertEqual(info, BuildInfo("5.0.0-alpha.2", BUILD.build_date, BUILD.commit))
         frozen = build.write_version_files(self.folder, info).read_text(encoding="ascii")

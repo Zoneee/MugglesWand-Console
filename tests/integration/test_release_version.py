@@ -13,6 +13,7 @@ from release_version import FAILED_RELEASE_RUNS, published_tags, select_version
 
 DATE = "2026-12-30"
 ALPHA = "5.0.0-alpha."
+ALPHA_SEED = ALPHA + "1"
 NEW, NEXT = "a" * 40, "b" * 40
 PR40 = "ebd88f91693493366592b463cf61f47139279677"
 PR39 = "75b79e8e0d40d697e1da00dca896e9d7f8642cbb"
@@ -61,8 +62,8 @@ class VersionSequenceTests(unittest.TestCase):
         with (patch.object(publisher, "remote_tag_refs", return_value=annotated),
               patch.object(publisher, "is_commit_object", side_effect=lambda oid: oid == ANCHOR)):
             bound = publisher.bind_release_targets(publisher.REPOSITORY, history)
-            self.assertEqual(select_version(bound, NEW), ALPHA + "8")
-            self.assertEqual(select_version(bound, ANCHOR), ALPHA + "7")
+            self.assertEqual(select_version(bound, NEW, ALPHA_SEED), ALPHA + "8")
+            self.assertEqual(select_version(bound, ANCHOR, ALPHA_SEED), ALPHA + "7")
             self.assertEqual(published_tags(bound)[ANCHOR], alpha7["tag_name"])
         self.assertEqual(alpha7["target_commitish"], "main")
 
@@ -105,16 +106,16 @@ class VersionSequenceTests(unittest.TestCase):
         history = [record(ALPHA + "1", digit * 40) for digit in "12345"]
         before = [row.copy() for row in history]
         for commit, ordinal in ((NEW, 2), (NEXT, 3)):
-            version = select_version(history, commit)
+            version = select_version(history, commit, ALPHA_SEED)
             self.assertEqual(version, ALPHA + str(ordinal))
-            self.assertEqual(select_version(history, commit), version)
+            self.assertEqual(select_version(history, commit, ALPHA_SEED), version)
             draft = record(version, commit, draft=True)
-            self.assertEqual(select_version([*history, draft], commit), version)
+            self.assertEqual(select_version([*history, draft], commit, ALPHA_SEED), version)
             history.insert(0, dict(draft, draft=False))
         self.assertEqual(history[2:], before)
-        self.assertEqual(select_version(history, NEW), ALPHA + "2")
-        self.assertEqual(select_version(history, "3" * 40), ALPHA + "1")
-        self.assertEqual(select_version(history, NEXT), ALPHA + "3")
+        self.assertEqual(select_version(history, NEW, ALPHA_SEED), ALPHA + "2")
+        self.assertEqual(select_version(history, "3" * 40, ALPHA_SEED), ALPHA_SEED)
+        self.assertEqual(select_version(history, NEXT, ALPHA_SEED), ALPHA + "3")
 
     def test_formal_patch_and_prerelease_series_are_independent(self):
         history = [record("5.0.0", "1" * 40), record("5.0.0-alpha.42", "2" * 40),
@@ -128,7 +129,7 @@ class VersionSequenceTests(unittest.TestCase):
     def test_numeric_order_or_a_higher_draft_does_not_affect_the_next_release(self):
         history = [record(ALPHA + "9", "1" * 40), record(ALPHA + "10", "2" * 40),
                    record(ALPHA + "99", "3" * 40, draft=True), record("5.0.0-beta.41", "4" * 40)]
-        self.assertEqual(select_version(history, NEW), ALPHA + "11")
+        self.assertEqual(select_version(history, NEW, ALPHA_SEED), ALPHA + "11")
         for version in (ALPHA + "9999", "5.0.65535"):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "exceeds Windows"):
                 select_version([record(version, "5" * 40)], NEW,
@@ -139,18 +140,18 @@ class VersionSequenceTests(unittest.TestCase):
         ours = record(ALPHA + "2", NEW, draft=True)
         theirs = record(ALPHA + "2", NEXT, draft=True)
         with self.assertRaisesRegex(ValueError, "assigned to a different Console commit"):
-            select_version([first, ours, theirs], NEW)
+            select_version([first, ours, theirs], NEW, ALPHA_SEED)
         with self.assertRaisesRegex(ValueError, "Multiple release versions"):
-            select_version([first, ours, record(ALPHA + "3", NEW)], NEW)
+            select_version([first, ours, record(ALPHA + "3", NEW)], NEW, ALPHA_SEED)
         with self.assertRaisesRegex(ValueError, "draft disagrees"):
-            select_version([first, ours, record(ALPHA + "2", NEXT)], NEW)
+            select_version([first, ours, record(ALPHA + "2", NEXT)], NEW, ALPHA_SEED)
         with self.assertRaisesRegex(ValueError, "Inconsistent Console release record"):
-            select_version([first, dict(ours, target_commitish=NEXT)], NEW)
+            select_version([first, dict(ours, target_commitish=NEXT)], NEW, ALPHA_SEED)
 
     def test_legacy_link_counts_as_a_completed_predecessor_without_claiming_a_version(self):
         legacy = {"tag_name": "windows-" + NEW, "target_commitish": NEW, "draft": False}
         self.assertEqual(published_tags([legacy]), {NEW: "windows-" + NEW})
-        self.assertEqual(select_version([legacy], NEXT), ALPHA + "1")
+        self.assertEqual(select_version([legacy], NEXT, ALPHA_SEED), ALPHA_SEED)
 
     def test_adjacent_merge_defers_once_before_previous_release(self):
         initial = record(ALPHA + "1", ANCHOR)
@@ -236,7 +237,7 @@ class VersionSequenceTests(unittest.TestCase):
                 check.assert_not_called()
                 if expected is None:
                     verify.assert_called_once_with(publisher.REPOSITORY, older_public["tag_name"], PR43, required=True)
-                    self.assertEqual(select_version(records, NEW), ALPHA + "3")
+                    self.assertEqual(select_version(records, NEW, ALPHA_SEED), ALPHA + "3")
 
     def test_run_identity_terminal_test_failure_and_no_retry_are_required(self):
         run_id = 53107644033
@@ -267,6 +268,19 @@ class VersionSequenceTests(unittest.TestCase):
                 self.assertTrue(all(call.kwargs == {"authenticated": False} for call in api.call_args_list))
 
 class CandidateSeedTests(unittest.TestCase):
+    def test_pr_rehearsal_freezes_first_beta_without_advancing_the_stage(self):
+        for seed, expected in ((ALPHA_SEED, ALPHA + "2"),
+                               ("5.0.0-beta.1", "5.0.0-beta.1"),
+                               ("5.0.0-beta.2", "5.0.0-beta.3")):
+            with (self.subTest(seed=seed),
+                  patch.object(publisher, "candidate_version_seed", return_value=seed),
+                  patch.object(publisher, "candidate_build", return_value=BuildInfo(seed, DATE, NEW)) as build):
+                self.assertEqual(publisher.rehearsal_version(NEW), expected)
+                if seed == "5.0.0-beta.1":
+                    build.assert_not_called()
+                else:
+                    build.assert_called_once_with(NEW, seed, seed=seed)
+
     def test_candidate_git_object_contains_one_literal_seed(self):
         cases = (
             ('VERSION = "5.0.0-alpha.1"', "5.0.0-alpha.1"),
