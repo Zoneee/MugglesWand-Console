@@ -35,6 +35,11 @@ def _finite(value) -> bool:
         return False
 
 
+def _at_or_below(value: float, boundary: float) -> bool:
+    # Integration, resampling and scoring can round an exact boundary upward.
+    return value <= boundary or math.isclose(value, boundary, rel_tol=0.0, abs_tol=1e-12)
+
+
 def _rotate_step(q: Quaternion, rotation: tuple[float, float, float]) -> Quaternion:
     """Compose the body-frame rotation exponential on the right."""
     angle = math.hypot(*rotation)
@@ -89,11 +94,11 @@ def project_window(frames: list[dict], *, gyro_frame: str, units: str,
         rotation = tuple((previous[axis] + current[axis]) * half_dt for axis in ("gx", "gy", "gz"))
         attitude = _rotate_step(attitude, rotation)
         w, x, y, z = attitude
-        if 1 - 2 * (y * y + z * z) <= 0:
+        if _at_or_below(1 - 2 * (y * y + z * z), 0.0):
             raise Rejection("outside_projection", "shaft left the forward hemisphere of the start pose")
         points.append((2 * (x * y + w * z), 2 * (x * z - w * y)))
 
-    if max(math.hypot(*point) for point in points) <= MIN_EXCURSION:
+    if _at_or_below(max(math.hypot(*point) for point in points), MIN_EXCURSION):
         raise Rejection("insufficient_motion")
     return tuple(points)
 
@@ -206,9 +211,9 @@ class TemplateMatcher:
         if not ranked:
             return Match(None, "no_templates")
         winner = ranked[0]
-        if winner.similarity <= REFERENCE_SCORE:
+        if _at_or_below(winner.similarity, REFERENCE_SCORE):
             return Match(None, "low_score", ranked)
-        if len(ranked) > 1 and winner.similarity - ranked[1].similarity <= REFERENCE_MARGIN:
+        if len(ranked) > 1 and _at_or_below(winner.similarity - ranked[1].similarity, REFERENCE_MARGIN):
             return Match(None, "ambiguous_slots", ranked)
         return Match(winner.slot, "accepted", ranked)
 
