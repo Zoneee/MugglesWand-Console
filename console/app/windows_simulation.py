@@ -1,21 +1,18 @@
 """Exercise the installed Console using its Tk controls and local simulator."""
 
 import json
+import os
 import platform
 import sys
 from pathlib import Path
 from time import monotonic
 from tkinter import filedialog, messagebox
 
+from console.app.windows_template_probe import exercise_templates, require
 from console.bindings.effects import FUNCTIONS
 from console.simulation.scenarios import FAULTS, SCENARIOS
 
 SECRET = "AlphaAcceptanceCanary7482"
-
-
-def require(condition, detail):
-    if not condition:
-        raise AssertionError(detail)
 
 
 def invoke(root, label):
@@ -259,7 +256,11 @@ def start(app, profile, state):
     messagebox.askyesno = confirm
     messagebox.askyesnocancel = confirm_conflict
     app.report = confirm_binding
-    scenario = exercise(app, profile, facts)
+    template_phase = os.environ.get("MUGGLESWAND_PC_TEMPLATE_ACCEPTANCE")
+    if template_phase:
+        scenario = exercise_templates(app, profile, facts, template_phase)
+    else:
+        scenario = exercise(app, profile, facts)
     label = "start"
     predicate = lambda: True
     deadline = monotonic() + 15
@@ -274,7 +275,9 @@ def start(app, profile, state):
                 state.update(status="running", step=label)
                 deadline = monotonic() + 15
             elif monotonic() >= deadline:
-                raise AssertionError(f"{label}: {app.task_text.get()} | {app.feedback.get()}")
+                detail = (app.template_practice.status.get() if template_phase
+                          else f"{app.task_text.get()} | {app.feedback.get()}")
+                raise AssertionError(f"{label}: {detail}")
         except Exception as error:
             messagebox.askyesno = old_ask
             messagebox.askyesnocancel = old_conflict

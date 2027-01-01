@@ -434,13 +434,14 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             return None
 
     @contextmanager
-    def gui(port, trial_port="", *, simulation=False):
+    def gui(port, trial_port="", *, simulation=False, template_phase=""):
         window_map.unlink(missing_ok=True)
         runtime_log.unlink(missing_ok=True)
         click_file.unlink(missing_ok=True)
         env = dict(os.environ, MUGGLESWAND_WINDOWS_ACCEPTANCE="1",
                    MUGGLESWAND_TRAINING_LOOPBACK_PORT=str(port),
                    MUGGLESWAND_ALPHA_SIMULATION="1" if simulation else "0",
+                   MUGGLESWAND_PC_TEMPLATE_ACCEPTANCE=template_phase,
                    MUGGLESWAND_TRIAL_LOOPBACK_PORT=str(trial_port))
         with subprocess.Popen([str(launcher)], env=env, cwd=bundle) as process:
             first = None
@@ -508,20 +509,40 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 return None
         return result
 
+    def simulation_result(expected_pid=None):
+        window = observe()() or {}
+        if expected_pid is not None and window.get("pid") != expected_pid:
+            return None
+        observed = window.get("alpha_simulation", {})
+        if observed.get("status") == "failed":
+            raise RuntimeError(f"Frozen acceptance scenario failed: {observed}")
+        return observed if observed.get("status") == "passed" else None
+
     if alpha_receipt:
         from alpha_acceptance import write_feedback_receipt
-
-        def simulation_result():
-            observed = (observe()() or {}).get("alpha_simulation", {})
-            if observed.get("status") == "failed":
-                raise RuntimeError(f"Frozen simulator failed: {observed}")
-            return observed if observed.get("status") == "passed" else None
 
         with gui("", simulation=True) as first:
             simulated = wait_for("seven-page frozen simulator", simulation_result, timeout=210)
             write_feedback_receipt(bundle, app_data(), first["window_title"], simulated)
         if installed.exists() or sample_fingerprint(directory) != samples:
             raise RuntimeError("Simulator changed the real profile or installed the training component")
+
+    pc_templates = {}
+    for phase in ("prepare", "restore"):
+        with gui("", simulation=True, template_phase=phase) as launch:
+            result = wait_for(f"frozen computer templates: {phase}",
+                              lambda: simulation_result(launch["pid"]), timeout=120)
+            if (result.get("phase") != phase or result["external_attempts"] != 0
+                    or not result["bindings_unchanged"]):
+                raise RuntimeError(f"Wrong frozen computer-template observation: {result}")
+            pc_templates[phase] = {"pid": launch["pid"], **result}
+    prepared, restored = pc_templates["prepare"], pc_templates["restore"]
+    if (prepared["pid"] == restored["pid"] or restored["restored_id"] != prepared["template_id"]
+            or not restored["original_inputs_unchanged"] or not restored["other_templates_unchanged"]
+            or installed.exists() or sample_fingerprint(directory) != samples):
+        raise RuntimeError("The frozen template restart failed or changed the normal training inputs")
+    pc_templates["status"] = "passed"
+    print("pc_template_acceptance=" + json.dumps(pc_templates, ensure_ascii=False), flush=True)
 
     os.environ["MUGGLESWAND_WINDOWS_ACCEPTANCE"] = "1"
     with simulated_release(release_zip) as (port, switch, requests, unblock):
@@ -605,6 +626,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                          "gui_preview", "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
         "trial_finish": trial_finish, "console_build": build.as_dict(),
+        "pc_template_acceptance": pc_templates,
         **observed_identity,
     })
 
