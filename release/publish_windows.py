@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict
 from functools import cache
 from hashlib import sha256
 from http.client import HTTPException
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -21,7 +23,7 @@ from build_windows import (BUNDLE_MANIFEST, COMPONENT, CONSOLE_VERSION, MANIFEST
                            package_fingerprint, read, sha)
 from console.build_info import WINDOWS_PLATFORM, version_order
 from merged_main import REPOSITORY, merged_pull_request, require_main_push
-from release_version import predecessor, published_tags, release_build, select_version
+from release_version import SHORT_TAG, predecessor, published_tags, release_build, select_version
 
 WINDOWS_CHECKS = (
     "gui", "build_identity", "system_runtime", "simulated_missing_runtime", "interrupted_download",
@@ -50,13 +52,17 @@ def verified_file_versions(info, versions):
         raise ValueError("Windows executable properties differ from the candidate build")
 
 
-def validated_candidate(folder, commit, version=CONSOLE_VERSION):
-    if not is_digest(commit, 40) or git("rev-parse", "HEAD") != commit:
+def validated_candidate(folder, commit, version=CONSOLE_VERSION, *, source=None):
+    # The release policy can be newer than the candidate being recovered.
+    source_git = {"root": source} if source is not None else {}
+    if source is not None and Path(git("rev-parse", "--show-toplevel", **source_git)).resolve() != source.resolve():
+        raise ValueError("Windows package source must be its own exact checkout")
+    if not is_digest(commit, 40) or git("rev-parse", "HEAD", **source_git) != commit:
         raise ValueError("Release commit differs from the checked-out candidate")
     info = candidate_build(commit, version)
     console_name, training_name = info.archive("Console"), info.archive("Training")
     receipt = read(folder / "verified-windows.json")
-    fingerprint = package_fingerprint()
+    fingerprint = package_fingerprint(**source_git)
     assets = {}
     for name in (console_name, training_name):
         path = folder / name
@@ -87,7 +93,8 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
             or not is_digest(receipt.get("model_bundle_sha256"))):
         raise ValueError("Windows receipt failed release validation")
     verified_file_versions(info, receipt.get("windows_file_versions"))
-    audit_package(folder / console_name)
+    audit_options = {"manual_source": source / "docs/user-guide.md"} if source is not None else {}
+    audit_package(folder / console_name, **audit_options)
     audit_package(folder / training_name, training=True)
     with ZipFile(folder / console_name) as console, ZipFile(folder / training_name) as training:
         provenance = json.loads(console.read(BUNDLE_MANIFEST))
@@ -102,7 +109,8 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
             raise ValueError("Console ZIP provenance differs from the tested checkout")
         component = json.loads(training.read(COMPONENT))
         pin = json.loads(console.read(MANIFEST))
-        python = read(RELEASE / "windows-inputs.json")["python"]
+        inputs = read((source / "release" if source is not None else RELEASE) / "windows-inputs.json")
+        python = inputs["python"]
         expected = TrainingAsset(commit, asset_url(commit, info), assets[training_name]["bytes"],
                                  assets[training_name]["sha256"],
                                  sum(entry.file_size for entry in training.infolist()), python["version"])
@@ -111,7 +119,7 @@ def validated_candidate(folder, commit, version=CONSOLE_VERSION):
         evidence = json.loads(training.read("licenses/training-provenance.json"))
         if evidence["python"] != python:
             raise ValueError("Training component Python provenance differs from the reviewed input")
-        license_pins = read(RELEASE / "windows-inputs.json")["wheel_licenses"]
+        license_pins = inputs["wheel_licenses"]
         for name, source in license_pins.items():
             wheel = next((item for item in evidence["wheels"]
                           if item["name"].lower().replace("_", "-") == name), {})
@@ -196,7 +204,27 @@ def release_records(repo):
         if len(records) < 100:
             break
         page += 1
-    return releases
+    return bind_release_targets(repo, releases)
+
+
+def bind_release_targets(repo, records):
+    """Resolve short release identities against one upstream Git ref snapshot."""
+    if repo != REPOSITORY:
+        raise ValueError("Unexpected release history repository")
+    short = {index for index, record in enumerate(records)
+             if isinstance(record.get("tag_name"), str) and SHORT_TAG.fullmatch(record["tag_name"])}
+    if not short:
+        return records
+    if len({records[index]["tag_name"] for index in short}) != len(short):
+        raise ValueError("Multiple releases claim the same short Console tag")
+    refs = remote_tag_refs(repo)
+    bound = [dict(record, target_commitish=short_release_target(repo, record, refs)) if index in short else record
+             for index, record in enumerate(records)]
+    identities = [identity for record in bound if (identity := release_build(record))]
+    counts = Counter(identity.commit for identity in identities)
+    if any(identity.short and counts[identity.commit] > 1 for identity in identities):
+        raise ValueError("Multiple Console release versions resolve to the same short-tag commit")
+    return bound
 
 
 def release_record(repo, tag, records=None):
@@ -284,14 +312,16 @@ def pending_predecessor(repo, commit, records, ancestors, is_merge):
 
 def allocate_version(repo, commit):
     require_release_source(commit)
-    if repo != REPOSITORY or git("rev-parse", "HEAD") != commit:
+    recovering = os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch"
+    checkout = os.environ["GITHUB_SHA"] if recovering else commit
+    if repo != REPOSITORY or git("rev-parse", "HEAD") != checkout:
         raise ValueError("Version allocation requires the upstream main checkout at the event SHA")
     number = merged_pull_request(commit)
     if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
         raise ValueError("Version allocation requires the exact merged main pull request identified by CI")
 
     records = poll_release("Read version history", lambda: release_records(repo))
-    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch" and commit in published_tags(records):
+    if recovering and commit in published_tags(records):
         report(f"Recovery is already published for {commit}.")
         return None
     ancestors = first_parent_ancestors(commit)
@@ -382,7 +412,10 @@ def verify_record(record, repo, id_, info, assets, phase, *, draft=None, complet
     if record["draft"]:
         upload_base(record, repo, id_, phase)
     try:
-        verified_release(record, info, assets, complete=complete or not record["draft"])
+        identity = record
+        if record.get("tag_name") == info.release_tag:
+            identity = dict(record, target_commitish=short_release_target(repo, record))
+        verified_release(identity, info, assets, complete=complete or not record["draft"])
         body = record.get("body")
         required_lines = {console_download(repo, info), *release_evidence(info, assets)}
         if not isinstance(body, str) or not required_lines <= set(body.splitlines()):
@@ -412,7 +445,7 @@ def console_download(repo, info):
     return f"[下载 {archive}](https://github.com/{repo}/releases/download/{info.release_tag}/{archive})"
 
 
-def create_draft(repo, info, assets, number):
+def create_draft(repo, info, assets, number, *, pinned_tag):
     commit, tag = info.commit, info.release_tag
     run = os.environ["GITHUB_RUN_ID"]
     phase = f"Create draft for {tag}"
@@ -434,11 +467,13 @@ def create_draft(repo, info, assets, number):
               "升级条件和软件验证范围见固件说明。\n\n"
             f"[下载 {FIRMWARE_ASSET}]({firmware_releases}/download/{FIRMWARE_TAG}/{FIRMWARE_ASSET}) · "
             f"[固件说明与校验值]({firmware_releases}/tag/{FIRMWARE_TAG})")
+    payload = {"tag_name": tag, "draft": True,
+               "name": info.release_title, "prerelease": info.prerelease, "body": body}
+    # With an existing verified tag, ask GitHub only for its Release record.
+    if not pinned_tag:
+        payload["target_commitish"] = commit
     try:
-        record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload={
-            "tag_name": tag, "target_commitish": commit, "draft": True,
-            "name": info.release_title, "prerelease": info.prerelease, "body": body,
-        })
+        record = release_request(phase, f"{API}/repos/{repo}/releases", method="POST", payload=payload)
     except ReleaseRequestError as error:
         if not (error.transient or error.status in (409, 422)):
             raise
@@ -480,18 +515,62 @@ def remote_tag_refs(repo, *patterns):
     output = subprocess.check_output(
         ["git", "ls-remote", "--tags", f"https://github.com/{repo}.git",
          *patterns], text=True, timeout=30)
-    return dict(line.split()[::-1] for line in output.splitlines())
+    refs = {}
+    for line in output.splitlines():
+        oid, ref = line.split()
+        if ref in refs or not ref.startswith("refs/tags/") or not is_digest(oid, 40):
+            raise ValueError("Invalid or ambiguous upstream tag ref")
+        refs[ref] = oid
+    return refs
 
 
 def verify_tag(repo, tag, commit, *, required=False):
     refs = remote_tag_refs(repo, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
-    verify_tag_refs(refs, tag, commit, required=required)
+    return verify_tag_refs(refs, tag, commit, required=required)
+
+
+def tag_target(refs, tag):
+    direct = refs.get(f"refs/tags/{tag}")
+    peeled = refs.get(f"refs/tags/{tag}^{{}}")
+    if ((peeled is not None and direct is None)
+            or any(not is_digest(oid, 40) or oid == "0" * 40 for oid in (direct, peeled) if oid is not None)):
+        raise ValueError(f"Invalid upstream ref for Console tag: {tag}")
+    return peeled or direct
 
 
 def verify_tag_refs(refs, tag, commit, *, required=False):
-    oid = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
+    oid = tag_target(refs, tag)
     if (required and oid is None) or (oid is not None and oid != commit):
         raise ValueError("Existing release tag is missing or resolves to a different commit")
+    return oid
+
+
+def is_commit_object(oid):
+    try:
+        return git("cat-file", "-t", oid) == "commit"
+    except subprocess.CalledProcessError:
+        return False
+
+
+def short_release_target(repo, record, refs=None):
+    tag, target = record["tag_name"], record.get("target_commitish")
+    if repo != REPOSITORY or not SHORT_TAG.fullmatch(tag):
+        raise ValueError("Unexpected repository or short release tag")
+    if refs is None:
+        refs = remote_tag_refs(repo, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    oid = tag_target(refs, tag)
+    if is_digest(target, 40) and target != "0" * 40:
+        # A draft may precede creation of its tag, but must declare the exact SHA.
+        verify_tag_refs(refs, tag, target, required=record.get("draft") is not True)
+    elif (not isinstance(target, str) or not target or re.fullmatch(r"[0-9a-fA-F]{4,}", target)
+          or any(not char.isprintable() for char in target)
+          or subprocess.run(["git", "check-ref-format", f"refs/heads/{target}"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+          or oid is None):
+        raise ValueError(f"Short Console release tag lacks a full target commit or exact ref: {tag}")
+    if oid is not None and not is_commit_object(oid):
+        raise ValueError(f"Console release ref does not resolve to an available commit: {tag}")
+    return oid or target
 
 
 def verify_publication_version(repo, info, records):
@@ -527,28 +606,31 @@ def publish(repo, info, folder, assets):
     if (comparison.get("status") not in ("identical", "ahead")
             or comparison.get("merge_base_commit", {}).get("sha") != commit):
         raise ValueError("The exact merge commit must be on main")
-    verify_tag(repo, tag, commit)
+    pinned_tag = verify_tag(repo, tag, commit) is not None
     records = poll_release(f"Discover {tag}", lambda: release_records(repo))
     verify_publication_version(repo, info, records)
     discovered = release_record(repo, tag, records)
     if discovered is None:
-        id_, expected_draft = create_draft(repo, info, assets, number)
+        pinned_tag = verify_tag(repo, tag, commit, required=pinned_tag) is not None
+        id_, expected_draft = create_draft(repo, info, assets, number, pinned_tag=pinned_tag)
     else:
         id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
     release = read_release(repo, id_, info, assets, f"Read {tag} by release ID {id_}", draft=expected_draft)
     print(f"Verified release ID {id_} for {tag} (draft={release['draft']}).", flush=True)
     if release["draft"]:
+        if pinned_tag:
+            verify_tag(repo, tag, commit, required=True)
         for name in assets:
             if all(asset["name"] != name for asset in release["assets"]):
                 release = upload_asset(repo, release, info, folder, assets, name)
         phase = f"Publish release ID {id_}"
         verify_record(release, repo, id_, info, assets, phase, draft=True, complete=True)
-        verify_tag(repo, tag, commit)
         records = poll_release("Recheck publication order", lambda: release_records(repo))
         verify_publication_version(repo, info, records)
         if release_id(release_record(repo, tag, records), phase) != id_:
             raise ValueError("The short tag no longer identifies the same release draft")
         read_release(repo, id_, info, assets, phase, draft=True, complete=True)
+        verify_tag(repo, tag, commit, required=pinned_tag)
         try:
             public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
                                      payload={"draft": False, "make_latest": "false" if info.prerelease else "true"})
@@ -573,6 +655,7 @@ def publish(repo, info, folder, assets):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--source", type=Path, help="Exact checkout used to build the Windows archives")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--version")
     parser.add_argument("--resolve-version", action="store_true",
@@ -599,7 +682,8 @@ def main():
             return
         if not args.candidate or (args.publish and not args.version):
             parser.error("Windows verification requires --candidate and publication also requires --version")
-        info, assets = validated_candidate(args.candidate, args.commit, args.version or CONSOLE_VERSION)
+        info, assets = validated_candidate(args.candidate, args.commit, args.version or CONSOLE_VERSION,
+                                           source=args.source.resolve() if args.source else None)
         report(f"## Windows software acceptance passed\n\nConsole `{info.build_id}` from `{info.commit}`.\n\n"
                + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
                             for name, asset in assets.items())

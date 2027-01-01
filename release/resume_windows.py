@@ -14,13 +14,14 @@ from urllib.parse import urlencode
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
 from publish_windows import API, pending_predecessor, poll_release, release_records, release_request, report, verify_tag
-from release_version import FAILED_RELEASE_RUNS, published_tags, release_build
+from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
 RECHECK_WORKFLOW = ".github/workflows/windows-release-recheck.yml"
 EVENT = "console-release-resume"
 RECHECK_EVENT = "console-release-recheck"
 DEFERRED_STEP = "Record predecessor wait"
+ALLOCATE_STEP = "Resolve the version from upstream main and release history"
 ACTIONS = f"{API}/repos/{REPOSITORY}/actions"
 RUNS = f"{ACTIONS}/workflows/windows-offline.yml/runs"
 
@@ -40,6 +41,12 @@ class Source:
     @property
     def title(self):
         return f"Resume Windows release {self.commit}/{self.run_id}/{self.attempt}"
+
+
+# This original run stopped at the verified Alpha.7 metadata error before
+# packaging. It must still be released in order, with the normal Windows jobs.
+VERSION_FAILURE_SOURCE = Source("f1a3bc994386893716b880ab78ac7562a4d41496", 53146577771, 1)
+VERSION_FAILURE_JOB = 164576188215
 
 
 def action_read(url):
@@ -74,8 +81,10 @@ def source_run(commit):
 
 
 def matches_source(run, source):
-    return (run is not None and run.get("id") == source.run_id and run.get("run_attempt") == source.attempt
-            and run.get("status") == "completed" and run.get("conclusion") == "success")
+    expected = "failure" if source == VERSION_FAILURE_SOURCE else "success"
+    return (run is not None and trusted_run(run, "push") and run.get("head_sha") == source.commit
+            and run.get("id") == source.run_id and run.get("run_attempt") == source.attempt
+            and run.get("status") == "completed" and run.get("conclusion") == expected)
 
 
 def completed_jobs(run_id, head_sha):
@@ -99,19 +108,39 @@ def passed_step(job, step):
                for entry in job.get("steps", []) if isinstance(entry, dict))
 
 
+def step_ended(job, name, conclusion):
+    steps = [entry.get("conclusion") for entry in job.get("steps", [])
+             if isinstance(entry, dict) and entry.get("name") == name]
+    return steps == [conclusion]
+
+
 def deferred_source(source, run):
+    """Verify the original checks and why packaging was never entered."""
     if not matches_source(run, source):
         return False
     jobs = completed_jobs(source.run_id, source.commit)
-    expected = {"merged-main": "success", "release-version": "success",
+    version_failed = source == VERSION_FAILURE_SOURCE
+    expected = {"merged-main": "success", "release-version": "failure" if version_failed else "success",
                 "tests (ubuntu-latest)": "success", "tests (windows-2025)": "success",
                 "windows-zip": "skipped", "publish": "skipped"}
-    return (job_conclusions(jobs, expected)
-            and passed_step(jobs["release-version"], DEFERRED_STEP)
+    if not (job_conclusions(jobs, expected)
             and passed_step(jobs["tests (ubuntu-latest)"],
                             "Run xvfb-run -a python -m unittest -v tests.gui.alpha_regression")
-            and passed_step(jobs["tests (windows-2025)"], "Run python -m unittest -v tests.gui.alpha_regression")
-            and matches_source(source_run(source.commit), source))
+            and passed_step(jobs["tests (windows-2025)"], "Run python -m unittest -v tests.gui.alpha_regression")):
+        return False
+    allocation = jobs["release-version"]
+    if version_failed:
+        if not (allocation.get("id") == VERSION_FAILURE_JOB
+                and all(jobs[name].get("run_attempt") == source.attempt for name in expected)
+                and passed_step(jobs["tests (ubuntu-latest)"], "Run xvfb-run -a python release/check_console.py")
+                and passed_step(jobs["tests (windows-2025)"], "Run python release/check_console.py")
+                and step_ended(allocation, ALLOCATE_STEP, "failure")
+                and step_ended(allocation, DEFERRED_STEP, "skipped")
+                and not action_rows(f"{ACTIONS}/runs/{source.run_id}/artifacts?per_page=100", "artifacts")):
+            return False
+    elif not passed_step(allocation, DEFERRED_STEP):
+        return False
+    return matches_source(source_run(source.commit), source)
 
 
 def main_event(kind):
@@ -141,7 +170,7 @@ def require_resume_source(commit=None):
     if source.commit not in git("rev-list", "--first-parent", os.environ["GITHUB_SHA"]).splitlines():
         raise ValueError("Recovery candidate is outside upstream main's first-parent history")
     if not deferred_source(source, source_run(source.commit)):
-        raise ValueError("Recovery source lacks completed main tests or a verified deferral")
+        raise ValueError("Recovery source lacks completed main tests or a verified unbuilt release")
     return source
 
 
@@ -164,18 +193,23 @@ def ready_source(commits, records):
         if commit in FAILED_RELEASE_RUNS or merged_pull_request(commit) is None:
             continue
         run = source_run(commit)
-        if run is None or run.get("status") != "completed" or run.get("conclusion") != "success":
-            report(f"Recovery held at {commit}: {describe_run(run)}. A successful source run is required.")
+        if run is None or run.get("status") != "completed":
+            report(f"Recovery held at {commit}: {describe_run(run)}. A completed source run is required.")
             return None
         source = Source(commit, run["id"], run["run_attempt"])
         if not deferred_source(source, run):
-            report(f"Recovery held at {commit}: {describe_run(run)}. No successful deferral with passing checks.")
+            report(f"Recovery held at {commit}: {describe_run(run)}. No verified unbuilt release with passing checks.")
             return None
         prior = pending_predecessor(REPOSITORY, commit, records, commits[commits.index(commit) + 1:],
                                     merged_pull_request)
         if prior is not None:
             report(f"Recovery held for {commit} by predecessor {prior}: {describe_run(source_run(prior))}.")
             return None
+        if source == VERSION_FAILURE_SOURCE:
+            if any((identity := release_build(record)) and identity.commit == commit for record in records):
+                raise ValueError("The known version failure unexpectedly already has a release record")
+            version = select_version(records, commit)
+            verify_tag(REPOSITORY, f"v{version}", commit)
         return source, run
     return None
 

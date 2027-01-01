@@ -64,6 +64,116 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "source_run", return_value=run(NEXT, 22, attempt=2))):
             self.assertFalse(recovery.deferred_source(source, origin))
 
+    def test_original_version_error_recovers_only_with_exact_unbuilt_green_source(self):
+        source = recovery.VERSION_FAILURE_SOURCE
+        origin = run(source.commit, source.run_id, conclusion="failure")
+        jobs = source_jobs(waiting=False)
+        for job in jobs.values():
+            job["run_attempt"] = 1
+        jobs["release-version"].update(id=recovery.VERSION_FAILURE_JOB, conclusion="failure")
+        jobs["release-version"]["steps"].append(dict(name=recovery.ALLOCATE_STEP, conclusion="failure"))
+        jobs["tests (ubuntu-latest)"]["steps"].append(
+            dict(name="Run xvfb-run -a python release/check_console.py", conclusion="success"))
+        jobs["tests (windows-2025)"]["steps"].append(
+            dict(name="Run python release/check_console.py", conclusion="success"))
+
+        for overrides, artifacts, expected in (
+            ({}, [], True),
+            ({"release-version": dict(jobs["release-version"], id=123)}, [], False),
+            ({"release-version": dict(jobs["release-version"], run_attempt=2)}, [], False),
+            ({"release-version": dict(jobs["release-version"], steps=[])}, [], False),
+            ({"tests (windows-2025)": dict(jobs["tests (windows-2025)"], steps=[])}, [], False),
+            ({"tests (ubuntu-latest)": dict(jobs["tests (ubuntu-latest)"], conclusion="failure")}, [], False),
+            ({"windows-zip": dict(jobs["windows-zip"], conclusion="success")}, [], False),
+            ({"publish": dict(jobs["publish"], conclusion="success")}, [], False),
+            ({}, [{"id": 10}], False),
+        ):
+            with (self.subTest(overrides=overrides, artifacts=artifacts),
+                  patch.object(recovery, "completed_jobs", return_value=jobs | overrides),
+                  patch.object(recovery, "action_rows", return_value=artifacts),
+                  patch.object(recovery, "source_run", return_value=origin)):
+                self.assertIs(recovery.deferred_source(source, origin), expected)
+                self.assertFalse(recovery.deferred_source(source, dict(origin, run_attempt=2)))
+                self.assertFalse(recovery.deferred_source(recovery.Source(NEXT, 22, 1),
+                                                          run(NEXT, 22, conclusion="failure")))
+
+        predecessor = "fc0dcc16b4ab9ce8adc1491612b4ae7f0c4f9170"
+        published = "dd0caddb793dca512e2858e70b771f04e0ee7258"
+        earlier = recovery.Source(predecessor, 53139134287, 1)
+        anchor = record(ALPHA + "7", published, short=True)
+        chain = [LAST, source.commit, predecessor, published]
+        with (patch.object(recovery, "merged_pull_request", side_effect={source.commit: 51, predecessor: 50}.get),
+              patch.object(recovery, "source_run", side_effect={source.commit: origin,
+                  predecessor: run(predecessor, earlier.run_id)}.get),
+              patch.object(recovery, "completed_jobs", side_effect=lambda rid, _sha:
+                  jobs if rid == source.run_id else source_jobs()),
+              patch.object(recovery, "action_rows", return_value=[]),
+              patch.object(publisher, "remote_tag_refs",
+                           return_value={"refs/tags/v5.0.0-alpha.7": published,
+                                         "refs/tags/v5.0.0-alpha.8": predecessor}),
+              patch.object(publisher, "verify_tag") as prior_tag,
+              patch.object(recovery, "verify_tag") as candidate_tag):
+            self.assertEqual(recovery.ready_source(chain, [anchor])[0], earlier)
+            candidate_tag.assert_not_called()
+            prior_tag.assert_called_with(REPOSITORY, "v5.0.0-alpha.7", published, required=True)
+            public_predecessor = record(ALPHA + "8", predecessor, short=True)
+            self.assertEqual(recovery.ready_source(chain, [anchor, public_predecessor])[0], source)
+            candidate_tag.assert_called_once_with(REPOSITORY, "v5.0.0-alpha.9", source.commit)
+            with self.assertRaisesRegex(ValueError, "already has a release record"):
+                recovery.ready_source(chain, [anchor, public_predecessor,
+                                               record(ALPHA + "9", source.commit, draft=True, short=True)])
+
+    def test_exact_existing_tags_do_not_replace_public_release_order(self):
+        alpha7_commit = "dd0caddb793dca512e2858e70b771f04e0ee7258"
+        sooner = recovery.Source("fc0dcc16b4ab9ce8adc1491612b4ae7f0c4f9170", 53139134287, 1)
+        later = recovery.VERSION_FAILURE_SOURCE
+        chain = [LAST, later.commit, sooner.commit, alpha7_commit]
+        refs = {"refs/tags/v5.0.0-alpha.7": alpha7_commit,
+                "refs/tags/v5.0.0-alpha.8": sooner.commit,
+                "refs/tags/v5.0.0-alpha.9": later.commit}
+        anchor = dict(record(ALPHA + "7", alpha7_commit, short=True), target_commitish="main")
+        predecessor = dict(record(ALPHA + "8", sooner.commit, short=True),
+                           target_commitish="main", published_at=NOW)
+        numbers = {sooner.commit: 50, later.commit: 51}
+        upstream = {sooner.commit: run(sooner.commit, sooner.run_id),
+                    later.commit: run(later.commit, later.run_id, conclusion="failure")}
+
+        def allocate(candidate, records):
+            with (patch.dict(os.environ, **MAIN_ENV, GITHUB_EVENT_NAME="repository_dispatch",
+                             MERGED_PULL_REQUEST=str(numbers[candidate.commit])),
+                  patch.object(publisher, "require_release_source"),
+                  patch.object(publisher, "git", return_value=LAST),
+                  patch.object(publisher, "first_parent_ancestors",
+                               return_value=chain[chain.index(candidate.commit) + 1:]),
+                  patch.object(publisher, "release_records", return_value=records)):
+                return publisher.allocate_version(REPOSITORY, candidate.commit)
+
+        with (patch.object(recovery, "merged_pull_request", side_effect=numbers.get),
+              patch.object(publisher, "merged_pull_request", side_effect=numbers.get),
+              patch.object(recovery, "source_run", side_effect=upstream.get),
+              patch.object(recovery, "deferred_source", return_value=True),
+              patch.object(publisher, "remote_tag_refs", return_value=refs),
+              patch.object(publisher, "is_commit_object", return_value=True)):
+            before = publisher.bind_release_targets(REPOSITORY, [anchor])
+            self.assertFalse(recovery.published_anchor(sooner.commit, chain, before))
+            self.assertEqual(recovery.ready_source(chain, before)[0], sooner)
+            self.assertEqual(allocate(sooner, before), ALPHA + "8")
+            with self.assertRaisesRegex(publisher.PublicationDeferred, sooner.commit):
+                allocate(later, before)
+            refs["refs/tags/v5.0.0-alpha.8"] = NEXT
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                allocate(sooner, before)
+            refs["refs/tags/v5.0.0-alpha.8"] = sooner.commit
+            after = publisher.bind_release_targets(REPOSITORY, [anchor, predecessor])
+            self.assertTrue(recovery.published_anchor(sooner.commit, chain, after))
+            self.assertEqual(recovery.ready_source(chain, after)[0], later)
+            self.assertEqual(allocate(later, after), ALPHA + "9")
+            refs["refs/tags/v5.0.0-alpha.9"] = NEXT
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                recovery.ready_source(chain, after)
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                allocate(later, after)
+
     def test_dispatch_refuses_untrusted_sender_branch_and_original_run(self):
         trusted = {"action": recovery.EVENT, "repository": {"full_name": REPOSITORY},
                    "sender": {"login": "github-actions[bot]", "type": "Bot"},
@@ -333,11 +443,34 @@ class RecoveryTests(unittest.TestCase):
                 api.assert_not_called()
                 dispatch.assert_not_called()
 
+    def test_recovery_allocates_the_old_candidate_from_the_current_trusted_checkout(self):
+        source = recovery.VERSION_FAILURE_SOURCE
+        prior = "fc0dcc16b4ab9ce8adc1491612b4ae7f0c4f9170"
+        history = [record(ALPHA + "8", prior, short=True)]
+        env = dict(MAIN_ENV, GITHUB_EVENT_NAME="repository_dispatch", MERGED_PULL_REQUEST="51")
+        with (patch.dict(os.environ, **env),
+              patch.object(recovery, "require_resume_source", return_value=source) as proof,
+              patch.object(publisher, "git", side_effect=[LAST, f"{source.commit}\n{prior}"]),
+              patch.object(publisher, "merged_pull_request", return_value=51),
+              patch.object(publisher, "release_records", return_value=history),
+              patch.object(publisher, "remote_tag_refs", return_value={"refs/tags/v5.0.0-alpha.8": prior}),
+              patch.object(publisher, "verify_tag") as verify):
+            self.assertEqual(publisher.allocate_version(REPOSITORY, source.commit), ALPHA + "9")
+            proof.assert_called_once_with(source.commit)
+            verify.assert_called_with(REPOSITORY, "v5.0.0-alpha.9", source.commit)
+        with (patch.dict(os.environ, **env),
+              patch.object(recovery, "require_resume_source", return_value=source),
+              patch.object(publisher, "git", return_value=source.commit),
+              patch.object(publisher, "release_records") as history):
+            with self.assertRaisesRegex(ValueError, "upstream main checkout"):
+                publisher.allocate_version(REPOSITORY, source.commit)
+            history.assert_not_called()
+
     def test_published_recovery_never_allocates_or_builds_again(self):
         history = [record(ALPHA + "3", NEXT, short=True)]
-        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch", MERGED_PULL_REQUEST="45"),
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch", MERGED_PULL_REQUEST="45", GITHUB_SHA=LAST),
               patch.object(recovery, "require_resume_source"),
-              patch.object(publisher, "git", return_value=NEXT),
+              patch.object(publisher, "git", return_value=LAST),
               patch.object(publisher, "merged_pull_request", return_value=45),
               patch.object(publisher, "release_records", return_value=history),
               patch.object(publisher, "select_version") as allocate):
