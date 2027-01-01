@@ -14,6 +14,7 @@ import publish_windows as publisher
 import resume_windows as recovery
 
 LAST = "c" * 40
+FINAL = "d" * 40
 REPOSITORY = recovery.REPOSITORY
 NOW = "2027-01-01T09:00:00Z"
 MAIN_ENV = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=REPOSITORY, GITHUB_SHA=LAST,
@@ -23,6 +24,7 @@ MAIN_ENV = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=REPOSITORY, GITH
 def run(commit, run_id, *, event="push", status="completed", conclusion="success", attempt=1):
     return dict(head_sha=commit, id=run_id, path=recovery.WORKFLOW, status=status, conclusion=conclusion,
                 run_attempt=attempt, head_branch="main", event=event, created_at=NOW,
+                actor={"login": "github-actions[bot]" if event == "repository_dispatch" else "developer"},
                 repository={"full_name": REPOSITORY}, head_repository={"full_name": REPOSITORY})
 
 
@@ -97,33 +99,66 @@ class RecoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unconfirmed upstream"):
                     recovery.source_run(NEXT)
 
-    def test_neighboring_completions_recheck_after_late_tests_and_dedupe_attempts(self):
-        chain = [LAST, NEXT, NEW, ANCHOR]
+    def test_neighboring_recoveries_signal_in_order_after_publication_and_late_source_tests(self):
+        chain = [FINAL, LAST, NEXT, NEW, ANCHOR]
         history = [record(ALPHA + "1", ANCHOR)]  # historical long tag
         upstream = {
             NEW: run(NEW, 11, status="in_progress", conclusion=None),
             NEXT: run(NEXT, 22, status="in_progress", conclusion=None),
             LAST: run(LAST, 33),
+            FINAL: run(FINAL, 44),
         }
         event = dict(action="completed", repository={"full_name": REPOSITORY},
                      workflow_run=run(ANCHOR, 10))
-        requested = []
+        requested, signals, restorations = [], [], {}
 
         def tag_refs(_repo, *_names):
             return {f"refs/tags/{item['tag_name']}": item["target_commitish"] for item in history}
 
-        def dispatch(*_, **kwargs):
-            payload = json.loads(kwargs["input"])["client_payload"]
-            requested.append(recovery.Source(**payload))
+        def dispatch(event_type, **payload):
+            if event_type == recovery.RECHECK_EVENT:
+                signals.append(payload)
+            else:
+                self.assertEqual(event_type, recovery.EVENT)
+                source = recovery.Source(**payload)
+                requested.append(source)
+                run_id = 60 + len(requested)
+                restorations[run_id] = dict(run(FINAL, run_id, event="repository_dispatch", status="in_progress",
+                                                conclusion=None), display_title=source.title)
 
         def dispatch_list(source, _since):
-            return [dict(run(LAST, index + 60, event="repository_dispatch", status="in_progress"),
-                         display_title=item.title)
-                    for index, item in enumerate(requested) if source == item]
+            return [row for row in restorations.values() if row["display_title"] == source.title]
 
-        with (patch.dict(os.environ, **MAIN_ENV), patch.object(recovery, "main_event", return_value=event),
-              patch.object(recovery, "action_read", side_effect=lambda _: event["workflow_run"]),
-              patch.object(recovery, "git", return_value=LAST) as git,
+        def publication(run_id, source, version):
+            history.append(dict(record(version, source.commit, short=True), published_at=NOW))
+            with (patch.dict(os.environ, GITHUB_RUN_ID=str(run_id), GITHUB_RUN_ATTEMPT="1"),
+                  patch.object(recovery, "require_resume_source", return_value=source)):
+                recovery.signal_publication()
+
+        def readback(url):
+            run_id = int(url.rsplit("/", 1)[1])
+            return restorations.get(run_id, event["workflow_run"])
+
+        def publish_job(url, key):
+            run_id = int(url.split("/runs/")[1].split("/")[0])
+            self.assertTrue(url.endswith("/attempts/1/jobs?per_page=100"))
+            self.assertEqual(key, "jobs")
+            return [dict(name="publish", run_id=run_id, run_attempt=1, head_sha=FINAL,
+                         status="completed", conclusion="success")]
+
+        def deliver_signal(signal):
+            with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch",
+                             GITHUB_WORKFLOW_REF=f"{REPOSITORY}/{recovery.RECHECK_WORKFLOW}@refs/heads/main"),
+                  patch.object(recovery, "main_event", return_value=dict(
+                      action=recovery.RECHECK_EVENT, sender={"login": "github-actions[bot]", "type": "Bot"},
+                      client_payload=signal)),
+                  patch.object(recovery, "action_rows", side_effect=publish_job)):
+                recovery.reconcile()
+
+        with (patch.dict(os.environ, **MAIN_ENV, GITHUB_EVENT_NAME="workflow_run"),
+              patch.object(recovery, "main_event", return_value=event),
+              patch.object(recovery, "action_read", side_effect=readback),
+              patch.object(recovery, "trusted_main_commits", return_value=chain),
               patch.object(recovery, "merged_pull_request", return_value=45),
               patch.object(publisher, "merged_pull_request", return_value=45),
               patch.object(recovery, "source_run", side_effect=upstream.get),
@@ -131,9 +166,8 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "release_records", side_effect=lambda _: history.copy()),
               patch.object(publisher, "remote_tag_refs", side_effect=tag_refs),
               patch.object(recovery, "matching_dispatches", side_effect=dispatch_list),
-              patch.object(recovery.subprocess, "run", side_effect=dispatch)):
-            git.side_effect = lambda *args: LAST if args[0] == "rev-parse" else "\n".join(chain)
-
+              patch.object(recovery, "accepted_receipt", return_value=False),
+              patch.object(recovery, "dispatch", side_effect=dispatch)):
             recovery.reconcile()  # NEW is still running, even though LAST's checks finished.
             upstream[NEW] = run(NEW, 11, conclusion="failure")
             event["workflow_run"] = upstream[NEW]
@@ -145,21 +179,130 @@ class RecoveryTests(unittest.TestCase):
             recovery.reconcile()  # Repeat delivery of the same completion.
             self.assertEqual(requested, [recovery.Source(NEW, 11, 2)])
 
-            history.append(record(ALPHA + "2", NEW, short=True))
-            event["workflow_run"] = run(LAST, 61, event="repository_dispatch")
-            recovery.reconcile()  # NEXT's source tests are late.
+            publication(61, requested[0], ALPHA + "2")
+            self.assertEqual(signals, [])  # NEXT's source tests are late.
             self.assertEqual(len(requested), 1)
             upstream[NEXT] = run(NEXT, 22)
+            # The real push completion is independent of the recovery notifier.
             event["workflow_run"] = upstream[NEXT]
             recovery.reconcile()
             self.assertEqual(requested[-1], recovery.Source(NEXT, 22, 1))
 
-            history.append(record(ALPHA + "3", NEXT, short=True))
-            event["workflow_run"] = run(LAST, 62, event="repository_dispatch")
-            recovery.reconcile()
-            recovery.reconcile()
+            # Repeat the delayed wake with another eligible neighbor already waiting.
+            publication(62, requested[1], ALPHA + "3")
+            self.assertEqual(len(signals), 1)
+            deliver_signal(signals[0])
+            deliver_signal(signals[0])
             self.assertEqual(requested, [recovery.Source(NEW, 11, 2), recovery.Source(NEXT, 22, 1),
                                          recovery.Source(LAST, 33, 1)])
+            publication(63, requested[2], ALPHA + "4")
+            self.assertEqual(len(signals), 2)
+            deliver_signal(signals[1])
+            self.assertEqual(requested[-1], recovery.Source(FINAL, 44, 1))
+            publication(64, requested[3], ALPHA + "5")
+            self.assertEqual(len(signals), 2)  # Empty queue does not emit a wake.
+            deliver_signal(signals[0])  # Stale signal cannot build a second copy.
+            self.assertEqual(len(requested), 4)
+
+    def test_failed_or_unknown_publish_and_untrusted_recheck_cannot_wake_the_queue(self):
+        source = recovery.Source(NEXT, 22, 1)
+        payload = dict(commit=NEXT, run_id=22, attempt=1, recovery_run_id=58, recovery_attempt=1)
+        trusted = dict(run(LAST, 58, event="repository_dispatch"), display_title=source.title)
+        job = dict(name="publish", run_id=58, run_attempt=1, head_sha=LAST,
+                   status="completed", conclusion="success")
+        for current, jobs in (
+            (dict(trusted, conclusion="failure"), [job]),
+            (dict(trusted, status="queued", conclusion=None), [job]),
+            (trusted, []),
+            (trusted, [dict(job, run_attempt=2)]),
+            (trusted, [dict(job, conclusion="failure")]),
+            (trusted, [dict(job, conclusion="skipped")]),
+        ):
+            with (self.subTest(current=current, jobs=jobs),
+                  patch.object(recovery, "action_read", return_value=current),
+                  patch.object(recovery, "action_rows", return_value=jobs)):
+                self.assertIsNone(recovery.successful_recovery_signal(payload))
+
+        event = dict(action=recovery.RECHECK_EVENT, sender={"login": "outside", "type": "User"},
+                     client_payload=payload)
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "main_event", return_value=event),
+              patch.object(recovery, "action_read") as api, patch.object(recovery, "dispatch") as dispatch):
+            with self.assertRaisesRegex(ValueError, "Untrusted release recovery dispatch"):
+                recovery.reconcile()
+            api.assert_not_called()
+            dispatch.assert_not_called()
+
+    def test_unpublished_or_unverified_tag_cannot_send_or_receive_wake(self):
+        source = recovery.Source(NEXT, 22, 1)
+        public = dict(record(ALPHA + "2", NEXT, short=True), published_at=NOW)
+        for records, tag_error in (([], None), ([dict(public, draft=True)], None),
+                                   ([public], ValueError("wrong release tag"))):
+            with (self.subTest(records=records, tag_error=tag_error),
+                  patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
+                  patch.object(recovery, "require_resume_source", return_value=source),
+                  patch.object(recovery, "publication_history", return_value=records),
+                  patch.object(recovery, "verify_tag", side_effect=tag_error),
+                  patch.object(recovery, "dispatch") as dispatch):
+                with self.assertRaises(ValueError):
+                    recovery.signal_publication()
+                dispatch.assert_not_called()
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "bot_dispatch"),
+              patch.object(recovery, "successful_recovery_signal", return_value=NEXT),
+              patch.object(recovery, "trusted_main_commits", return_value=[LAST, ANCHOR]),
+              patch.object(recovery, "publication_history", return_value=[public]),
+              patch.object(recovery, "ready_source") as ready):
+            recovery.reconcile()
+            ready.assert_not_called()
+
+    def test_accepted_dispatch_can_appear_late_without_posting_again(self):
+        source = recovery.Source(NEXT, 22, 1)
+        origin = run(NEXT, 22)
+        accepted = dict(run(LAST, 58, event="repository_dispatch", status="in_progress"), display_title=source.title)
+        with (TemporaryDirectory() as folder,
+              patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run", GITHUB_RUN_ID="59",
+                         RUNNER_TEMP=folder, GITHUB_OUTPUT=str(Path(folder) / "outputs")),
+              patch.object(recovery, "push_completion", return_value=True),
+              patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
+              patch.object(recovery, "publication_history", return_value=[]),
+              patch.object(recovery, "ready_source", return_value=(source, origin)),
+              patch.object(recovery, "matching_dispatches", return_value=[]) as listed,
+              patch.object(recovery, "accepted_receipt", side_effect=[False, True]) as receipt,
+              patch.object(recovery.time, "sleep"),
+              patch.object(recovery, "dispatch") as dispatch):
+            recovery.reconcile()
+            name = f"resume-accepted-{NEXT}-22-1-0"
+            self.assertEqual((Path(folder) / "outputs").read_text(), f"receipt={name}\n")
+            self.assertEqual(json.loads((Path(folder) / "console-release-dispatch.json").read_bytes()),
+                             dict(commit=NEXT, run_id=22, attempt=1, recheck_run_id="59", prior_runs=[]))
+            recovery.reconcile()  # Another event arrives before the run is indexed.
+            listed.return_value = [accepted]
+            recovery.reconcile()
+            dispatch.assert_called_once_with(recovery.EVENT, commit=NEXT, run_id=22, attempt=1)
+            self.assertEqual([entry.args for entry in receipt.call_args_list], [(name,), (name,)])
+
+    def test_only_a_trusted_main_recheck_can_supply_an_acceptance_receipt(self):
+        name = f"resume-accepted-{NEXT}-22-1-0"
+        artifact = dict(name=name, expired=False, workflow_run=dict(id=59, head_branch="main", head_sha=LAST))
+        recheck = dict(run(LAST, 59, event="workflow_run"), path=recovery.RECHECK_WORKFLOW)
+        for record, expected in ((recheck, True), (dict(recheck, event="pull_request"), False),
+                                 (dict(recheck, head_repository={"full_name": "fork/Console"}), False)):
+            with (self.subTest(record=record),
+                  patch.object(recovery, "action_rows", return_value=[artifact]),
+                  patch.object(recovery, "action_read", return_value=record)):
+                self.assertIs(recovery.accepted_receipt(name), expected)
+
+    def test_recheck_uses_current_upstream_main_and_rejects_a_displaced_checkout(self):
+        with (patch.dict(os.environ, GITHUB_SHA=NEXT),
+              patch.object(recovery, "git", side_effect=[NEXT, "", f"{LAST}\n{NEXT}\n{ANCHOR}"]) as git):
+            self.assertEqual(recovery.trusted_main_commits(), [LAST, NEXT, ANCHOR])
+            git.assert_any_call("fetch", "--no-tags", f"https://github.com/{REPOSITORY}.git", "refs/heads/main")
+            git.assert_any_call("rev-list", "--first-parent", "FETCH_HEAD")
+        with (patch.dict(os.environ, GITHUB_SHA=NEXT),
+              patch.object(recovery, "git", side_effect=[NEXT, "", f"{LAST}\n{ANCHOR}"])):
+            with self.assertRaisesRegex(ValueError, "outside current upstream main"):
+                recovery.trusted_main_commits()
 
     def test_failed_cancelled_or_unknown_resume_does_not_loop(self):
         source = recovery.Source(NEXT, 22, 1)
@@ -173,7 +316,7 @@ class RecoveryTests(unittest.TestCase):
                   patch.object(recovery, "source_run", return_value=run(NEXT, 22)),
                   patch.object(recovery, "matching_dispatches", return_value=rows),
                   patch.object(recovery, "completed_jobs", return_value=source_jobs(waiting=waiting))):
-                self.assertIs(recovery.dispatched(source, NOW), expected)
+                self.assertIs(recovery.consumes_dispatch(rows[0]), expected)
                 self.assertIs(recovery.duplicate_recovery(source, 59), expected)
                 self.assertFalse(recovery.duplicate_recovery(source, 58))
 
@@ -181,7 +324,8 @@ class RecoveryTests(unittest.TestCase):
         for signal in (run(NEXT, 22, event="pull_request"),
                        dict(run(NEXT, 22), head_repository={"full_name": "fork/Console"})):
             event = dict(action="completed", workflow_run=signal)
-            with (self.subTest(signal=signal), patch.object(recovery, "main_event", return_value=event),
+            with (self.subTest(signal=signal), patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run"),
+                  patch.object(recovery, "main_event", return_value=event),
                   patch.object(recovery, "action_read") as api,
                   patch.object(recovery.subprocess, "run") as dispatch):
                 with self.assertRaisesRegex(ValueError, "Untrusted workflow completion"):

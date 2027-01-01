@@ -225,3 +225,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
           CONSOLE_VERSION: ${{ needs.release-version.outputs.version }}
+
+  signal-recheck:
+    needs: publish
+    if: github.event_name == 'repository_dispatch' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # A resumed candidate may predate the signal code. Run it from trusted main.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 release/resume_windows.py --signal-published
+        env:
+          GH_TOKEN: ${{ github.token }}
