@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from console.build_info import BuildInfo, version_series
 from tests.integration.test_release_version import ALPHA, ANCHOR, NEW, NEXT, record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
@@ -19,6 +20,22 @@ REPOSITORY = recovery.REPOSITORY
 NOW = "2027-01-01T09:00:00Z"
 MAIN_ENV = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=REPOSITORY, GITHUB_SHA=LAST,
                 GITHUB_WORKFLOW_REF=f"{REPOSITORY}/{recovery.WORKFLOW}@refs/heads/main")
+
+
+def recovery_build(commit, version, *, seed):
+    if version_series(version) != version_series(seed):
+        raise ValueError("Unexpected candidate version series")
+    return BuildInfo(version, "2027-01-01", commit)
+
+
+def public_candidate(version, commit):
+    info = recovery_build(commit, version, seed=version)
+    assets = {info.archive(component): {"bytes": 200, "sha256": "a" * 64}
+              for component in ("Console", "Training")}
+    return dict(record(version, commit, short=True), id=123, published_at=NOW, name=info.release_title,
+                assets=[dict(name=name, size=asset["bytes"], digest=f"sha256:{asset['sha256']}", state="uploaded")
+                        for name, asset in assets.items()],
+                body="\n".join([publisher.console_download(REPOSITORY, info), *publisher.release_evidence(info, assets)]))
 
 
 def run(commit, run_id, *, event="push", status="completed", conclusion="success", attempt=1):
@@ -57,8 +74,9 @@ class RecoveryTests(unittest.TestCase):
         throttled = publisher.ReleaseRequestError(
             "Evidence read", "HTTP 403", status=403, transient=True, retry_after=9)
         denied = publisher.ReleaseRequestError("Evidence read", "HTTP 403", status=403)
+        unclear = publisher.ReleaseRequestError("Evidence read", "HTTP 403", status=403, transient=True)
         slow = publisher.ReleaseRequestError(
-            "Evidence read", "HTTP 429", status=429, transient=True, retry_after=120)
+            "Evidence read", "HTTP 429", status=429, transient=True, retry_after=121)
         with (patch.object(recovery, "release_request", side_effect=[throttled, {"id": 53153667942}]) as request,
               patch.object(recovery.time, "sleep") as sleep):
             self.assertEqual(recovery.action_read(url), {"id": 53153667942})
@@ -66,7 +84,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(all(call.args[1] == url and call.kwargs == {"authenticated": False}
                                 for call in request.call_args_list))
             sleep.assert_called_once_with(9)
-        for failure in (denied, slow):
+        for failure in (denied, unclear, slow):
             with (self.subTest(failure=failure), patch.object(recovery, "release_request", side_effect=failure) as api,
                   patch.object(recovery.time, "sleep") as sleep):
                 with self.assertRaises(publisher.ReleaseRequestError) as error:
@@ -78,6 +96,120 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Untrusted upstream"):
                 recovery.action_read(url.replace(REPOSITORY, "different/Repository"))
             api.assert_not_called()
+
+    def test_known_throttle_can_wait_past_the_old_limit_without_exceeding_total_budget(self):
+        url = f"{recovery.ACTIONS}/runs/53155768105"
+        first = publisher.ReleaseRequestError("Evidence read", "HTTP 403", status=403,
+                                             transient=True, retry_after=75)
+        second = publisher.ReleaseRequestError("Evidence read", "HTTP 429", status=429,
+                                              transient=True, retry_after=46)
+        for reply in ({"id": 53155768105}, second):
+            with (self.subTest(reply=reply),
+                  patch.object(recovery, "release_request", side_effect=[first, reply]) as read,
+                  patch.object(recovery.time, "sleep") as sleep):
+                if reply is second:
+                    with self.assertRaises(publisher.ReleaseRequestError) as error:
+                        recovery.action_read(url)
+                    self.assertIs(error.exception, second)
+                else:
+                    self.assertEqual(recovery.action_read(url), reply)
+                self.assertEqual(read.call_count, 2)
+                sleep.assert_called_once_with(75)
+
+    def test_publish_read_failure_is_recoverable_only_with_the_exact_native_evidence(self):
+        source = recovery.PUBLISH_READ_FAILURE_SOURCE
+        checkout = recovery.PUBLISH_READ_FAILURE_CHECKOUT
+        run_id = recovery.PUBLISH_READ_FAILURE_RUN
+        failed = dict(run(checkout, run_id, event="repository_dispatch", conclusion="failure"),
+                      display_title=source.title)
+        jobs = {name: {"conclusion": state, "steps": []} for name, state in (
+            ("merged-main", "success"), ("tests", "skipped"), ("release-version", "success"),
+            ("windows-zip", "success"), ("publish", "failure"), ("signal-recheck", "skipped"))}
+        jobs["publish"].update(id=recovery.PUBLISH_READ_FAILURE_JOB, steps=[
+            dict(name="Run actions/download-artifact@v4", conclusion="success"),
+            dict(name=recovery.PUBLISH_STEP, conclusion="failure")])
+        jobs["release-version"]["steps"] = [dict(name=recovery.ALLOCATE_STEP, conclusion="success")]
+        jobs["windows-zip"]["steps"] = [dict(name=step, conclusion="success") for step in (
+            "Accept the exact pair on an isolated Windows profile", "Verify the Windows software receipt and ZIPs",
+            "Run actions/upload-artifact@v4")]
+        artifact = dict(id=recovery.PUBLISH_READ_FAILURE_ARTIFACT, expired=False,
+                        digest=recovery.PUBLISH_READ_FAILURE_ARTIFACT_DIGEST,
+                        name=f"offline-windows-{source.commit}-1",
+                        workflow_run=dict(id=run_id, head_branch="main", head_sha=checkout,
+                                          repository_id=1503319384, head_repository_id=1503319384))
+        newer = dict(failed, id=run_id + 1)
+        for updates, historical, native, readback, consumed in (
+            ({}, failed, artifact, failed, False),
+            ({"publish": dict(jobs["publish"], id=9)}, failed, artifact, failed, True),
+            ({"windows-zip": dict(jobs["windows-zip"], steps=[])}, failed, artifact, failed, True),
+            ({}, dict(failed, run_attempt=2), artifact, failed, True),
+            ({}, failed, artifact, dict(failed, run_attempt=2), True),
+            ({}, failed, dict(artifact, digest="sha256:" + "a" * 64), failed, True),
+            ({}, failed, dict(artifact, expired=True), failed, True),
+            ({}, failed, dict(artifact, workflow_run=dict(artifact["workflow_run"], id=9)), failed, True),
+        ):
+            with (self.subTest(updates=updates, history=historical, native=native, readback=readback),
+                  patch.object(recovery, "completed_jobs", return_value=jobs | updates) as read_jobs,
+                  patch.object(recovery, "action_read", side_effect=[native, readback])):
+                self.assertIs(recovery.prior_dispatch_consumes(source, [historical])
+                              if recovery.pinned_publish_read_failure(historical)
+                              else recovery.consumes_dispatch(historical, source), consumed)
+                if not consumed:
+                    read_jobs.assert_called_once_with(run_id, checkout, attempt=1)
+                self.assertTrue(recovery.consumes_dispatch(newer, source))
+                self.assertTrue(recovery.consumes_dispatch(dict(newer, conclusion="success"), source))
+        with self.assertRaisesRegex(ValueError, "Missing the pinned"):
+            recovery.prior_dispatch_consumes(source, [])
+        self.assertFalse(recovery.matches_source(run(source.commit, source.run_id, attempt=2),
+                                                recovery.Source(source.commit, source.run_id, 2)))
+
+    def test_alpha11_once_only_dispatch_and_no_release_or_tag_overlap(self):
+        source = recovery.PUBLISH_READ_FAILURE_SOURCE
+        version = recovery.PUBLISH_READ_FAILURE_VERSION
+        origin = run(source.commit, source.run_id)
+        previous = [dict(run(recovery.PUBLISH_READ_FAILURE_CHECKOUT, recovery.PUBLISH_READ_FAILURE_RUN,
+                             event="repository_dispatch", conclusion="failure"), display_title=source.title)]
+        anchor = record(ALPHA + "10", ANCHOR, short=True)
+        refs = {f"refs/tags/v{ALPHA}10": ANCHOR}
+        chain = [LAST, source.commit, ANCHOR]
+
+        def dispatch_event(event, **arguments):
+            self.assertEqual(event, recovery.EVENT)
+            self.assertEqual(arguments, dict(commit=source.commit, run_id=source.run_id, attempt=1))
+            previous.insert(0, dict(previous[0], id=previous[0]["id"] + 1, status="queued", conclusion=None))
+
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run"),
+              patch.object(recovery, "push_completion", return_value=True),
+              patch.object(recovery, "trusted_main_commits", return_value=chain),
+              patch.object(recovery, "merged_pull_request", return_value=53),
+              patch.object(recovery, "source_run", return_value=origin),
+              patch.object(recovery, "read_source", return_value=origin),
+              patch.object(recovery, "deferred_source", return_value=True),
+              patch.object(recovery, "git", return_value="same tree") as git,
+              patch.object(publisher, "verify_tag"),
+              patch.object(publisher, "remote_tag_refs", return_value=refs),
+              patch.object(recovery, "remote_tag_refs", return_value=refs),
+              patch.object(recovery, "publication_history", return_value=[anchor]),
+              patch.object(recovery, "matching_dispatches", side_effect=lambda *_: list(previous)),
+              patch.object(recovery, "verified_publish_read_failure",
+                           side_effect=recovery.pinned_publish_read_failure),
+              patch.object(recovery, "accepted_receipt", return_value=False),
+              patch.object(recovery, "dispatch", side_effect=dispatch_event) as dispatched):
+            with self.assertRaisesRegex(ValueError, "already has a Release"):
+                recovery.ready_source(chain, [anchor, record(version, source.commit, draft=True, short=True)])
+            for tag, oid in ((f"refs/tags/v{version}", LAST), ("refs/tags/alternate", source.commit)):
+                refs[tag] = oid
+                with self.assertRaisesRegex(ValueError, "already has a tag"):
+                    recovery.ready_source(chain, [anchor])
+                del refs[tag]
+            git.side_effect = ["new tree", "old tree"]
+            with self.assertRaisesRegex(ValueError, "same upstream workflow tree"):
+                recovery.ready_source(chain, [anchor])
+            git.side_effect = None
+            recovery.reconcile()
+            self.assertFalse(recovery.duplicate_recovery(source, previous[0]["id"]))
+            recovery.reconcile()
+            dispatched.assert_called_once()
 
     def test_only_the_recorded_unbuilt_evidence_failure_releases_one_dispatch_slot(self):
         source = recovery.EVIDENCE_FAILURE_SOURCE
@@ -109,7 +241,7 @@ class RecoveryTests(unittest.TestCase):
                   patch.object(recovery, "completed_jobs", return_value=jobs | update),
                   patch.object(recovery, "action_read", return_value=returned),
                   patch.object(recovery, "action_rows", return_value=artifacts),
-                  patch.object(recovery, "source_run", return_value=run(source.commit, source.run_id)),
+                  patch.object(recovery, "read_source", return_value=run(source.commit, source.run_id)),
                   patch.object(recovery, "deferred_source", return_value=original_ok)):
                 self.assertIs(recovery.consumes_dispatch(row, source), consumed)
                 self.assertTrue(recovery.consumes_dispatch(row))
@@ -134,7 +266,7 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "trusted_main_commits", return_value=[LAST, source.commit]),
               patch.object(recovery, "publication_history", return_value=[]),
               patch.object(recovery, "ready_source", return_value=(source, origin)),
-              patch.object(recovery, "source_run", return_value=origin),
+              patch.object(recovery, "read_source", return_value=origin),
               patch.object(recovery, "matching_dispatches", side_effect=lambda *_: list(previous)),
               patch.object(recovery, "verified_evidence_failure", side_effect=lambda _source, row: row == prior),
               patch.object(recovery, "accepted_receipt", return_value=False),
@@ -181,11 +313,27 @@ class RecoveryTests(unittest.TestCase):
             if broken:
                 current[broken]["steps"][0]["conclusion"] = "skipped"
             with (self.subTest(broken=broken), patch.object(recovery, "completed_jobs", return_value=current),
-                  patch.object(recovery, "source_run", return_value=origin)):
+                  patch.object(recovery, "read_source", return_value=origin)):
                 self.assertIs(recovery.deferred_source(source, origin), outcome)
         with (patch.object(recovery, "completed_jobs", return_value=jobs),
-              patch.object(recovery, "source_run", return_value=run(NEXT, 22, attempt=2))):
+              patch.object(recovery, "read_source", return_value=run(NEXT, 22, attempt=2))):
             self.assertFalse(recovery.deferred_source(source, origin))
+
+    def test_dispatched_source_reads_only_its_run_and_attempt_jobs(self):
+        source = recovery.Source(NEXT, 22, 1)
+        origin = run(NEXT, 22)
+        jobs = [dict(job, name=name, run_id=22, head_sha=NEXT, run_attempt=1, status="completed")
+                for name, job in source_jobs().items()]
+        endpoint = f"{recovery.ACTIONS}/runs/22"
+        jobs_endpoint = endpoint + "/attempts/1/jobs?per_page=100"
+        with (patch.dict(os.environ, **MAIN_ENV),
+              patch.object(recovery, "bot_dispatch", return_value=dict(commit=NEXT, run_id=22, attempt=1)),
+              patch.object(recovery, "git", return_value=f"{LAST}\n{NEXT}"),
+              patch.object(recovery, "action_read",
+                           side_effect=[origin, dict(total_count=len(jobs), jobs=jobs), origin]) as read):
+            self.assertEqual(recovery.require_resume_source(), source)
+        self.assertEqual([read_call.args[0] for read_call in read.call_args_list],
+                         [endpoint, jobs_endpoint, endpoint])
 
     def test_original_version_error_recovers_only_with_exact_unbuilt_green_source(self):
         source = recovery.VERSION_FAILURE_SOURCE
@@ -214,7 +362,7 @@ class RecoveryTests(unittest.TestCase):
             with (self.subTest(overrides=overrides, artifacts=artifacts),
                   patch.object(recovery, "completed_jobs", return_value=jobs | overrides),
                   patch.object(recovery, "action_rows", return_value=artifacts),
-                  patch.object(recovery, "source_run", return_value=origin)):
+                  patch.object(recovery, "read_source", return_value=origin)):
                 self.assertIs(recovery.deferred_source(source, origin), expected)
                 self.assertFalse(recovery.deferred_source(source, dict(origin, run_attempt=2)))
                 self.assertFalse(recovery.deferred_source(recovery.Source(NEXT, 22, 1),
@@ -228,7 +376,9 @@ class RecoveryTests(unittest.TestCase):
         with (patch.object(recovery, "merged_pull_request", side_effect={source.commit: 51, predecessor: 50}.get),
               patch.object(recovery, "source_run", side_effect={source.commit: origin,
                   predecessor: run(predecessor, earlier.run_id)}.get),
-              patch.object(recovery, "completed_jobs", side_effect=lambda rid, _sha:
+              patch.object(recovery, "read_source", side_effect=lambda candidate: origin if candidate == source
+                           else run(predecessor, earlier.run_id)),
+              patch.object(recovery, "completed_jobs", side_effect=lambda rid, _sha, **_:
                   jobs if rid == source.run_id else source_jobs()),
               patch.object(recovery, "action_rows", return_value=[]),
               patch.object(publisher, "remote_tag_refs",
@@ -255,8 +405,7 @@ class RecoveryTests(unittest.TestCase):
                 "refs/tags/v5.0.0-alpha.8": sooner.commit,
                 "refs/tags/v5.0.0-alpha.9": later.commit}
         anchor = dict(record(ALPHA + "7", alpha7_commit, short=True), target_commitish="main")
-        predecessor = dict(record(ALPHA + "8", sooner.commit, short=True),
-                           target_commitish="main", published_at=NOW)
+        predecessor = dict(public_candidate(ALPHA + "8", sooner.commit), target_commitish="main")
         numbers = {sooner.commit: 50, later.commit: 51}
         upstream = {sooner.commit: run(sooner.commit, sooner.run_id),
                     later.commit: run(later.commit, later.run_id, conclusion="failure")}
@@ -276,6 +425,7 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "source_run", side_effect=upstream.get),
               patch.object(recovery, "deferred_source", return_value=True),
               patch.object(publisher, "remote_tag_refs", return_value=refs),
+              patch.object(publisher, "candidate_build", side_effect=recovery_build),
               patch.object(publisher, "is_commit_object", return_value=True)):
             before = publisher.bind_release_targets(REPOSITORY, [anchor])
             self.assertFalse(recovery.published_anchor(sooner.commit, chain, before))
@@ -315,7 +465,7 @@ class RecoveryTests(unittest.TestCase):
                       patch.dict(os.environ, **MAIN_ENV, GITHUB_EVENT_NAME="repository_dispatch",
                                  GITHUB_EVENT_PATH=str(path)),
                       patch.object(recovery, "git", return_value="\n".join(chain)),
-                      patch.object(recovery, "source_run", return_value=run(NEXT, 22)),
+                      patch.object(recovery, "read_source", return_value=run(NEXT, 22)),
                       patch.object(recovery, "deferred_source", return_value=True)):
                     if succeeds:
                         self.assertEqual(recovery.require_resume_source(NEXT), recovery.Source(NEXT, 22, 1))
@@ -344,6 +494,11 @@ class RecoveryTests(unittest.TestCase):
         event = dict(action="completed", repository={"full_name": REPOSITORY},
                      workflow_run=run(ANCHOR, 10))
         requested, signals, restorations = [], [], {}
+        read_publish = set()
+        beta = "5.0.0-beta.1"
+
+        def version_seed(commit):
+            return beta if commit == FINAL else ALPHA + "1"
 
         def tag_refs(_repo, *_names):
             return {f"refs/tags/{item['tag_name']}": item["target_commitish"] for item in history}
@@ -363,10 +518,12 @@ class RecoveryTests(unittest.TestCase):
             return [row for row in restorations.values() if row["display_title"] == source.title]
 
         def publication(run_id, source, version):
-            history.append(dict(record(version, source.commit, short=True), published_at=NOW))
+            self.assertEqual(recovery.select_version(history, source.commit, seed=version_seed(source.commit)),
+                             version)
+            history.append(public_candidate(version, source.commit))
             with (patch.dict(os.environ, GITHUB_RUN_ID=str(run_id), GITHUB_RUN_ATTEMPT="1"),
                   patch.object(recovery, "require_resume_source", return_value=source)):
-                recovery.signal_publication()
+                recovery.signal_publication(source)
 
         def readback(url):
             run_id = int(url.rsplit("/", 1)[1])
@@ -376,6 +533,10 @@ class RecoveryTests(unittest.TestCase):
             run_id = int(url.split("/runs/")[1].split("/")[0])
             self.assertTrue(url.endswith("/attempts/1/jobs?per_page=100"))
             self.assertEqual(key, "jobs")
+            if run_id not in read_publish:
+                read_publish.add(run_id)
+                return [dict(name="publish", run_id=run_id, run_attempt=1, head_sha=FINAL,
+                             status="in_progress", conclusion=None)]
             return [dict(name="publish", run_id=run_id, run_attempt=1, head_sha=FINAL,
                          status="completed", conclusion="success")]
 
@@ -395,9 +556,14 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "merged_pull_request", return_value=45),
               patch.object(publisher, "merged_pull_request", return_value=45),
               patch.object(recovery, "source_run", side_effect=upstream.get),
+              patch.object(recovery, "read_source", side_effect=lambda source: upstream.get(source.commit)),
               patch.object(recovery, "completed_jobs", return_value=source_jobs()),
               patch.object(recovery, "release_records", side_effect=lambda _: history.copy()),
               patch.object(publisher, "remote_tag_refs", side_effect=tag_refs),
+              patch.object(publisher, "candidate_version_seed", side_effect=version_seed),
+              patch.object(publisher, "candidate_build", side_effect=recovery_build),
+              patch.object(publisher, "is_commit_object", return_value=True),
+              patch.object(publisher.time, "sleep") as sleep,
               patch.object(recovery, "matching_dispatches", side_effect=dispatch_list),
               patch.object(recovery, "accepted_receipt", return_value=False),
               patch.object(recovery, "dispatch", side_effect=dispatch)):
@@ -432,10 +598,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(len(signals), 2)
             deliver_signal(signals[1])
             self.assertEqual(requested[-1], recovery.Source(FINAL, 44, 1))
-            publication(64, requested[3], ALPHA + "5")
+            publication(64, requested[3], beta)
             self.assertEqual(len(signals), 2)  # Empty queue does not emit a wake.
             deliver_signal(signals[0])  # Stale signal cannot build a second copy.
             self.assertEqual(len(requested), 4)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 2])
 
     def test_failed_or_unknown_publish_and_untrusted_recheck_cannot_wake_the_queue(self):
         source = recovery.Source(NEXT, 22, 1)
@@ -445,16 +612,22 @@ class RecoveryTests(unittest.TestCase):
                    status="completed", conclusion="success")
         for current, jobs in (
             (dict(trusted, conclusion="failure"), [job]),
+            (dict(trusted, conclusion="cancelled"), [job]),
             (dict(trusted, status="queued", conclusion=None), [job]),
             (trusted, []),
             (trusted, [dict(job, run_attempt=2)]),
             (trusted, [dict(job, conclusion="failure")]),
+            (trusted, [dict(job, conclusion="cancelled")]),
             (trusted, [dict(job, conclusion="skipped")]),
         ):
             with (self.subTest(current=current, jobs=jobs),
                   patch.object(recovery, "action_read", return_value=current),
-                  patch.object(recovery, "action_rows", return_value=jobs)):
-                self.assertIsNone(recovery.successful_recovery_signal(payload))
+                  patch.object(recovery, "action_rows", return_value=jobs),
+                  patch.object(recovery.time, "sleep") as sleep,
+                  patch.object(recovery, "read_source") as origin):
+                self.assertIsNone(recovery.successful_recovery_signal(payload, [LAST, NEXT]))
+                sleep.assert_not_called()
+                origin.assert_not_called()
 
         event = dict(action=recovery.RECHECK_EVENT, sender={"login": "outside", "type": "User"},
                      client_payload=payload)
@@ -465,17 +638,59 @@ class RecoveryTests(unittest.TestCase):
                 recovery.reconcile()
             api.assert_not_called()
             dispatch.assert_not_called()
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "bot_dispatch", return_value=None),
+              patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT]),
+              patch.object(recovery, "ready_source") as ready,
+              self.assertRaisesRegex(ValueError, "Invalid publication signal payload")):
+            recovery.reconcile()
+        ready.assert_not_called()
+
+    def test_publish_readback_stops_on_timeout_cancellation_or_wrong_source(self):
+        source = recovery.Source(NEXT, 22, 1)
+        payload = dict(commit=NEXT, run_id=22, attempt=1, recovery_run_id=58, recovery_attempt=1)
+        active = dict(run(LAST, 58, event="repository_dispatch", status="in_progress", conclusion=None),
+                      display_title=source.title)
+        job = dict(name="publish", run_id=58, run_attempt=1, head_sha=LAST, status="in_progress", conclusion=None)
+        success = dict(job, status="completed", conclusion="success")
+        completed = dict(active, status="completed", conclusion="success")
+        for current, job_reads, delays in (
+            ([active] * 4, [[job]] * 4, [2, 5, 10]),
+            ([active, dict(active, status="completed", conclusion="cancelled")], [[job]], [2]),
+            ([completed, completed], [[job], [success]], [2]),
+        ):
+            with (self.subTest(current=current, job_reads=job_reads),
+                  patch.object(recovery, "action_read", side_effect=current),
+                  patch.object(recovery, "action_rows", side_effect=job_reads),
+                  patch.object(recovery.time, "sleep") as sleep,
+                  patch.object(recovery, "read_source", return_value=run(NEXT, 22, attempt=2))):
+                self.assertIsNone(recovery.successful_recovery_signal(payload, [LAST, NEXT]))
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
+        with (patch.object(recovery, "action_read", return_value=active),
+              patch.object(recovery, "action_rows") as jobs,
+              self.assertRaisesRegex(ValueError, "trusted recovery attempt")):
+            recovery.successful_recovery_signal(payload, [NEXT, LAST])
+        jobs.assert_not_called()
+        rejected = publisher.ReleaseRequestError("Evidence read", "HTTP 403", status=403,
+                                                transient=True, retry_after=120)
+        with (patch.object(recovery, "action_read", side_effect=rejected) as evidence,
+              patch.object(recovery.time, "sleep") as sleep,
+              self.assertRaises(publisher.ReleaseRequestError)):
+            recovery.successful_recovery_signal(payload, [LAST, NEXT])
+        evidence.assert_called_once()
+        sleep.assert_not_called()
 
     def test_unpublished_or_unverified_tag_cannot_send_or_receive_wake(self):
         source = recovery.Source(NEXT, 22, 1)
-        public = dict(record(ALPHA + "2", NEXT, short=True), published_at=NOW)
+        public = public_candidate(ALPHA + "2", NEXT)
         for records, tag_error in (([], None), ([dict(public, draft=True)], None),
                                    ([public], ValueError("wrong release tag"))):
             with (self.subTest(records=records, tag_error=tag_error),
                   patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
                   patch.object(recovery, "require_resume_source", return_value=source),
                   patch.object(recovery, "publication_history", return_value=records),
-                  patch.object(recovery, "verify_tag", side_effect=tag_error),
+                  patch.object(publisher, "candidate_build", side_effect=recovery_build),
+                  patch.object(publisher, "remote_tag_refs", side_effect=tag_error),
                   patch.object(recovery, "dispatch") as dispatch):
                 with self.assertRaises(ValueError):
                     recovery.signal_publication()
@@ -488,6 +703,32 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "ready_source") as ready):
             recovery.reconcile()
             ready.assert_not_called()
+
+    def test_recovery_recheck_needs_both_public_zip_digests_and_matching_build_evidence(self):
+        public = public_candidate(ALPHA + "2", NEXT)
+        console, training = public["assets"]
+        for unverified in (
+            dict(public, assets=[console]),
+            dict(public, assets=[console, dict(training, digest=None)]),
+            dict(public, assets=[console, dict(training, state="starter")]),
+            dict(public, assets=[console, dict(training, digest="sha256:" + "c" * 64)]),
+            dict(public, body=""),
+        ):
+            with (self.subTest(unverified=unverified),
+                  patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+                  patch.object(recovery, "bot_dispatch", return_value={}),
+                  patch.object(recovery, "successful_recovery_signal", return_value=NEXT),
+                  patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
+                  patch.object(recovery, "publication_history", return_value=[unverified]),
+                  patch.object(publisher, "candidate_build", side_effect=recovery_build),
+                  patch.object(publisher, "remote_tag_refs", return_value={f"refs/tags/{public['tag_name']}": NEXT}),
+                  patch.object(publisher, "is_commit_object", return_value=True),
+                  patch.object(recovery, "ready_source") as ready,
+                  patch.object(recovery, "dispatch") as dispatch,
+                  self.assertRaises(ValueError)):
+                recovery.reconcile()
+            ready.assert_not_called()
+            dispatch.assert_not_called()
 
     def test_accepted_dispatch_can_appear_late_without_posting_again(self):
         source = recovery.Source(NEXT, 22, 1)
@@ -546,7 +787,7 @@ class RecoveryTests(unittest.TestCase):
         ):
             rows = [run(LAST, 58, event="repository_dispatch", status=status, conclusion=conclusion)]
             with (self.subTest(status=status, conclusion=conclusion, waiting=waiting),
-                  patch.object(recovery, "source_run", return_value=run(NEXT, 22)),
+                  patch.object(recovery, "read_source", return_value=run(NEXT, 22)),
                   patch.object(recovery, "matching_dispatches", return_value=rows),
                   patch.object(recovery, "completed_jobs", return_value=source_jobs(waiting=waiting))):
                 self.assertIs(recovery.consumes_dispatch(rows[0]), expected)
