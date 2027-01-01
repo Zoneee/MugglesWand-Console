@@ -410,6 +410,7 @@ class PublicationTests(unittest.TestCase):
         self.start_patch(patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"))
         self.start_patch(patch.object(release, "require_main_push"))
         self.start_patch(patch.object(release, "merged_pull_request", return_value=1))
+        self.ancestors = self.start_patch(patch.object(release, "first_parent_ancestors", return_value=[]))
         self.start_patch(patch.object(release, "gh", return_value=json.dumps(
             {"status": "ahead", "merge_base_commit": {"sha": self.commit}})))
         self.tag_check = self.start_patch(patch.object(release, "verify_tag"))
@@ -441,6 +442,7 @@ class PublicationTests(unittest.TestCase):
         self.expectations.append(("POST", self.upload_base + "?name=" + name, response))
 
     def publish(self, response):
+        self.discover(self.complete)
         self.expectations.append(("PATCH", self.endpoint, response))
 
     def run_publish(self, assets=None):
@@ -534,6 +536,21 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version changed after the Windows build"):
             self.run_publish()
         self.assertEqual([call.kwargs.get("method", "GET") for call in self.api.call_args_list], ["GET"])
+
+    def test_final_publication_rechecks_a_failed_predecessor_before_any_writes_and_before_patch(self):
+        from release_version import FAILED_RELEASE_RUNS
+
+        older = next(iter(FAILED_RELEASE_RUNS))
+        self.ancestors.return_value = [older]
+        self.discover(self.complete)
+        self.read(self.complete)
+        self.discover(self.complete)
+        with (patch.object(release, "remote_tag_refs", return_value={}),
+              patch.object(release, "failed_main_run", side_effect=[True, False]) as evidence):
+            with self.assertRaisesRegex(ValueError, f"Preceding main release {older}"):
+                self.run_publish()
+        self.assertEqual(evidence.call_count, 2)
+        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in self.api.call_args_list))
 
     def test_discovery_ignores_historical_releases_and_other_builds(self):
         legacy = dict(self.public, tag_name=f"windows-{self.commit}")

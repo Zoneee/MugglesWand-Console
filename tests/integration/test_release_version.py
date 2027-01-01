@@ -9,11 +9,15 @@ from console.build_info import BuildInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import publish_windows as publisher
-from release_version import published_tags, select_version
+from release_version import FAILED_RELEASE_RUNS, published_tags, select_version
 
 DATE = "2026-12-30"
 ALPHA = "5.0.0-alpha."
 NEW, NEXT = "a" * 40, "b" * 40
+PR40 = "ebd88f91693493366592b463cf61f47139279677"
+PR39 = "75b79e8e0d40d697e1da00dca896e9d7f8642cbb"
+PR43 = "2e06cf9d8f67a05741ecb21ca8f4aa8397255831"
+ANCHOR = "07ddb5286b8f9f2e19931ec241ff5ae4c090c4c1"
 
 
 def record(version, commit, *, draft=False):
@@ -113,3 +117,76 @@ class VersionSequenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f"{NEW} is still unpublished"):
                 publisher.allocate_version(publisher.REPOSITORY, NEXT)
         allocate.assert_not_called()
+
+    def test_item_89_chain_waits_for_43_then_39_and_uses_the_public_anchor(self):
+        self.assertEqual(FAILED_RELEASE_RUNS, {
+            PR40: 53104447101, PR39: 53104492445, PR43: 53107644033,
+        })
+        expected_chain = (NEW, PR43, PR39, PR40, ANCHOR)
+        public = record(ALPHA + "1", ANCHOR)
+        with (patch.dict(os.environ, MERGED_PULL_REQUEST="44"),
+              patch.object(publisher, "require_main_push"),
+              patch.object(publisher, "git", side_effect=[NEW, "\n".join(expected_chain)]),
+              patch.object(publisher, "merged_pull_request", return_value=44),
+              patch.object(publisher, "release_records", return_value=[public]),
+              patch.object(publisher, "remote_tag_refs", return_value={public["tag_name"]: ANCHOR}),
+              patch.object(publisher, "failed_main_run", side_effect=[False, True, False, True, True, True]) as check,
+              patch.object(publisher.time, "sleep") as wait,
+              patch.object(publisher, "verify_tag") as verify):
+            self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEW), ALPHA + "2")
+        self.assertEqual([call.args[1] for call in check.call_args_list],
+                         [PR43, PR43, PR39, PR43, PR39, PR40])
+        self.assertEqual(wait.call_count, 2)
+        verify.assert_called_once_with(publisher.REPOSITORY, public["tag_name"], ANCHOR, required=True)
+
+    def test_unlisted_release_draft_and_occupied_tags_never_use_the_exception(self):
+        public = record(ALPHA + "1", ANCHOR)
+        draft = record(ALPHA + "2", PR43, draft=True)
+        older_public = dict(draft, draft=False)
+        tag_cases = (
+            ({}, [public], NEXT, NEXT),
+            ({}, [public, draft], PR43, PR43),
+            ({"refs/tags/alpha-candidate": PR43}, [public], PR43, PR43),
+            ({"refs/tags/" + draft["tag_name"]: NEXT}, [public], PR43, PR43),
+            ({}, [public, older_public], PR43, None),
+        )
+        for refs, records, ancestor, expected in tag_cases:
+            with (self.subTest(refs=refs, records=records, ancestor=ancestor),
+                  patch.object(publisher, "remote_tag_refs", return_value=refs),
+                  patch.object(publisher, "failed_main_run") as check,
+                  patch.object(publisher, "verify_tag") as verify):
+                prior = publisher.pending_predecessor(
+                    publisher.REPOSITORY, NEW, records, [ancestor, ANCHOR], lambda _: True)
+                self.assertEqual(prior, expected)
+                check.assert_not_called()
+                if expected is None:
+                    verify.assert_called_once_with(publisher.REPOSITORY, older_public["tag_name"], PR43, required=True)
+                    self.assertEqual(select_version(records, NEW), ALPHA + "3")
+
+    def test_run_identity_terminal_test_failure_and_no_retry_are_required(self):
+        run_id = 53107644033
+        old_run = dict(id=run_id, head_sha=PR43, head_branch="main", event="push",
+                       status="completed", conclusion="failure", run_attempt=1)
+        run_list = dict(total_count=1, workflow_runs=[old_run])
+        jobs = [
+            dict(name=name, status="completed", conclusion=conclusion, head_sha=PR43, run_id=run_id)
+            for name, conclusion in (("merged-main", "success"), ("tests (ubuntu-latest)", "failure"),
+                                     ("publish", "skipped"), ("tests (windows-2025)", "success"))
+        ]
+        job_list = dict(total_count=len(jobs), jobs=jobs)
+        retry = dict(total_count=1, workflow_runs=[dict(old_run, status="queued", run_attempt=2)])
+        for responses, expected in (
+            ([run_list, job_list, run_list], True),
+            ([retry], False),
+            ([dict(total_count=2, workflow_runs=[old_run, dict(old_run, id=99, status="in_progress")])], False),
+            ([dict(total_count=1, workflow_runs=[dict(old_run, head_sha=PR39)])], False),
+            ([dict(total_count=0, workflow_runs=[])], False),
+            ([run_list, dict(job_list, jobs=[jobs[0], dict(jobs[1], conclusion="success"), *jobs[2:]])], False),
+            ([run_list, dict(job_list, jobs=[*jobs[:2], dict(jobs[2], conclusion="failure"), jobs[3]])], False),
+            ([run_list, dict(job_list, jobs=[*jobs[:3], dict(jobs[3], conclusion=None)])], False),
+            ([run_list, job_list, retry], False),
+        ):
+            with (self.subTest(responses=responses),
+                  patch.object(publisher, "release_request", side_effect=responses) as api):
+                self.assertIs(publisher.failed_main_run(publisher.REPOSITORY, PR43, run_id), expected)
+                self.assertTrue(all(call.kwargs == {"authenticated": False} for call in api.call_args_list))
