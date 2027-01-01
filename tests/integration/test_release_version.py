@@ -20,13 +20,49 @@ PR43 = "2e06cf9d8f67a05741ecb21ca8f4aa8397255831"
 ANCHOR = "07ddb5286b8f9f2e19931ec241ff5ae4c090c4c1"
 
 
-def record(version, commit, *, draft=False):
+def record(version, commit, *, draft=False, short=False):
     info = BuildInfo(version, DATE, commit)
-    return {"tag_name": info.release_tag, "target_commitish": commit,
+    return {"tag_name": info.release_tag if short else info.historical_tag, "target_commitish": commit,
             "prerelease": info.prerelease, "draft": draft}
 
 
 class VersionSequenceTests(unittest.TestCase):
+    def test_mixed_tag_history_allocates_short_alpha_and_stable_revisions(self):
+        for previous, current, following, seed in (
+            (ALPHA + "2", ALPHA + "3", ALPHA + "4", ALPHA + "1"),
+            ("5.0.0", "5.0.1", "5.0.2", "5.0.0"),
+        ):
+            with self.subTest(seed=seed):
+                history = [record(previous, ANCHOR)]
+                self.assertEqual(select_version(history, NEW, seed), current)
+                draft = record(current, NEW, draft=True, short=True)
+                self.assertEqual(select_version([*history, draft], NEW, seed), current)
+                with self.assertRaisesRegex(ValueError, "already assigned"):
+                    select_version([*history, draft], NEXT, seed)
+                public = dict(draft, draft=False)
+                self.assertEqual(select_version([*history, public], NEXT, seed), following)
+                self.assertEqual(select_version([*history, public], ANCHOR, seed), previous)
+                self.assertEqual(published_tags([*history, public]), {
+                    ANCHOR: history[0]["tag_name"], NEW: f"v{current}",
+                })
+                with self.assertRaisesRegex(ValueError, "same short"):
+                    select_version([public, dict(public, target_commitish=NEXT)], NEXT, seed)
+                with self.assertRaisesRegex(ValueError, "full target"):
+                    select_version([dict(public, target_commitish="main")], NEXT, seed)
+
+    def test_short_history_needs_correct_remote_tag_and_drafts_cannot_steal_tags(self):
+        for draft in (False, True):
+            previous = record(ALPHA + "3", ANCHOR, short=True, draft=draft)
+            with (self.subTest(draft=draft),
+                  patch.object(publisher, "remote_tag_refs",
+                               return_value={"refs/tags/" + previous["tag_name"]: NEXT})):
+                with self.assertRaisesRegex(ValueError, "different commit"):
+                    publisher.pending_predecessor(publisher.REPOSITORY, NEW, [previous], [], lambda _: False)
+        with patch.object(publisher, "remote_tag_refs", return_value={}):
+            with self.assertRaisesRegex(ValueError, "missing"):
+                publisher.pending_predecessor(
+                    publisher.REPOSITORY, NEW, [dict(previous, draft=False)], [], lambda _: False)
+
     def test_five_public_alpha_ones_are_preserved_and_different_merges_advance(self):
         history = [record(ALPHA + "1", digit * 40) for digit in "12345"]
         before = [row.copy() for row in history]
@@ -104,7 +140,8 @@ class VersionSequenceTests(unittest.TestCase):
             self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEXT), ALPHA + "3")
         self.assertEqual([call.args[0] for call in merges.call_args_list], [NEXT, direct_push, NEW])
         self.assertEqual(wait.call_count, 2)
-        verify.assert_called_once_with(publisher.REPOSITORY, pending["tag_name"], NEW, required=True)
+        self.assertEqual(verify.call_args_list[0].args, (publisher.REPOSITORY, pending["tag_name"], NEW))
+        verify.assert_called_with(publisher.REPOSITORY, "v" + ALPHA + "3", NEXT)
 
     def test_unpublished_predecessor_times_out_without_allocating(self):
         with (patch.dict(os.environ, MERGED_PULL_REQUEST="24"),
@@ -137,7 +174,8 @@ class VersionSequenceTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in check.call_args_list],
                          [PR43, PR43, PR39, PR43, PR39, PR40])
         self.assertEqual(wait.call_count, 2)
-        verify.assert_called_once_with(publisher.REPOSITORY, public["tag_name"], ANCHOR, required=True)
+        self.assertEqual(verify.call_args_list[0].args, (publisher.REPOSITORY, public["tag_name"], ANCHOR))
+        verify.assert_called_with(publisher.REPOSITORY, "v" + ALPHA + "2", NEW)
 
     def test_unlisted_release_draft_and_occupied_tags_never_use_the_exception(self):
         public = record(ALPHA + "1", ANCHOR)

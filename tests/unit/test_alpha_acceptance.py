@@ -16,7 +16,7 @@ class AlphaAcceptanceTests(unittest.TestCase):
              "environment": {"build": self.commit, "console_version": self.build["version"]}}
             for page in FEEDBACK_PAGES
         ]}
-        self.title = f"魔杖控制中心 · {self.build['build_id']}"
+        self.title = f"MugglesWand Console {self.build['version']}"
         self.report = "魔杖控制中心 · 问题现场\n" + "".join(
             f"\n记录 {page}\n构建 {self.build['build_id']} · 提交 {self.commit}\n"
             for page in FEEDBACK_PAGES
@@ -34,7 +34,7 @@ class AlphaAcceptanceTests(unittest.TestCase):
             self.check()
 
     def test_stale_window_fails_even_if_manifest_and_feedback_agree(self):
-        self.title = "魔杖控制中心 · 5.0.0-alpha.1+20261229.gbbbbbbbbbbbb"
+        self.title = "MugglesWand Console 5.0.0-alpha.1+20261229.gbbbbbbbbbbbb"
         with self.assertRaisesRegex(ValueError, "window title does not match"):
             self.check()
 

@@ -373,7 +373,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     # The test controller imports the extracted client and capture modules.
     # The actual launcher, GUI and CPU worker use their own candidate binaries.
     sys.path.insert(0, str(bundle / "project/3.Software/4.GestureTrainer"))
-    from console.build_info import BUNDLE_MANIFEST, BuildInfo
+    from console.build_info import BUNDLE_MANIFEST, WINDOWS_PLATFORM, BuildInfo
     from console.storage.paths import CONSOLE_SCRIPTS, DATA_ROOT, USER_GUIDE, app_data
     from console.models.model_package import validate_model_package
     from console.training.training_runtime import component_root, prepare_training, selected_asset
@@ -383,7 +383,10 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
 
     user = windows_ui()
     missing_runtime_guide(user, missing_launcher)
-    build = BuildInfo.from_dict(json.loads((bundle / BUNDLE_MANIFEST).read_bytes())["console_build"])
+    manifest = json.loads((bundle / BUNDLE_MANIFEST).read_bytes())
+    build = BuildInfo.from_dict(manifest["console_build"])
+    if manifest["release_tag"] != build.release_tag or manifest["platform"] != WINDOWS_PLATFORM:
+        raise ValueError("The extracted Console tag or platform differs from its build")
     asset = selected_asset(bundle)
     open_offline_manual(USER_GUIDE, browser, report.parent / "manual-browser-profile")
     cache = app_data() / "training"
@@ -401,6 +404,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
     alpha_receipt = os.environ.get("MUGGLESWAND_ALPHA_RECEIPT")
     if alpha_receipt and Path(alpha_receipt).exists():
         raise RuntimeError("The Alpha feedback receipt must start absent")
+    observed_identity = {}
 
     def observe(**conditions):
         def result():
@@ -442,8 +446,13 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
             first = None
             try:
                 first = wait_for("the extracted Console window", observe(page="魔杖总览"))
-                if first["window_title"] != f"魔杖控制中心 · {build.display}":
+                if first["window_title"] != build.release_title:
                     raise RuntimeError("The extracted Console window title differs from its build")
+                click("about")
+                shown = wait_for("the extracted Console About name and short version",
+                                 observe(about_text=build.release_title))
+                observed_identity.update(window_title=shown["window_title"], about_text=shown["about_text"],
+                                         release_tag=manifest["release_tag"], platform=manifest["platform"])
                 if simulation:
                     click("run-alpha-simulation")
                     yield first
@@ -452,6 +461,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                 exported = wait_for("exported runtime log", exported_runtime_log)
                 if exported["console_build"] != build.as_dict():
                     raise RuntimeError("The extracted Console report differs from its build")
+                observed_identity["diagnostic_build"] = exported["console_build"]
                 modules = loaded_gui_modules(shell, first["pid"])
                 check_system_runtime(modules)
                 print(json.dumps({"console_system_modules": modules}), flush=True)
@@ -595,6 +605,7 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
                          "gui_preview", "offline_manual", "model_protocol"), "passed"),
         "model_bundle_sha256": package["model_bundle_sha256"], "protocol_evidence": protocol,
         "trial_finish": trial_finish, "console_build": build.as_dict(),
+        **observed_identity,
     })
 
 

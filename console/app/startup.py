@@ -52,6 +52,18 @@ def _observe_windows_acceptance(app):
                 "library": app.nav_buttons["灯光与光绘"], "trial": app.train_tabs[2]}
     observed_session = None
     read_trial_finish = None
+    about_text = None
+
+    def observe_about():
+        nonlocal about_text
+        for window in app.root.winfo_children():
+            if isinstance(window, tk.Toplevel) and window.title() == "关于魔杖控制中心":
+                try:
+                    text = next(widget for widget in window.winfo_children() if isinstance(widget, tk.Text))
+                    about_text = text.get("1.0", "end-1c")
+                finally:
+                    window.destroy()
+                break
 
     def observe():
         nonlocal observed_session, read_trial_finish
@@ -66,6 +78,9 @@ def _observe_windows_acceptance(app):
                 return
             if name == "export-build-log":
                 app.runtime.export(report.with_name("windows-ci-runtime-log.json"))
+            if name == "about":
+                app.root.after(50, observe_about)
+                app._about()
             if alpha_simulation and name == "run-alpha-simulation" and not simulation_state:
                 from console.app.windows_simulation import start
                 simulation_state["status"] = "starting"
@@ -86,6 +101,7 @@ def _observe_windows_acceptance(app):
         try:
             state = {
                 "pid": os.getpid(), "window_title": app.root.title(),
+                "about_text": about_text,
                 "page": app.page_name.get(), "section": app.train_section.get(),
                 "task": app.background, "status": app.training_note.get(), "cancelled": app.app_cancel.is_set(),
                 "training_ready": app.train_button.instate(["!disabled"]),
