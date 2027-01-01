@@ -487,6 +487,28 @@ def release_evidence(info, assets):
               for name, asset in assets.items())]
 
 
+def verify_public_recovery(repo, record, identity):
+    """Read back the paired ZIP evidence from a successfully published recovery."""
+    phase = "Verify public recovery ZIPs"
+    info = candidate_build(identity.commit, identity.version, seed=candidate_version_seed(identity.commit))
+    names = {info.archive("Console"), info.archive("Training")}
+    assets = {}
+    if not isinstance(record.get("assets"), list):
+        raise ValueError(f"{phase}: missing public assets")
+    for asset in record["assets"]:
+        name = asset.get("name") if isinstance(asset, dict) else None
+        if not isinstance(name, str) or name not in names or name in assets:
+            raise ValueError(f"{phase}: unexpected or duplicate asset")
+        size, digest = asset.get("size"), asset.get("digest")
+        if (type(size) is not int or size < 1 or not isinstance(digest, str)
+                or not digest.startswith("sha256:") or not is_digest(digest.removeprefix("sha256:"))):
+            raise ValueError(f"{phase}: missing size or SHA-256 for {name}")
+        assets[name] = {"bytes": size, "sha256": digest.removeprefix("sha256:")}
+    if assets.keys() != names:
+        raise ValueError(f"{phase}: missing one or more verified Windows ZIPs")
+    verify_record(record, repo, release_id(record, phase), info, assets, phase, draft=False)
+
+
 def console_download(repo, info):
     archive = info.archive("Console")
     return f"[下载 {archive}](https://github.com/{repo}/releases/download/{info.release_tag}/{archive})"
@@ -696,6 +718,14 @@ def publish(repo, info, folder, assets):
     url = release.get("html_url")
     if not isinstance(url, str) or unquote(url) != f"https://github.com/{repo}/releases/tag/{tag}":
         raise ValueError(f"Public release ID {id_} returned an unexpected release URL")
+    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
+        from resume_windows import signal_publication
+
+        # The notify attempt must not change the result of the verified publication.
+        try:
+            signal_publication(commit)
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+            report(f"Public release verified; next release recheck was not confirmed: {error}")
     return release["html_url"]
 
 

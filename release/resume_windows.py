@@ -14,7 +14,7 @@ from urllib.parse import urlencode, urlsplit
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
 from publish_windows import (API, ReleaseRequestError, candidate_version_seed, pending_predecessor, poll_release,
-                             release_records, release_request, report, verify_tag)
+                             release_records, release_request, report, verify_public_recovery, verify_tag)
 from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
@@ -329,17 +329,18 @@ def dispatch(event_type, **payload):
 def published_anchor(commit, commits, records):
     if commit not in commits:
         return False
-    matches = [identity for record in records
+    matches = [(record, identity) for record in records
                if (identity := release_build(record)) and identity.commit == commit
                and not identity.draft and record.get("published_at")]
     if len(matches) != 1:
         return False
-    verify_tag(REPOSITORY, matches[0].tag, commit, required=True)
+    record, identity = matches[0]
+    verify_public_recovery(REPOSITORY, record, identity)
     return True
 
 
-def signal_publication():
-    source = require_resume_source()
+def signal_publication(commit=None):
+    source = require_resume_source(commit)
     commits = trusted_main_commits()
     records = publication_history(source.commit)
     if not published_anchor(source.commit, commits, records):
@@ -351,25 +352,38 @@ def signal_publication():
     report(f"Requested next recheck after verified publication of {source.commit}.")
 
 
-def successful_recovery_signal(payload):
+def successful_recovery_signal(payload, commits):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid publication signal payload")
     source = Source(payload["commit"], payload["run_id"], payload["attempt"])
     run_id, attempt = payload["recovery_run_id"], payload["recovery_attempt"]
     if any(type(value) is not int or value < 1 for value in (run_id, attempt)):
         raise ValueError("Invalid publication signal run or attempt")
-    run = action_read(f"{ACTIONS}/runs/{run_id}")
-    if (not trusted_run(run, "repository_dispatch") or run.get("id") != run_id
-            or run.get("run_attempt") != attempt or run.get("display_title") != source.title
-            or not SHA.fullmatch(run.get("head_sha") or "")
-            or run.get("actor", {}).get("login") != "github-actions[bot]"):
-        raise ValueError("Publication signal does not match a trusted recovery attempt")
-    if (run.get("status"), run.get("conclusion")) not in (("in_progress", None), ("completed", "success")):
-        return None
-    # The notifier can still be running. Read the finished publish job for this exact attempt.
-    url = f"{ACTIONS}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-    jobs = [job for job in action_rows(url, "jobs") if job.get("name") == "publish"]
-    if (len(jobs) == 1 and jobs[0].get("run_id") == run_id and jobs[0].get("run_attempt") == attempt
-            and jobs[0].get("head_sha") == run.get("head_sha")
-            and jobs[0].get("status") == "completed" and jobs[0].get("conclusion") == "success"):
+    def publish_state():
+        run = action_read(f"{ACTIONS}/runs/{run_id}")
+        checkout = run.get("head_sha")
+        if (not trusted_run(run, "repository_dispatch") or run.get("id") != run_id
+                or run.get("run_attempt") != attempt or run.get("display_title") != source.title
+                or checkout not in commits or source.commit not in commits[commits.index(checkout):]
+                or run.get("actor", {}).get("login") != "github-actions[bot]"):
+            raise ValueError("Publication signal does not match a trusted recovery attempt")
+        workflow_state = run.get("status"), run.get("conclusion")
+        if workflow_state not in (("in_progress", None), ("completed", "success")):
+            return "unverified"
+
+        url = f"{ACTIONS}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+        jobs = [job for job in action_rows(url, "jobs") if job.get("name") == "publish"]
+        if (len(jobs) != 1 or jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt
+                or jobs[0].get("head_sha") != checkout):
+            return "unverified"
+        job_state = jobs[0].get("status"), jobs[0].get("conclusion")
+        if job_state == ("in_progress", None):
+            return "pending"
+        return "success" if job_state == ("completed", "success") else "unverified"
+
+    # The publisher can send before its final Actions step and job are marked complete.
+    state = poll_release("Read recovery publish job", publish_state, ready=lambda result: result != "pending")
+    if state == "success" and deferred_source(source, source_run(source.commit)):
         return source.commit
     return None
 
@@ -412,18 +426,20 @@ def accepted_receipt(name):
 
 
 def reconcile():
-    published_commit = None
-    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
+    publication_signal = os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch"
+    if publication_signal:
         payload = bot_dispatch(RECHECK_EVENT, RECHECK_WORKFLOW)
-        published_commit = poll_release(
-            "Read recovery publish job", lambda: successful_recovery_signal(payload), ready=bool)
-        if not published_commit:
-            report("Recheck held: the recovery publish job is unverified.")
-            return
     elif not push_completion():
         return
 
     commits = trusted_main_commits()
+    published_commit = None
+    if publication_signal:
+        published_commit = successful_recovery_signal(payload, commits)
+        if not published_commit:
+            report("Recheck held: the recovery publish job is unverified.")
+            return
+
     records = publication_history(published_commit)
     if published_commit and not published_anchor(published_commit, commits, records):
         report(f"Recheck held: public release for {published_commit} is unverified.")

@@ -25,6 +25,7 @@ import build_windows as build
 import merged_main
 import publish_windows as release
 from publish_windows import release_request
+import resume_windows as recovery
 from smoke_windows import confirmed_trial_finish
 
 BUILD = BuildInfo("5.0.0-alpha.1", "2026-12-29", "a" * 40)
@@ -487,6 +488,57 @@ class PublicationTests(unittest.TestCase):
         self.read(self.complete)
         self.publish(self.public)
         self.read(self.public)
+
+    def test_only_a_verified_recovery_publication_notifies_the_next_recheck(self):
+        for event, eligible in (("push", False), ("repository_dispatch", True)):
+            with (self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event),
+                  patch.object(recovery, "require_resume_source"),
+                  patch.object(recovery, "signal_publication") as signal):
+                self.discover(self.complete)
+                self.read(self.complete)
+                self.publish(self.public)
+                self.read(self.complete, self.public)
+                signal.side_effect = lambda _: self.assertEqual(self.expectations, [])
+                self.assertEqual(self.run_publish(), self.url)
+                if eligible:
+                    signal.assert_called_once_with(self.commit)
+                else:
+                    signal.assert_not_called()
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [2, 2])
+
+    def test_recovery_with_failed_or_unverified_publication_never_notifies(self):
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "require_resume_source"),
+              patch.object(recovery, "signal_publication") as signal):
+            self.discover(self.complete)
+            self.read(self.complete)
+            self.publish(release.ReleaseRequestError("Publish", "HTTP 403", status=403))
+            with self.assertRaisesRegex(ValueError, "HTTP 403"):
+                self.run_publish()
+            signal.assert_not_called()
+
+            self.discover(self.complete)
+            self.read(self.complete)
+            self.publish(self.public)
+            self.read(dict(self.public, assets=[self.records[CONSOLE_ZIP]]))
+            with self.assertRaisesRegex(ValueError, "missing one or more verified Windows ZIPs"):
+                self.run_publish()
+            signal.assert_not_called()
+        self.assertEqual([call.kwargs["method"] for call in self.api.call_args_list
+                          if "method" in call.kwargs], ["PATCH", "PATCH"])
+
+    def test_notification_failure_does_not_retry_or_change_verified_publication(self):
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "require_resume_source"),
+              patch.object(recovery, "signal_publication", side_effect=ValueError("dispatch unavailable")) as signal,
+              patch.object(release, "report") as report):
+            self.discover(self.public)
+            self.read(self.public)
+            self.assertEqual(self.run_publish(), self.url)
+            signal.assert_called_once_with(self.commit)
+            report.assert_called_once_with(
+                "Public release verified; next release recheck was not confirmed: dispatch unavailable")
+        self.assertFalse(any("method" in call.kwargs for call in self.api.call_args_list))
 
     def test_new_release_uses_creation_id_even_if_listing_does_not_show_the_draft(self):
         self.discover()

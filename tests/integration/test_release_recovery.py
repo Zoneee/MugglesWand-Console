@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from console.build_info import BuildInfo, version_series
 from tests.integration.test_release_version import ALPHA, ANCHOR, NEW, NEXT, record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
@@ -19,6 +20,22 @@ REPOSITORY = recovery.REPOSITORY
 NOW = "2027-01-01T09:00:00Z"
 MAIN_ENV = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=REPOSITORY, GITHUB_SHA=LAST,
                 GITHUB_WORKFLOW_REF=f"{REPOSITORY}/{recovery.WORKFLOW}@refs/heads/main")
+
+
+def recovery_build(commit, version, *, seed):
+    if version_series(version) != version_series(seed):
+        raise ValueError("Unexpected candidate version series")
+    return BuildInfo(version, "2027-01-01", commit)
+
+
+def public_candidate(version, commit):
+    info = recovery_build(commit, version, seed=version)
+    assets = {info.archive(component): {"bytes": 200, "sha256": "a" * 64}
+              for component in ("Console", "Training")}
+    return dict(record(version, commit, short=True), id=123, published_at=NOW, name=info.release_title,
+                assets=[dict(name=name, size=asset["bytes"], digest=f"sha256:{asset['sha256']}", state="uploaded")
+                        for name, asset in assets.items()],
+                body="\n".join([publisher.console_download(REPOSITORY, info), *publisher.release_evidence(info, assets)]))
 
 
 def run(commit, run_id, *, event="push", status="completed", conclusion="success", attempt=1):
@@ -255,8 +272,7 @@ class RecoveryTests(unittest.TestCase):
                 "refs/tags/v5.0.0-alpha.8": sooner.commit,
                 "refs/tags/v5.0.0-alpha.9": later.commit}
         anchor = dict(record(ALPHA + "7", alpha7_commit, short=True), target_commitish="main")
-        predecessor = dict(record(ALPHA + "8", sooner.commit, short=True),
-                           target_commitish="main", published_at=NOW)
+        predecessor = dict(public_candidate(ALPHA + "8", sooner.commit), target_commitish="main")
         numbers = {sooner.commit: 50, later.commit: 51}
         upstream = {sooner.commit: run(sooner.commit, sooner.run_id),
                     later.commit: run(later.commit, later.run_id, conclusion="failure")}
@@ -276,6 +292,7 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "source_run", side_effect=upstream.get),
               patch.object(recovery, "deferred_source", return_value=True),
               patch.object(publisher, "remote_tag_refs", return_value=refs),
+              patch.object(publisher, "candidate_build", side_effect=recovery_build),
               patch.object(publisher, "is_commit_object", return_value=True)):
             before = publisher.bind_release_targets(REPOSITORY, [anchor])
             self.assertFalse(recovery.published_anchor(sooner.commit, chain, before))
@@ -344,6 +361,11 @@ class RecoveryTests(unittest.TestCase):
         event = dict(action="completed", repository={"full_name": REPOSITORY},
                      workflow_run=run(ANCHOR, 10))
         requested, signals, restorations = [], [], {}
+        read_publish = set()
+        beta = "5.0.0-beta.1"
+
+        def version_seed(commit):
+            return beta if commit == FINAL else ALPHA + "1"
 
         def tag_refs(_repo, *_names):
             return {f"refs/tags/{item['tag_name']}": item["target_commitish"] for item in history}
@@ -363,10 +385,12 @@ class RecoveryTests(unittest.TestCase):
             return [row for row in restorations.values() if row["display_title"] == source.title]
 
         def publication(run_id, source, version):
-            history.append(dict(record(version, source.commit, short=True), published_at=NOW))
+            self.assertEqual(recovery.select_version(history, source.commit, seed=version_seed(source.commit)),
+                             version)
+            history.append(public_candidate(version, source.commit))
             with (patch.dict(os.environ, GITHUB_RUN_ID=str(run_id), GITHUB_RUN_ATTEMPT="1"),
                   patch.object(recovery, "require_resume_source", return_value=source)):
-                recovery.signal_publication()
+                recovery.signal_publication(source.commit)
 
         def readback(url):
             run_id = int(url.rsplit("/", 1)[1])
@@ -376,6 +400,10 @@ class RecoveryTests(unittest.TestCase):
             run_id = int(url.split("/runs/")[1].split("/")[0])
             self.assertTrue(url.endswith("/attempts/1/jobs?per_page=100"))
             self.assertEqual(key, "jobs")
+            if run_id not in read_publish:
+                read_publish.add(run_id)
+                return [dict(name="publish", run_id=run_id, run_attempt=1, head_sha=FINAL,
+                             status="in_progress", conclusion=None)]
             return [dict(name="publish", run_id=run_id, run_attempt=1, head_sha=FINAL,
                          status="completed", conclusion="success")]
 
@@ -398,6 +426,10 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "completed_jobs", return_value=source_jobs()),
               patch.object(recovery, "release_records", side_effect=lambda _: history.copy()),
               patch.object(publisher, "remote_tag_refs", side_effect=tag_refs),
+              patch.object(publisher, "candidate_version_seed", side_effect=version_seed),
+              patch.object(publisher, "candidate_build", side_effect=recovery_build),
+              patch.object(publisher, "is_commit_object", return_value=True),
+              patch.object(publisher.time, "sleep") as sleep,
               patch.object(recovery, "matching_dispatches", side_effect=dispatch_list),
               patch.object(recovery, "accepted_receipt", return_value=False),
               patch.object(recovery, "dispatch", side_effect=dispatch)):
@@ -432,10 +464,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(len(signals), 2)
             deliver_signal(signals[1])
             self.assertEqual(requested[-1], recovery.Source(FINAL, 44, 1))
-            publication(64, requested[3], ALPHA + "5")
+            publication(64, requested[3], beta)
             self.assertEqual(len(signals), 2)  # Empty queue does not emit a wake.
             deliver_signal(signals[0])  # Stale signal cannot build a second copy.
             self.assertEqual(len(requested), 4)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 2])
 
     def test_failed_or_unknown_publish_and_untrusted_recheck_cannot_wake_the_queue(self):
         source = recovery.Source(NEXT, 22, 1)
@@ -445,16 +478,22 @@ class RecoveryTests(unittest.TestCase):
                    status="completed", conclusion="success")
         for current, jobs in (
             (dict(trusted, conclusion="failure"), [job]),
+            (dict(trusted, conclusion="cancelled"), [job]),
             (dict(trusted, status="queued", conclusion=None), [job]),
             (trusted, []),
             (trusted, [dict(job, run_attempt=2)]),
             (trusted, [dict(job, conclusion="failure")]),
+            (trusted, [dict(job, conclusion="cancelled")]),
             (trusted, [dict(job, conclusion="skipped")]),
         ):
             with (self.subTest(current=current, jobs=jobs),
                   patch.object(recovery, "action_read", return_value=current),
-                  patch.object(recovery, "action_rows", return_value=jobs)):
-                self.assertIsNone(recovery.successful_recovery_signal(payload))
+                  patch.object(recovery, "action_rows", return_value=jobs),
+                  patch.object(recovery.time, "sleep") as sleep,
+                  patch.object(recovery, "source_run") as origin):
+                self.assertIsNone(recovery.successful_recovery_signal(payload, [LAST, NEXT]))
+                sleep.assert_not_called()
+                origin.assert_not_called()
 
         event = dict(action=recovery.RECHECK_EVENT, sender={"login": "outside", "type": "User"},
                      client_payload=payload)
@@ -465,17 +504,51 @@ class RecoveryTests(unittest.TestCase):
                 recovery.reconcile()
             api.assert_not_called()
             dispatch.assert_not_called()
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+              patch.object(recovery, "bot_dispatch", return_value=None),
+              patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT]),
+              patch.object(recovery, "ready_source") as ready,
+              self.assertRaisesRegex(ValueError, "Invalid publication signal payload")):
+            recovery.reconcile()
+        ready.assert_not_called()
+
+    def test_publish_readback_stops_on_timeout_cancellation_or_wrong_source(self):
+        source = recovery.Source(NEXT, 22, 1)
+        payload = dict(commit=NEXT, run_id=22, attempt=1, recovery_run_id=58, recovery_attempt=1)
+        active = dict(run(LAST, 58, event="repository_dispatch", status="in_progress", conclusion=None),
+                      display_title=source.title)
+        job = dict(name="publish", run_id=58, run_attempt=1, head_sha=LAST, status="in_progress", conclusion=None)
+        success = dict(job, status="completed", conclusion="success")
+        completed = dict(active, status="completed", conclusion="success")
+        for current, job_reads, delays in (
+            ([active] * 4, [[job]] * 4, [2, 5, 10]),
+            ([active, dict(active, status="completed", conclusion="cancelled")], [[job]], [2]),
+            ([completed, completed], [[job], [success]], [2]),
+        ):
+            with (self.subTest(current=current, job_reads=job_reads),
+                  patch.object(recovery, "action_read", side_effect=current),
+                  patch.object(recovery, "action_rows", side_effect=job_reads),
+                  patch.object(recovery.time, "sleep") as sleep,
+                  patch.object(recovery, "source_run", return_value=run(NEXT, 22, attempt=2))):
+                self.assertIsNone(recovery.successful_recovery_signal(payload, [LAST, NEXT]))
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
+        with (patch.object(recovery, "action_read", return_value=active),
+              patch.object(recovery, "action_rows") as jobs,
+              self.assertRaisesRegex(ValueError, "trusted recovery attempt")):
+            recovery.successful_recovery_signal(payload, [NEXT, LAST])
+        jobs.assert_not_called()
 
     def test_unpublished_or_unverified_tag_cannot_send_or_receive_wake(self):
         source = recovery.Source(NEXT, 22, 1)
-        public = dict(record(ALPHA + "2", NEXT, short=True), published_at=NOW)
+        public = public_candidate(ALPHA + "2", NEXT)
         for records, tag_error in (([], None), ([dict(public, draft=True)], None),
                                    ([public], ValueError("wrong release tag"))):
             with (self.subTest(records=records, tag_error=tag_error),
                   patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
                   patch.object(recovery, "require_resume_source", return_value=source),
                   patch.object(recovery, "publication_history", return_value=records),
-                  patch.object(recovery, "verify_tag", side_effect=tag_error),
+                  patch.object(publisher, "candidate_build", side_effect=recovery_build),
+                  patch.object(publisher, "remote_tag_refs", side_effect=tag_error),
                   patch.object(recovery, "dispatch") as dispatch):
                 with self.assertRaises(ValueError):
                     recovery.signal_publication()
@@ -488,6 +561,32 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "ready_source") as ready):
             recovery.reconcile()
             ready.assert_not_called()
+
+    def test_recovery_recheck_needs_both_public_zip_digests_and_matching_build_evidence(self):
+        public = public_candidate(ALPHA + "2", NEXT)
+        console, training = public["assets"]
+        for unverified in (
+            dict(public, assets=[console]),
+            dict(public, assets=[console, dict(training, digest=None)]),
+            dict(public, assets=[console, dict(training, state="starter")]),
+            dict(public, assets=[console, dict(training, digest="sha256:" + "c" * 64)]),
+            dict(public, body=""),
+        ):
+            with (self.subTest(unverified=unverified),
+                  patch.dict(os.environ, GITHUB_EVENT_NAME="repository_dispatch"),
+                  patch.object(recovery, "bot_dispatch", return_value={}),
+                  patch.object(recovery, "successful_recovery_signal", return_value=NEXT),
+                  patch.object(recovery, "trusted_main_commits", return_value=[LAST, NEXT, ANCHOR]),
+                  patch.object(recovery, "publication_history", return_value=[unverified]),
+                  patch.object(publisher, "candidate_build", side_effect=recovery_build),
+                  patch.object(publisher, "remote_tag_refs", return_value={f"refs/tags/{public['tag_name']}": NEXT}),
+                  patch.object(publisher, "is_commit_object", return_value=True),
+                  patch.object(recovery, "ready_source") as ready,
+                  patch.object(recovery, "dispatch") as dispatch,
+                  self.assertRaises(ValueError)):
+                recovery.reconcile()
+            ready.assert_not_called()
+            dispatch.assert_not_called()
 
     def test_accepted_dispatch_can_appear_late_without_posting_again(self):
         source = recovery.Source(NEXT, 22, 1)
