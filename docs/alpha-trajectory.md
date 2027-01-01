@@ -2,6 +2,12 @@
 
 本实验对应 [#25](https://github.com/Zoneee/MugglesWand-Console/issues/25) 的早期验证和 [#10](https://github.com/Zoneee/MugglesWand-Console/issues/10) 的版本范围。独立模块 `console.inference.alpha_trajectory` 返回候选、相似度与拒识原因。实验使用纯 Python，输入来自合成夹具或公开旧 CSV 的只读对照，运行无需设备、模型和个人数据。
 
+## 电脑模板入口的导入格式
+
+「手势训练 → 电脑模板」可录制合成输入，或回放独立记录。导入文件为 UTF-8 JSON 对象，包含 `format: "alpha-gyro-window-v1"`、`gyro_frame: "wand-body+x-forward"`、`units: "rad/s"`、`bias_corrected: true`、`complete: true` 和 `frames` 数组。校准和完整起止由记录提供者声明。每帧使用同一采样流，须保有 `stream_id`、`seq`、`t_us`、`flags`、`dropped` 以及 `gx/gy/gz`。样本序号、设备时间差与质量沿用 Alpha 的检查，时长使用 05 页的手势秒数。
+
+采纳按槽位保存独立文件，后续回放在同来源的模板之间排名。合成与导入分别标明，当前两轴设备流、旧特征 CSV 和旧模型无法转换。导入失败时源文件保留。同步预览读取当前槽位的本地模板和轨迹，设备协议与实际写入由后续工作验证。
+
 ## 复现
 
 从 Console 仓库根目录运行以下命令。专项测试与合成实验只需要 Python 3.12。

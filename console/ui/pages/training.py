@@ -27,6 +27,7 @@ from console.ui.components.controls import enable
 from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from console.ui.components.sound import FeedbackSound
 from console.ui.dialogs.common import choose_directory
+from console.ui.pages.template_practice import TEMPLATE_TAB
 
 DEFAULT_DIRECTORY = DATA_ROOT / "train-v3-smooth"
 
@@ -96,6 +97,7 @@ class TrainingCapture:
             self.begin_button, self.end_button, self.save_button, self.discard_button, self.retry_button,
             self.cancel_recording_button, self.stop_button, self.trial_button,
             self.previous_gesture, self.next_gesture, *self.capture_buttons, *self.recollect_buttons,
+            *self.template_practice.motion_buttons,
         ))
         self.notebook.bind("<<NotebookTabChanged>>", self._focus_capture_page, add=True)
         self.root.after(50, self._poll)
@@ -435,6 +437,8 @@ class TrainingCapture:
 
     def _capture_key_button(self, key):
         section = self.train_section.get()
+        if section == TEMPLATE_TAB:
+            return self.template_practice.key_button(key)
         if section not in ("手势采集", "识别试练"):
             return None
         shared = {
@@ -464,7 +468,10 @@ class TrainingCapture:
         focus = self.root.focus_get()
         if focus and focus.winfo_toplevel() == self.root:
             if focus in (self.root, self.notebook, *self.nav_buttons.values(), *self.train_tabs) or not focus.winfo_ismapped():
-                self._focus_motion_controls()
+                if self.train_section.get() == TEMPLATE_TAB:
+                    self.template_practice.focus_set()
+                else:
+                    self._focus_motion_controls()
 
     def _focus_motion_controls(self):
         focus = self.root.focus_get()
