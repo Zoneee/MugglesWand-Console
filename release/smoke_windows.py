@@ -529,13 +529,15 @@ def exercise(bundle, release_zip, missing_launcher, shell, report, browser):
 
     pc_templates = {}
     for phase in ("prepare", "restore"):
+        started = time.monotonic()
         with gui("", simulation=True, template_phase=phase) as launch:
             result = wait_for(f"frozen computer templates: {phase}",
                               lambda: simulation_result(launch["pid"]), timeout=120)
             if (result.get("phase") != phase or result["external_attempts"] != 0
                     or not result["bindings_unchanged"]):
                 raise RuntimeError(f"Wrong frozen computer-template observation: {result}")
-            pc_templates[phase] = {"pid": launch["pid"], **result}
+            pc_templates[phase] = {"pid": launch["pid"], "launch_to_result_seconds": round(time.monotonic() - started, 3),
+                                   **result}
     prepared, restored = pc_templates["prepare"], pc_templates["restore"]
     if (prepared["pid"] == restored["pid"] or restored["restored_id"] != prepared["template_id"]
             or not restored["original_inputs_unchanged"] or not restored["other_templates_unchanged"]
