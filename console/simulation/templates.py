@@ -1,6 +1,5 @@
 """Offline template rehearsal, with a separate optional Alpha matcher."""
 from hashlib import sha256
-import math
 import re
 
 from console.capture.raw_preprocessing import validate_frames
@@ -82,20 +81,11 @@ def install_sync(access, client, target, package, lifetime):
 
 
 
-def _reference_frames(count, peak, *, reverse=False):
-    # Three-axis body rates from a deterministic synthetic sweep. Enrollment
-    # and query use different lengths, amplitudes and stream identities.
-    sign = -1 if reverse else 1
-    return [dict(stream_id=f"synthetic-{count}-{sign}", seq=i, t_us=i * 10000,
-                 flags=0, dropped=0, gx=0.0, gy=0.0,
-                 gz=sign * peak * math.sin(math.pi * i / (count - 1)))
-            for i in range(count)]
-
-
 def match_example(slot, seconds):
     """Run the actual optional #25 implementation on independent samples."""
     try:
         from console.inference.alpha_trajectory import GYRO_FRAME, Template, TemplateMatcher, project_window
+        from console.inference.template_library import reference_frames
     except ModuleNotFoundError as error:
         if error.name != "console.inference.alpha_trajectory":
             raise
@@ -103,7 +93,7 @@ def match_example(slot, seconds):
     options = dict(gyro_frame=GYRO_FRAME, units="rad/s", complete=True,
                    max_seconds=validate_seconds(seconds))
     matcher = TemplateMatcher([
-        Template(slot, "顺向样本", project_window(_reference_frames(41, 1.2), **options)),
-        Template((slot + 1) % 13, "反向样本", project_window(_reference_frames(41, 1.2, reverse=True), **options)),
+        Template(slot, "顺向样本", project_window(reference_frames(41, 1.2), **options)),
+        Template((slot + 1) % 13, "反向样本", project_window(reference_frames(41, 1.2, reverse=True), **options)),
     ])
-    return matcher.match_window(_reference_frames(57, 0.95), **options)
+    return matcher.match_window(reference_frames(57, 0.95), **options)

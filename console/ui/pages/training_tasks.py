@@ -18,6 +18,7 @@ from console.capture.gestures import GESTURES
 from console.ui.components.controls import btn, line, table
 from console.training.workflow import current_model_v3, inspect_round, train_dataset_v3
 from console.bindings.binding_drafts import row_text
+from console.ui.pages.template_practice import TEMPLATE_TAB, TemplatePractice
 from console.ui.pages.training import TrainingCapture
 
 
@@ -29,7 +30,7 @@ class Training(TrainingCapture):
         self.train_section = tk.StringVar(parent, "手势采集")
         bar = line(parent)
         self.train_tabs = []
-        for title in ("手势采集", "模型训练", "识别试练"):
+        for title in ("手势采集", "模型训练", "识别试练", TEMPLATE_TAB):
             self.train_tabs.append(btn(bar, title, lambda t=title: self._train_tab(t)))
         ttk.Label(bar, textvariable=self.duration_status, style="Muted.TLabel").pack(side="right")
         files = line(parent)
@@ -39,6 +40,8 @@ class Training(TrainingCapture):
         ttk.Label(files, textvariable=self.round_path, wraplength=745).pack(side="left", padx=8)
         self._build_training_widgets(parent)
         shell = self.training_shell
+        self.template_practice = TemplatePractice(shell, self)
+        self.template_practice.grid(row=2, column=0, sticky="nsew")
         self.source_box = ttk.Frame(shell)
         self.source_table = table(
             self.source_box, [("手势", 180), ("个人样本", 115), ("本轮来源", 160), ("状态", 310)]
@@ -129,6 +132,9 @@ class Training(TrainingCapture):
         self.notice(message)
 
     def _check_round_now(self):
+        if self.train_section.get() == TEMPLATE_TAB:
+            self.template_practice.refresh()
+            return
         self.round_result = None
         self.refresh()
 
@@ -197,13 +203,19 @@ class Training(TrainingCapture):
         current = self.train_section.get()
         trial = current == "识别试练"
         training = current == "模型训练"
+        templates = current == TEMPLATE_TAB
         for b in self.train_tabs:
             b.configure(style="Primary.TButton" if b.cget("text") == current else "TButton")
-        self._show_field(self.training_body, not training)
+        self._show_field(self.training_body, not training and not templates)
+        self._show_field(self.template_practice, templates)
+        self._show_field(self.train_button.master, not templates)
+        self._show_field(self.log_frame, self.log_visible and not templates)
+        if templates:
+            self.template_practice.refresh()
         if not self.busy and trial and self.last_trial is None:
             self.phase.set("选择左侧手势，点击「进入电脑试练」")
             self.feedback.set("连接就绪后，用「开始本次」记录一个动作。电脑试练不会执行杖上功能。")
-        elif not self.busy and not training and not trial:
+        elif not self.busy and not training and not trial and not templates:
             self.phase.set("选择左侧手势后开始采集" if self.capabilities else "请查找魔杖并核对采集通道")
             self.feedback.set("样本保存到上方手势目录。手动录制结束后预览并确认保存。")
         if training:
