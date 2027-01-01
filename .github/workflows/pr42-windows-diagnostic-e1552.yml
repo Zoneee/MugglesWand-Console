@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   targeted-windows:
-    if: github.event.created && github.run_attempt == '1'
+    if: github.event.before == 'e2c94d325792d985be4b86f6f7edd9fd29d67443' && github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -27,7 +27,8 @@ jobs:
           python-version: '3.12.10'
       - name: Install the previous Windows source-job dependencies
         shell: pwsh
-        run: python -m pip --isolated install --only-binary=:all: pillow==11.3.0 websockets==15.0.1 numpy==2.0.2
+        run: >-
+          python -m pip --isolated install --only-binary=:all: pillow==11.3.0 websockets==15.0.1 numpy==2.0.2
       - name: Run the two exact original tests once each
         shell: pwsh
         run: python -P harness/diagnostic/pr42_windows.py supervise exact-candidate sanitized-evidence
