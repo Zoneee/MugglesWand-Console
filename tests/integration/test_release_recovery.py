@@ -537,6 +537,14 @@ class RecoveryTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "trusted recovery attempt")):
             recovery.successful_recovery_signal(payload, [NEXT, LAST])
         jobs.assert_not_called()
+        rejected = publisher.ReleaseRequestError("Evidence read", "HTTP 403", status=403,
+                                                transient=True, retry_after=120)
+        with (patch.object(recovery, "action_read", side_effect=rejected) as evidence,
+              patch.object(recovery.time, "sleep") as sleep,
+              self.assertRaises(publisher.ReleaseRequestError)):
+            recovery.successful_recovery_signal(payload, [LAST, NEXT])
+        evidence.assert_called_once()
+        sleep.assert_not_called()
 
     def test_unpublished_or_unverified_tag_cannot_send_or_receive_wake(self):
         source = recovery.Source(NEXT, 22, 1)

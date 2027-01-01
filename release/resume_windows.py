@@ -13,8 +13,8 @@ from urllib.parse import urlencode, urlsplit
 
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
-from publish_windows import (API, ReleaseRequestError, candidate_version_seed, pending_predecessor, poll_release,
-                             release_records, release_request, report, verify_public_recovery, verify_tag)
+from publish_windows import (API, RETRY_DELAYS, ReleaseRequestError, candidate_version_seed, pending_predecessor,
+                             poll_release, release_records, release_request, report, verify_public_recovery, verify_tag)
 from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
@@ -381,10 +381,15 @@ def successful_recovery_signal(payload, commits):
             return "pending"
         return "success" if job_state == ("completed", "success") else "unverified"
 
-    # The publisher can send before its final Actions step and job are marked complete.
-    state = poll_release("Read recovery publish job", publish_state, ready=lambda result: result != "pending")
-    if state == "success" and deferred_source(source, source_run(source.commit)):
-        return source.commit
+    # Wait for the job, leaving API backoff and Retry-After to action_read.
+    for delay in (*RETRY_DELAYS, 0):
+        state = publish_state()
+        if state != "pending" or not delay:
+            if state == "success" and deferred_source(source, source_run(source.commit)):
+                return source.commit
+            break
+        report(f"Recovery publish job is still running. Checking again in {delay}s.")
+        time.sleep(delay)
     return None
 
 
