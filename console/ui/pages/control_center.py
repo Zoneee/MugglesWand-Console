@@ -238,7 +238,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             w.pack(side="left", padx=6)
             self.switches.append(w)
         self.quick_services = [btn(bar, key, lambda k=key: self.service(k)) for key in ("ble", "espnow")]
-        self.managed_buttons.extend(self.quick_services)
+        self.managed_buttons.append(self.quick_services[0])
+        self._layout_espnow_hint(parent)
         btn(bar, "刷新状态", self._read_device, side="right")
         self.home_resume = btn(bar, "恢复识别偏好", self._resume, side="right")
         current = block(parent, "最近识别与当前响应")
@@ -510,12 +511,10 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         for (a, b), (one, two) in zip(self.home_vars.values(), cards):
             a.set(one)
             b.set(two)
-        for k, b in zip(("ble", "espnow"), self.quick_services):
-            title = ("BLE" if k == "ble" else "ESP-NOW") + (
-                " · 开" if t.get(k) else " · 关" if k in t else " · —"
-            )
-            for w in (b, self.controls[k]):
-                w.configure(text=title)
+        title = "BLE" + (" · 开" if t.get("ble") else " · 关" if "ble" in t else " · —")
+        for w in (self.quick_services[0], self.controls["ble"]):
+            w.configure(text=title)
+        self._refresh_espnow()
         for i, w in enumerate(self.home_play):
             desc = "待读取"
             if self._saved_rows and self._binding_id == self._wand_id:
@@ -627,6 +626,10 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.telemetry_error = value.get("telemetry_error", "")
             self.network_error = value.get("network_error", "")
             self.radio_channel = self._device_state.get("network", {}).get("channel")
+            outcome = self._espnow_result
+            if outcome and outcome[1] in ("channel", "unknown"):
+                if type(self.telemetry.get("espnow_allowed")) is bool:
+                    self._espnow_result = None
         if self.current_caps.get("management_version") != 1:
             self.reset_config(clear=True, reason="当前固件未提供")
             self.management_note.set("当前固件未提供设备配置接口，可使用原网页控制台或终端。")
@@ -648,6 +651,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.reset_config(reason="正在读取")
 
         def apply(value):
+            if type(value.get("telemetry", {}).get("espnow")) is bool:
+                self._espnow_result = None
             self._apply_device(value)
             self.want_bindings = True
             self.runtime.request()
@@ -667,6 +672,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         if value.get("identity_changed") and self.connection_epoch.change_host():
             self._reset_device_for_host(keep_draft=bool(self.draft))
         old = self._wand_id
+        self._espnow_result = None
         session = value.get("session")
         self.checked_session = session
         self._show_checked_device(value, wand, note)
@@ -762,6 +768,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.cmd_index = 0
 
     def mark_offline(self, why, *, keep_session=False):
+        self._espnow_result = None
         if not keep_session:
             self.checked_session = None
             self.capabilities = None
@@ -882,6 +889,12 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                     error = exc
             if error:
                 self.feedback_records.error("device_job", error)
+                if name == dev.ESPNOW_JOB and self._espnow_result is not None:
+                    payload = getattr(error, "payload", None)
+                    code = payload.get("error") if isinstance(payload, dict) else None
+                    _, _, expected = self._espnow_result
+                    self._espnow_result = (gen, code if code in ("channel", "unknown", "unconfirmed") else "failed",
+                                          expected)
                 msg = str(error)
                 self.notice(msg)
                 if name in ("查看密码", "读取配置", "保存设备设置", "核验安装与绑定"):
@@ -992,6 +1005,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             )
         for w in self.managed_buttons:
             enable(w, managed, "需要 4.4 固件及空闲设备")
+        self._refresh_espnow()
         editable = managed and self._config_current() and self.background != "编译"
         for w in self.config_actions:
             enable(w, editable, "请先刷新设备设置并结束占用任务")

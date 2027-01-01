@@ -234,12 +234,33 @@ def snapshot(client, identity, manual=False, *, config_session=None, read_info=_
     )
 
 
+ESPNOW_JOB = "切换设备直连"
+ESPNOW_LABELS = {True: "设备直连（ESP-NOW） · 已开启", False: "设备直连（ESP-NOW） · 已关闭",
+                 None: "设备直连（ESP-NOW） · 状态未知"}
+ESPNOW_HINTS = {
+    "offline": "尚未连接魔杖。请点右上角「查找魔杖」或「检查」。",
+    "unsupported": "当前固件不支持在桌面切换设备直连。请查看连接要求。",
+    "busy": "魔杖正在处理其他任务。请等待或结束当前任务后重试。",
+    "compiling": "固件正在编译。请等待编译结束后再切换设备直连。",
+    "unknown": "暂未读到设备直连状态。请刷新状态。",
+    "mismatch_sim": "模拟网络不支持开启。请在「模拟面板」应用「热点正常」，再点「检查」。",
+    "mismatch_real": "当前 Wi-Fi 频道不支持开启。请查看连接要求。",
+    "waiting": "正在切换设备直连，等待魔杖确认。",
+    "unconfirmed": "已提交切换，暂未确认结果。请刷新状态后核对。",
+    "failed": "未能核实切换结果。请刷新状态后核对。",
+    "open": "魔杖已确认设备直连开启。",
+    "closed": "魔杖已确认设备直连关闭。",
+    "ready": "点击切换。按钮显示魔杖最近一次确认的状态。",
+}
+
+
 def action(client, ident, boot, key, enabled=None):
     current = managed_read(client, ident, "telemetry", boot)
     if key == "sta" and not current["wifi_configured"]:
         raise DeviceError("请先配置家庭 Wi-Fi 并重启")
-    if key == "espnow" and enabled and not current["espnow_allowed"]:
-        raise DeviceError("ESP-NOW 需要在线且处于信道 1")
+    if key == "espnow" and enabled and current.get("espnow_allowed") is not True:
+        code = "channel" if current.get("espnow_allowed") is False else "unknown"
+        raise DeviceError("ESP-NOW 需要在线且处于信道 1", payload={"error": code})
     payload = dict(device_id=ident, boot_id=boot, request_id=current["next_action"], action=key)
     if key in ("ble", "espnow"):
         payload["enabled"] = bool(enabled)
@@ -260,7 +281,8 @@ def action(client, ident, boot, key, enabled=None):
         current = managed_read(client, ident, "telemetry", boot)
         if current.get(key) is enabled:
             return current
-    raise DeviceError("已受理，服务状态暂未确认，请刷新设备状态")
+    raise DeviceError("已受理，服务状态暂未确认，请刷新设备状态",
+                      payload={"error": "unconfirmed"} if key == "espnow" else None)
 
 
 class ConfigSaveError(DeviceError):

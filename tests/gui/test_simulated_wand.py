@@ -55,6 +55,117 @@ class SimulatedWandGUI(CenterFixture):
         self.app.nav_buttons[name].invoke()
         self.pump(lambda: self.app.page_name.get() == name)
 
+    def test_direct_connection_explains_unavailable_and_confirms_hotspot_write(self):
+        app, panel = self.app, self.panel
+        quick, settings = app.quick_services[1], app.controls["espnow"]
+        self.assertTrue(quick.instate(["disabled"]))
+        self.assertTrue(settings.instate(["disabled"]))
+        self.assertEqual(settings.cget("text"), quick.cget("text"))
+        self.assertIn("查找魔杖", app.espnow_hint.get())
+        app.global_check.invoke()
+        self.ready()
+        self.assertEqual(app.radio_channel, 6)
+        self.assertIn("热点正常", app.espnow_hint.get())
+        self.assertTrue(quick.instate(["disabled"]))
+        self.assertTrue(settings.instate(["disabled"]))
+        with patch.object(app.device_access, "mode", "real"):
+            app._refresh_espnow()
+            self.assertIn("Wi-Fi 频道", app.espnow_hint.get())
+            self.assertNotIn("热点正常", app.espnow_hint.get())
+            app._espnow_requirements()
+            help_text = app.report.call_args.args[1]
+            self.assertIn("当前信道：6", help_text)
+            self.assertNotIn("模拟面板", help_text)
+        app._refresh_espnow()
+        quick.invoke()
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 0)
+
+        panel.scenario.set(SCENARIOS["hotspot"])
+        panel.load_button.invoke()
+        app.global_check.invoke()
+        self.ready()
+        self.assertEqual(app.radio_channel, 1)
+        self.assertIn("已关闭", quick.cget("text"))
+        with patch.dict(app.current_caps, management_version=0):
+            app._refresh_espnow()
+            self.assertTrue(quick.instate(["disabled"]))
+            self.assertIn("当前固件不支持", app.espnow_hint.get())
+        with patch.object(app, "busy", "采集"):
+            app._refresh_espnow()
+            self.assertTrue(quick.instate(["disabled"]))
+            self.assertIn("结束当前任务", app.espnow_hint.get())
+        with patch.object(app, "background", "编译"):
+            app._refresh_espnow()
+            self.assertTrue(quick.instate(["disabled"]))
+            self.assertIn("等待编译结束", app.espnow_hint.get())
+        app._refresh_espnow()
+        quick.invoke()
+        self.assertTrue(app._device_job_active)
+        self.assertIn("等待魔杖确认", app.espnow_hint.get())
+        self.assertIn("已关闭", quick.cget("text"))
+        self.pump(lambda: not app._device_job_active and app.telemetry.get("espnow") is True)
+        self.assertIn("已开启", quick.cget("text"))
+        self.assertIn("已确认", app.espnow_hint.get())
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 1)
+        self.page("魔杖设置")
+        app.device_tabs.select(3)
+        self.assertEqual(settings.cget("text"), quick.cget("text"))
+        settings.invoke()
+        self.pump(lambda: not app._device_job_active and app.telemetry.get("espnow") is False)
+        self.assertIn("已关闭", quick.cget("text"))
+        self.assertIn("已确认设备直连关闭", app.espnow_hint.get())
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 2)
+
+        panel.scenario.set(SCENARIOS["home"])
+        panel.load_button.invoke()
+        self.assertIn("尚未连接", app.espnow_hint.get())
+        self.assertIn("状态未知", settings.cget("text"))
+        app._espnow_requirements()
+        self.assertIn("当前信道：暂时无法读取", app.report.call_args.args[1])
+        app.global_check.invoke()
+        self.ready()
+        self.assertIn("热点正常", app.espnow_hint.get())
+        self.assertNotIn("已确认", app.espnow_hint.get())
+
+    def test_direct_connection_unknown_state_and_unconfirmed_command(self):
+        app, panel = self.app, self.panel
+        quick = app.quick_services[1]
+        panel.scenario.set(SCENARIOS["hotspot"])
+        panel.load_button.invoke()
+        app.global_check.invoke()
+        self.ready()
+
+        known = app.telemetry.pop("espnow")
+        app.update_home()
+        self.assertTrue(quick.instate(["disabled"]))
+        self.assertIn("暂未读到", app.espnow_hint.get())
+        self.assertIn("状态未知", quick.cget("text"))
+        app.telemetry["espnow"] = known
+        app.update_home()
+
+        action = app.device_access._action
+
+        def accept_without_readback(wand, payload):
+            old_value = wand.espnow
+            ack = action(wand, payload)
+            wand.espnow = old_value
+            return ack
+
+        with patch.object(app.device_access, "_action", side_effect=accept_without_readback) as action_call:
+            quick.invoke()
+            self.pump(lambda: not app._device_job_active)
+            action_call.assert_called_once()
+        self.assertIn("暂未确认", app.espnow_hint.get())
+        self.assertIn("已关闭", quick.cget("text"))
+        self.assertTrue(quick.instate(["disabled"]))
+
+        refresh = button(app.pages["魔杖总览"], "刷新状态")
+        refresh.invoke()
+        self.ready()
+        self.assertTrue(quick.instate(["!disabled"]))
+        self.assertNotIn("暂未确认", app.espnow_hint.get())
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 1)
+
     def test_overview_bindings_logs_settings_and_reboot_readback(self):
         app, panel = self.app, self.panel
         real_storage, _, real_round, _ = app._real_profile

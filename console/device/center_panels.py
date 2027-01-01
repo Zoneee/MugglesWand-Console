@@ -7,7 +7,7 @@ from tkinter import ttk, messagebox
 
 from console.diagnostics.runtime_panel import RuntimePanel
 from console.diagnostics.network_panel import NetworkPanel
-from console.ui.components.controls import block, btn, line, table, tabs
+from console.ui.components.controls import block, btn, enable, line, table, tabs
 from console.ui.components.trace_view import StableTraceView
 from console.device.device_client import DeviceError
 from console.diagnostics.runtime_log import fields
@@ -302,6 +302,8 @@ class Panels:
             for k in actions:
                 self.controls[k] = btn(row, dev.DISRUPTIVE.get(k, k.upper()), lambda key=k: self.service(key))
             self.managed_buttons.append(btn(row, "刷新设备设置", self.read_fields))
+            if panel is services:
+                self._layout_espnow_hint(box, show_refresh=True)
             ttk.Label(
                 box,
                 style="CardMuted.TLabel",
@@ -360,7 +362,7 @@ class Panels:
                     lambda key=clear: self.save_fields(key),
                 )
             )
-        self.managed_buttons.extend(self.controls.values())
+        self.managed_buttons.extend(w for key, w in self.controls.items() if key != "espnow")
         self.hide_passwords()
 
     def _mgmt(self):
@@ -575,7 +577,83 @@ class Panels:
 
         self._device_job("保存设备设置", work, applied, verify_id=self._wand_id)
 
+    def _layout_espnow_hint(self, parent, *, show_refresh=False):
+        if not hasattr(self, "espnow_hint"):
+            self.espnow_hint = tk.StringVar(self.root)
+            self._espnow_result = None
+        row = ttk.Frame(parent)
+        row.pack(fill="x", padx=10, pady=(1, 4))
+        btn(row, "查看连接要求", self._espnow_requirements, side="right")
+        if show_refresh:
+            btn(row, "刷新状态", self._read_device, side="right")
+        text = ttk.Label(row, textvariable=self.espnow_hint)
+        text.pack(fill="x", expand=True)
+        text.bind("<Configure>", lambda event: text.configure(wraplength=event.width))
+
+    def _espnow_requirements(self):
+        channel = self.radio_channel if self.linked and not self.network_error else None
+        shown_channel = str(channel) if type(channel) is int and channel > 0 else "暂时无法读取"
+        guidance = (
+            "在「模拟面板」选「热点正常」，点「应用场景」，回到主窗点「检查」。"
+            if self.simulated else
+            "在「魔杖设置 → 无线网络 → 当前运行」查看信道。连接兼容网络后，重新检查魔杖。"
+        )
+        self.report("设备直连连接要求",
+                    "信道是 Wi-Fi 使用的无线频道。开启 ESP-NOW 需要 1 号频道以及支持桌面设备管理的固件。"
+                    + f"\n当前信道：{shown_channel}。\n\n{guidance}")
+
+    def _espnow_state(self):
+        value = self.telemetry.get("espnow") if self.linked else None
+        value = value if type(value) is bool else None
+        mismatch = "mismatch_sim" if self.simulated else "mismatch_real"
+        if not self.linked:
+            checked = self.checked_session
+            return value, "unsupported" if checked is not None and not checked.features.control else "offline", False
+        if self.current_caps.get("management_version") != 1:
+            return value, "unsupported", False
+        if self.background == "编译":
+            return value, "compiling", False
+        if self._runtime_blocked():
+            waiting = self._device_job_active and self.device_job == dev.ESPNOW_JOB
+            return value, "waiting" if waiting else "busy", False
+        if value is None:
+            return value, "unknown", False
+        outcome = self._espnow_result
+        if outcome and outcome[0] == self._device_generation:
+            _, code, expected = outcome
+            if code == "unconfirmed" and value is expected:
+                code = "open" if expected else "closed"
+                self._espnow_result = (outcome[0], code, expected)
+            if code == "unconfirmed":
+                return value, code, False
+            if code == "channel" and not value:
+                return value, mismatch, False
+            if code == "unknown" and not value:
+                return value, "unknown", False
+        if value is False and self.telemetry.get("espnow_allowed") is not True:
+            return value, mismatch if self.telemetry.get("espnow_allowed") is False else "unknown", False
+        if outcome and outcome[0] == self._device_generation:
+            _, code, expected = outcome
+            if (code in ("open", "closed") and value is expected) or code == "failed":
+                return value, code, True
+        return value, "ready", True
+
+    def _refresh_espnow(self):
+        value, code, allowed = self._espnow_state()
+        hint = dev.ESPNOW_HINTS[code]
+        if self.espnow_hint.get() != hint:
+            self.espnow_hint.set(hint)
+        for button in (self.quick_services[1], self.controls["espnow"]):
+            if button.cget("text") != dev.ESPNOW_LABELS[value]:
+                button.configure(text=dev.ESPNOW_LABELS[value])
+            enable(button, allowed, hint)
+
     def service(self, key):
+        if key == "espnow":
+            _, code, allowed = self._espnow_state()
+            if not allowed:
+                self.notice(dev.ESPNOW_HINTS[code])
+                return
         if not self._mgmt():
             self.notice("此操作需要 4.4 固件和已核实的空闲设备")
             return
@@ -602,10 +680,15 @@ class Panels:
                 self.mark_offline("已请求" + dev.DISRUPTIVE[key] + "，" + hint)
             else:
                 self.telemetry = result
+                if key == "espnow":
+                    self._espnow_result = (self._device_generation, "open" if enabled else "closed", enabled)
                 self.update_home()
 
+        if key == "espnow":
+            self._espnow_result = (self._device_generation, "waiting", enabled)
         self._device_job(
-            "设备操作", lambda c: dev.action(c, ident, boot, key, enabled), applied, verify_id=ident
+            dev.ESPNOW_JOB if key == "espnow" else "设备操作",
+            lambda c: dev.action(c, ident, boot, key, enabled), applied, verify_id=ident
         )
 
     def open_web(self):
