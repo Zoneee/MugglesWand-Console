@@ -55,6 +55,25 @@ class SimulatedWandGUI(CenterFixture):
         self.app.nav_buttons[name].invoke()
         self.pump(lambda: self.app.page_name.get() == name)
 
+    def test_small_window_keeps_simulator_control_and_settings_reason_visible(self):
+        app = self.app
+        self.page("手势训练")
+        self.assertEqual(app.page_title.get(), "手势录制与试练")
+        app.global_check.invoke()
+        self.ready()
+        self.assertTrue(app.simulation_button.winfo_ismapped())
+        self.assertGreaterEqual(app.simulation_button.winfo_width(), app.simulation_button.winfo_reqwidth())
+
+        self.page("魔杖设置")
+        app.device_tabs.select(2)
+        self.panel.link_button.invoke()
+        save = app.config_actions[0]
+        self.pump(lambda: not app.linked and save.instate(["disabled"]))
+        self.assertTrue(save.winfo_ismapped())
+        self.assertTrue(save.instate(["disabled"]))
+        self.assertEqual(app.config_action_hint.get(), save.disabled_reason)
+        self.assertIn("重新连接", app.config_action_hint.get())
+
     def test_direct_connection_explains_unavailable_and_confirms_hotspot_write(self):
         app, panel = self.app, self.panel
         quick, settings = app.quick_services[1], app.controls["espnow"]

@@ -36,7 +36,7 @@ class Library:
         self._draft_timer = None
         self._draft_pending = False
         self._loading_pov_form = False
-        self.pov_status = tk.StringVar(root, value="本地预览；上传光绘需要制作并 OTA 固件。")
+        self.pov_status = tk.StringVar(root, value="请选择素材，或先预览文字或图片。")
         self.pov_text = tk.StringVar(root, value="Nox")
         self.pov_color = tk.StringVar(root, value="#ffffff")
         self.pov_font = tk.StringVar(root)
@@ -142,7 +142,7 @@ class Library:
         self.pov_meta.set("正在生成草稿…")
         self._cancel_after("_draft_timer")
         self._draft_timer = self.root.after(0 if immediate else 250, self._generate_pov_draft)
-        self.pov_status.set("正在准备内存草稿；尚未加入素材库。")
+        self.pov_status.set("正在准备电脑预览…")
         self._refresh_device_controls()
         if self._draft_source:
             self.asset_badge()
@@ -214,7 +214,7 @@ class Library:
         self._pov_library = library
         self._binding_pixel_cache.clear()
         self._render_pov(selected_id)
-        self.pov_status.set("已保存本地素材库。魔杖未改变；确认预览后再上传光绘固件。")
+        self.pov_status.set("已保存到电脑素材库。")
         self._refresh_device_controls()
         self.asset_badge()
 
@@ -388,9 +388,9 @@ class Library:
         ttk.Combobox(form, textvariable=self.pov_direction, values=("杖竖直，向右挥", "杖水平，向下挥"), state="readonly", width=23).grid(row=4, column=1, columnspan=2, sticky="ew", pady=5)
         ttk.Checkbutton(form, text="左右镜像", variable=self.pov_mirror).grid(row=5, column=1, sticky="w")
         self.text_asset_button = ttk.Button(form, text="立即预览文字", command=self._make_text)
-        self.text_asset_button.grid(row=6, column=0, columnspan=2, sticky="w", pady=10)
+        self.text_asset_button.grid(row=6, column=0, columnspan=2, sticky="w", pady=5)
         self.image_asset_button = ttk.Button(form, text="选择图片并预览…", command=self._make_image)
-        self.image_asset_button.grid(row=6, column=1, columnspan=2, sticky="e", pady=10)
+        self.image_asset_button.grid(row=6, column=1, columnspan=2, sticky="e", pady=5)
         draft_actions = ttk.Frame(left, style="Card.TFrame"); draft_actions.pack(fill="x", pady=4)
         self.pov_add_button = ttk.Button(draft_actions, text="加入素材库", style="Save.TButton", command=self._save_pov_draft)
         self.pov_add_button.pack(side="left")
@@ -548,7 +548,7 @@ class Library:
             self.draft_asset = self._pov_api().add_asset(self._pov_library, asset)["assets"][-1]
             self.pov_list.selection_clear(0, "end")
             self._show_pov_asset(self.draft_asset, draft=True)
-            self.pov_status.set("已复制为草稿，点击「加入素材库」才保存。")
+            self.pov_status.set("已复制为草稿。点「保存到素材库」保留。")
             self._refresh_device_controls()
         except (ValueError, OSError) as exc:
             self.pov_status.set(str(exc))

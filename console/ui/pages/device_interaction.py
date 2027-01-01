@@ -197,7 +197,7 @@ class DeviceInteraction:
                     self.pov_status.set(payload["error"])
                 else:
                     self._show_pov_asset(self.draft_asset, draft=True)
-                    self.pov_status.set("未保存草稿 · 仅在电脑预览。点击“加入素材库”才保存；不会自动上传。")
+                    self.pov_status.set("未保存草稿 · 仅电脑预览。点「保存到素材库」。")
                 self._refresh_device_controls()
             elif kind == "view_status":
                 self.device_status.set(payload.get("message", ""))
