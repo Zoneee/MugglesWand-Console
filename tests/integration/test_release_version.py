@@ -114,68 +114,67 @@ class VersionSequenceTests(unittest.TestCase):
         self.assertEqual(published_tags([legacy]), {NEW: "windows-" + NEW})
         self.assertEqual(select_version([legacy], NEXT), ALPHA + "1")
 
-    def test_adjacent_merge_waits_even_if_its_workflow_starts_first(self):
-        initial = record(ALPHA + "1", "1" * 40)
+    def test_adjacent_merge_defers_once_before_previous_release(self):
+        initial = record(ALPHA + "1", ANCHOR)
         pending = record(ALPHA + "2", NEW, draft=True)
-        history = [initial]
         direct_push = "2" * 40
+        ancestors = f"{NEXT}\n{direct_push}\n{NEW}\n{ANCHOR}"
+        for records, expected in (([initial], None), ([initial, pending], None),
+                                  ([initial, dict(pending, draft=False)], ALPHA + "3")):
+            with (self.subTest(records=records), patch.dict(os.environ, MERGED_PULL_REQUEST="24"),
+                  patch.object(publisher, "require_main_push"),
+                  patch.object(publisher, "git", side_effect=[NEXT, ancestors]),
+                  patch.object(publisher, "merged_pull_request", side_effect={NEXT: 24, NEW: 23}.get),
+                  patch.object(publisher, "release_records", return_value=records) as history,
+                  patch("resume_windows.source_run", return_value={"id": 7, "status": "in_progress"}),
+                  patch.object(publisher.time, "sleep") as wait,
+                  patch.object(publisher, "verify_tag") as verify):
+                if expected is None:
+                    with self.assertRaisesRegex(publisher.PublicationDeferred, f"{NEW}.*run 7"):
+                        publisher.allocate_version(publisher.REPOSITORY, NEXT)
+                    verify.assert_not_called()
+                else:
+                    self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEXT), expected)
+                    verify.assert_called_with(publisher.REPOSITORY, f"v{expected}", NEXT)
+                history.assert_called_once()
+                wait.assert_not_called()
 
-        def former_merge(commit):
-            return {NEXT: 24, NEW: 23}.get(commit)
-
-        def advance_earlier_workflow(_delay):
-            if pending not in history:
-                self.assertEqual(select_version(history, NEW), ALPHA + "2")
-                history.append(pending)
-            else:
-                history[history.index(pending)] = dict(pending, draft=False)
-
-        with (patch.dict(os.environ, MERGED_PULL_REQUEST="24"),
-              patch.object(publisher, "require_main_push"),
-              patch.object(publisher, "git", side_effect=[NEXT, f"{NEXT}\n{direct_push}\n{NEW}\n{'1' * 40}"]),
-              patch.object(publisher, "merged_pull_request", side_effect=former_merge) as merges,
-              patch.object(publisher, "release_records", side_effect=lambda _repo: list(history)),
-              patch.object(publisher.time, "sleep", side_effect=advance_earlier_workflow) as wait,
-              patch.object(publisher, "verify_tag") as verify):
-            self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEXT), ALPHA + "3")
-        self.assertEqual([call.args[0] for call in merges.call_args_list], [NEXT, direct_push, NEW])
-        self.assertEqual(wait.call_count, 2)
-        self.assertEqual(verify.call_args_list[0].args, (publisher.REPOSITORY, pending["tag_name"], NEW))
-        verify.assert_called_with(publisher.REPOSITORY, "v" + ALPHA + "3", NEXT)
-
-    def test_unpublished_predecessor_times_out_without_allocating(self):
+    def test_unknown_predecessor_defers_without_allocating(self):
         with (patch.dict(os.environ, MERGED_PULL_REQUEST="24"),
               patch.object(publisher, "require_main_push"),
               patch.object(publisher, "git", side_effect=[NEXT, f"{NEXT}\n{NEW}"]),
               patch.object(publisher, "merged_pull_request", side_effect=[24, 23]),
               patch.object(publisher, "release_records", return_value=[]),
-              patch.object(publisher.time, "monotonic", side_effect=[0, 81 * 60]),
+              patch("resume_windows.source_run", return_value=None),
               patch.object(publisher, "select_version", new_callable=Mock) as allocate):
-            with self.assertRaisesRegex(ValueError, f"{NEW} is still unpublished"):
+            with self.assertRaisesRegex(publisher.PublicationDeferred, f"{NEW}.*run unknown"):
                 publisher.allocate_version(publisher.REPOSITORY, NEXT)
         allocate.assert_not_called()
 
-    def test_item_89_chain_waits_for_43_then_39_and_uses_the_public_anchor(self):
+    def test_item_89_chain_rechecks_authorized_failures_and_the_public_anchor(self):
         self.assertEqual(FAILED_RELEASE_RUNS, {
             PR40: 53104447101, PR39: 53104492445, PR43: 53107644033,
         })
         expected_chain = (NEW, PR43, PR39, PR40, ANCHOR)
         public = record(ALPHA + "1", ANCHOR)
-        with (patch.dict(os.environ, MERGED_PULL_REQUEST="44"),
-              patch.object(publisher, "require_main_push"),
-              patch.object(publisher, "git", side_effect=[NEW, "\n".join(expected_chain)]),
-              patch.object(publisher, "merged_pull_request", return_value=44),
-              patch.object(publisher, "release_records", return_value=[public]),
-              patch.object(publisher, "remote_tag_refs", return_value={public["tag_name"]: ANCHOR}),
-              patch.object(publisher, "failed_main_run", side_effect=[False, True, False, True, True, True]) as check,
-              patch.object(publisher.time, "sleep") as wait,
-              patch.object(publisher, "verify_tag") as verify):
-            self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEW), ALPHA + "2")
-        self.assertEqual([call.args[1] for call in check.call_args_list],
-                         [PR43, PR43, PR39, PR43, PR39, PR40])
-        self.assertEqual(wait.call_count, 2)
-        self.assertEqual(verify.call_args_list[0].args, (publisher.REPOSITORY, public["tag_name"], ANCHOR))
-        verify.assert_called_with(publisher.REPOSITORY, "v" + ALPHA + "2", NEW)
+        for settled, blocked in (([], PR43), ([PR43], PR39), ([PR43, PR39, PR40], None)):
+            with (self.subTest(settled=settled), patch.dict(os.environ, MERGED_PULL_REQUEST="44"),
+                  patch.object(publisher, "require_main_push"),
+                  patch.object(publisher, "git", side_effect=[NEW, "\n".join(expected_chain)]),
+                  patch.object(publisher, "merged_pull_request", return_value=44),
+                  patch.object(publisher, "release_records", return_value=[public]),
+                  patch.object(publisher, "remote_tag_refs", return_value={public["tag_name"]: ANCHOR}),
+                  patch.object(publisher, "failed_main_run", side_effect=lambda _, sha, __: sha in settled),
+                  patch("resume_windows.source_run", return_value={"id": 8, "status": "in_progress"}),
+                  patch.object(publisher.time, "sleep") as wait,
+                  patch.object(publisher, "verify_tag") as verify):
+                if blocked:
+                    with self.assertRaisesRegex(publisher.PublicationDeferred, f"{blocked}.*run 8"):
+                        publisher.allocate_version(publisher.REPOSITORY, NEW)
+                else:
+                    self.assertEqual(publisher.allocate_version(publisher.REPOSITORY, NEW), ALPHA + "2")
+                    verify.assert_called_with(publisher.REPOSITORY, "v" + ALPHA + "2", NEW)
+                wait.assert_not_called()
 
     def test_unlisted_release_draft_and_occupied_tags_never_use_the_exception(self):
         public = record(ALPHA + "1", ANCHOR)

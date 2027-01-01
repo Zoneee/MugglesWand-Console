@@ -75,6 +75,7 @@ def main():
     print(f"Confirmed https://github.com/{REPOSITORY}/pull/{number} merged to main at {commit}.")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print(f"pull-request={number}", file=output)
+        print(f"commit={commit}", file=output)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,23 @@
 name: Console CI and Windows release
+run-name: >-
+  ${{ github.event_name == 'repository_dispatch' &&
+      format('Resume Windows release {0}/{1}/{2}', github.event.client_payload.commit,
+      github.event.client_payload.run_id, github.event.client_payload.attempt) ||
+      github.event.pull_request.title || github.event.head_commit.message || github.sha }}
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  repository_dispatch:
+    types: [console-release-resume]
 
 permissions:
   contents: read
+
+concurrency:
+  group: console-release-run-${{ github.event.client_payload.commit || github.run_id }}
+  cancel-in-progress: false
 
 env:
   PYTHONUTF8: '1'
@@ -14,6 +25,7 @@ env:
 
 jobs:
   tests:
+    if: github.event_name != 'repository_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -49,24 +61,34 @@ jobs:
 
   merged-main:
     if: >-
-      github.event_name == 'push' && github.repository == 'Zoneee/MugglesWand-Console' &&
-      github.ref == 'refs/heads/main' && github.event.created == false &&
-      github.event.deleted == false && github.event.forced == false
+      github.repository == 'Zoneee/MugglesWand-Console' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'repository_dispatch' ||
+       (github.event_name == 'push' && github.event.created == false &&
+        github.event.deleted == false && github.event.forced == false))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      pull-request: ${{ steps.lookup.outputs.pull-request }}
+      pull-request: ${{ steps.lookup.outputs.pull-request || steps.resume.outputs.pull-request }}
+      commit: ${{ steps.lookup.outputs.commit || steps.resume.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: ${{ github.event_name == 'repository_dispatch' && '0' || '1' }}
           persist-credentials: false
       - name: Identify the exact merged main commit
+        if: github.event_name == 'push'
         id: lookup
         run: python3 release/merged_main.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Verify the completed original main checks and deferred candidate
+        if: github.event_name == 'repository_dispatch'
+        id: resume
+        run: python3 release/resume_windows.py --identify
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -74,7 +96,9 @@ jobs:
     needs: merged-main
     if: needs.merged-main.outputs.pull-request != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 85
+    timeout-minutes: 5
+    env:
+      CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit }}
     permissions:
       # GitHub only includes existing release drafts for callers with push access.
       contents: write
@@ -93,13 +117,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+      - name: Record predecessor wait
+        if: steps.resolve.outputs.deferred == 'true'
+        run: echo "Deferred before packaging. The workflow completion observer will recheck eligible main builds."
 
   windows-zip:
     needs: [merged-main, release-version]
     # PRs have no merged-main job but need the same software acceptance.
-    if: ${{ !cancelled() && (needs.merged-main.outputs.pull-request == '' || needs.release-version.result == 'success') }}
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'push' && needs.merged-main.result == 'success' &&
+        needs.merged-main.outputs.pull-request == '') ||
+       needs.release-version.outputs.version != '')
     runs-on: windows-2025
     timeout-minutes: 65
+    env:
+      CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit || github.sha }}
     outputs:
       candidate-artifact: ${{ steps.build.outputs.candidate-artifact }}
     steps:
@@ -162,11 +196,17 @@ jobs:
 
   publish:
     needs: [merged-main, tests, release-version, windows-zip]
-    if: needs.merged-main.outputs.pull-request != ''
+    if: >-
+      !cancelled() && needs.merged-main.result == 'success' &&
+      needs.windows-zip.result == 'success' && needs.release-version.outputs.version != '' &&
+      (needs.tests.result == 'success' ||
+       (github.event_name == 'repository_dispatch' && needs.tests.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: read
+    env:
+      CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit }}
     concurrency:
       group: windows-release-${{ needs.release-version.outputs.version }}
       cancel-in-progress: false

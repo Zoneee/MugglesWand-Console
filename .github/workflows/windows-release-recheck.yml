@@ -1,0 +1,36 @@
+name: Recheck deferred Windows releases
+on:
+  workflow_run:
+    workflows: [Console CI and Windows release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  recheck:
+    if: >-
+      github.repository == 'Zoneee/MugglesWand-Console' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'repository_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: console-deferred-release-recheck
+      cancel-in-progress: false
+    steps:
+      # A completion is only a signal. Execute the trusted main checkout,
+      # never the event's branch or its artifacts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the first eligible deferred main release
+        run: python3 release/resume_windows.py
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -37,6 +37,10 @@ FIRMWARE_ASSET = "firmware.bin"
 WINDOWS_PROGRAMS = ("MugglesWand-Console.exe", "program/MugglesWand-Console.exe")
 
 
+class PublicationDeferred(ValueError):
+    """A known predecessor or its unconfirmed exception blocks this build."""
+
+
 def verified_file_versions(info, versions):
     expected = dict(product_version=info.version, file_version=info.version,
                     numeric_version=list(version_order(info.version)), prerelease=info.prerelease)
@@ -279,7 +283,7 @@ def pending_predecessor(repo, commit, records, ancestors, is_merge):
 
 
 def allocate_version(repo, commit):
-    require_main_push(commit)
+    require_release_source(commit)
     if repo != REPOSITORY or git("rev-parse", "HEAD") != commit:
         raise ValueError("Version allocation requires the upstream main checkout at the event SHA")
     number = merged_pull_request(commit)
@@ -287,19 +291,19 @@ def allocate_version(repo, commit):
         raise ValueError("Version allocation requires the exact merged main pull request identified by CI")
 
     records = poll_release("Read version history", lambda: release_records(repo))
+    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch" and commit in published_tags(records):
+        report(f"Recovery is already published for {commit}.")
+        return None
     ancestors = first_parent_ancestors(commit)
-    is_merge = cache(merged_pull_request)
-    deadline = time.monotonic() + 80 * 60
-    announced = None
-    while prior := pending_predecessor(repo, commit, records, ancestors, is_merge):
-        if prior != announced:
-            print(f"Waiting for preceding main release {prior} before allocating {commit}.", flush=True)
-            announced = prior
-        if time.monotonic() >= deadline:
-            raise ValueError(f"Preceding main release {prior} is still unpublished or its exception is unconfirmed. "
-                             "Retry this run after that predecessor is settled.")
-        time.sleep(120)
-        records = poll_release("Read preceding release", lambda: release_records(repo))
+    if prior := pending_predecessor(repo, commit, records, ancestors, merged_pull_request):
+        from resume_windows import describe_run, source_run
+
+        try:
+            status = describe_run(source_run(prior))
+        except ValueError as error:
+            status = f"run unknown ({error})"
+        raise PublicationDeferred(f"Deferred {commit}: preceding main release {prior} ({status}) is unpublished "
+                                  "or its exception is unconfirmed. A trusted workflow completion will recheck the order.")
     version = select_version(records, commit)
     if not any((identity := release_build(record)) and identity.commit == commit and not identity.short
                for record in records):
@@ -501,11 +505,20 @@ def verify_publication_version(repo, info, records):
         raise ValueError(f"Preceding main release {prior} is still unpublished or its exception is unconfirmed")
 
 
+def require_release_source(commit):
+    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
+        from resume_windows import require_resume_source
+
+        require_resume_source(commit)
+    else:
+        require_main_push(commit)
+
+
 def publish(repo, info, folder, assets):
     if repo != REPOSITORY:
         raise ValueError("Unexpected publication repository")
     commit, tag = info.commit, info.release_tag
-    require_main_push(commit)
+    require_release_source(commit)
     number = merged_pull_request(commit)
     if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
         raise ValueError("Publication requires the exact merged main pull request identified by CI")
@@ -570,8 +583,16 @@ def main():
         if args.resolve_version:
             if args.candidate or args.publish or args.version:
                 parser.error("--resolve-version only takes --commit")
-            version = (allocate_version(os.environ["GITHUB_REPOSITORY"], args.commit)
-                       if os.environ.get("MERGED_PULL_REQUEST") else rehearsal_version(args.commit))
+            try:
+                version = (allocate_version(os.environ["GITHUB_REPOSITORY"], args.commit)
+                           if os.environ.get("MERGED_PULL_REQUEST") else rehearsal_version(args.commit))
+            except PublicationDeferred as error:
+                report(str(error))
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                    print("deferred=true", file=output)
+                return
+            if version is None:
+                return
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 print(f"version={version}", file=output)
             report(f"Windows candidate version: `{version}` from `{args.commit}`.")
