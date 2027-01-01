@@ -155,7 +155,11 @@ class AlphaGui(simulator.SimulatedWandGUI):
         self.pump(lambda: app.demo_templates.instate(("!disabled",)) and not app._device_job_active)
         initial_boot = app.boot()
         app.demo_templates.invoke()
-        self.pump(lambda: app.current_caps.get("simulation_template") and not app._device_job_active)
+        # The reboot check exposes the template before its follow-up reads
+        # have started. Wait for the confirmed device to finish reconnecting.
+        self.pump(lambda: app.linked and app.current_caps.get("simulation_template")
+                  and not (app._device_job_active or app._check_state_pending
+                           or app.want_bindings or app.want_verify))
         receipt = app.current_caps["simulation_template"]
         self.assertEqual((receipt["count"], receipt["slots"], receipt["seconds"]), (1, [12], 4.5))
         self.assertEqual(len(receipt["sha256"]), 64)

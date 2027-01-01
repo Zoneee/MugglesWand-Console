@@ -9,6 +9,14 @@ from console.build_info import BuildInfo, version_order, version_series
 BUILD_TAG = re.compile(r"v([^+]+)\+([0-9]{8})\.g([0-9a-f]{40})")
 LEGACY_TAG = re.compile(r"windows-([0-9a-f]{40})")
 
+# Item 89, owner decision e1618. Keep these exceptions bound to the exact
+# already-merged commits and their original upstream main runs.
+FAILED_RELEASE_RUNS = {
+    "ebd88f91693493366592b463cf61f47139279677": 53104447101,  # PR #40
+    "75b79e8e0d40d697e1da00dca896e9d7f8642cbb": 53104492445,  # PR #39
+    "2e06cf9d8f67a05741ecb21ca8f4aa8397255831": 53107644033,  # PR #43
+}
+
 
 def release_build(record):
     tag = record.get("tag_name")
@@ -74,9 +82,15 @@ def select_version(records, commit, seed=CONSOLE_VERSION):
     return version
 
 
-def predecessor(commits, published, is_merge):
+def predecessor(commits, published, is_merge, failed_exception):
     """Find the immediate preceding release-eligible commit on main."""
     for commit in commits:
-        if commit in published or is_merge(commit):
+        if commit in published:
+            return commit
+        if commit in FAILED_RELEASE_RUNS:
+            if failed_exception(commit, FAILED_RELEASE_RUNS[commit]):
+                continue
+            return commit
+        if is_merge(commit):
             return commit
     return None

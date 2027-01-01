@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+from functools import cache
 from hashlib import sha256
 from http.client import HTTPException
 import json
@@ -133,12 +134,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def release_request(phase, url, *, method="GET", payload=None, archive=None):
+def release_request(phase, url, *, method="GET", payload=None, archive=None, authenticated=True):
     headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if method == "GET":
+        # A retry or release may have appeared since the previous gate read.
+        headers["Cache-Control"] = "no-cache"
+    if authenticated:
+        headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
     opener = build_opener(NoRedirect())
 
     def send(data=None):
@@ -191,6 +196,77 @@ def release_record(repo, tag, records=None):
     return matches[0] if matches else None
 
 
+def failed_main_run(repo, commit, run_id):
+    # Actions exposes these public reads without additional workflow token permissions.
+    base = f"{API}/repos/{repo}/actions"
+    query = urlencode(dict(head_sha=commit, branch="main", event="push", per_page=100))
+    runs_url = f"{base}/workflows/windows-offline.yml/runs?{query}"
+    phase = f"Check failed main run {run_id} at {commit}"
+    runs = release_request(phase, runs_url, authenticated=False)
+    if not isinstance(runs, dict) or runs.get("total_count") != 1:
+        return False
+    rows = runs.get("workflow_runs")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    run = rows[0]
+    attempt = run.get("run_attempt")
+    expected = dict(id=run_id, head_sha=commit, head_branch="main", event="push",
+                    status="completed", conclusion="failure")
+    if any(run.get(key) != value for key, value in expected.items()) or type(attempt) is not int or attempt < 1:
+        return False
+
+    jobs = release_request(phase, f"{base}/runs/{run_id}/jobs?filter=latest&per_page=100",
+                           authenticated=False)
+    if not isinstance(jobs, dict) or not isinstance(rows := jobs.get("jobs"), list):
+        return False
+    if jobs.get("total_count") != len(rows):
+        return False
+    states = {}
+    for job in rows:
+        if (not isinstance(job, dict) or job.get("head_sha") != commit or job.get("run_id") != run_id
+                or job.get("status") != "completed" or not isinstance(name := job.get("name"), str)
+                or name in states):
+            return False
+        states[name] = job.get("conclusion")
+    tests = {states.get("tests (ubuntu-latest)"), states.get("tests (windows-2025)")}
+    if (states.get("merged-main") != "success" or states.get("publish") != "skipped"
+            or not tests <= {"success", "failure"} or "failure" not in tests):
+        return False
+    # Detect a new run or retry that started while its jobs were being read.
+    return release_request(phase, runs_url, authenticated=False) == runs
+
+
+def first_parent_ancestors(commit):
+    return git("rev-list", "--first-parent", commit).splitlines()[1:]
+
+
+def pending_predecessor(repo, commit, records, ancestors, is_merge):
+    published = published_tags(records)
+    if commit in published:
+        return None
+
+    @cache
+    def tags():
+        return remote_tag_refs(repo)
+
+    def failed_exception(sha, run_id):
+        if any(record.get("target_commitish") == sha
+               or str(record.get("tag_name", "")).endswith(sha) for record in records):
+            return False
+        if any(oid == sha or tag.removesuffix("^{}").endswith(sha) for tag, oid in tags().items()):
+            return False
+        if not failed_main_run(repo, sha, run_id):
+            return False
+        print(f"Passing documented unpublished failure {sha} (run {run_id}).", flush=True)
+        return True
+
+    prior = predecessor(ancestors, published, is_merge, failed_exception)
+    if prior in published:
+        verify_tag(repo, published[prior], prior, required=True)
+        return None
+    return prior
+
+
 def allocate_version(repo, commit):
     require_main_push(commit)
     if repo != REPOSITORY or git("rev-parse", "HEAD") != commit:
@@ -200,23 +276,21 @@ def allocate_version(repo, commit):
         raise ValueError("Version allocation requires the exact merged main pull request identified by CI")
 
     records = poll_release("Read version history", lambda: release_records(repo))
-    published = published_tags(records)
-    if commit in published:
+    if commit in published_tags(records):
         return select_version(records, commit)
-    prior = predecessor(git("rev-list", "--first-parent", commit).splitlines()[1:],
-                        published, merged_pull_request)
-    if prior is not None and prior not in published:
-        print(f"Waiting for preceding main release {prior} before allocating {commit}.", flush=True)
-        deadline = time.monotonic() + 80 * 60
-        while prior not in published:
-            if time.monotonic() >= deadline:
-                raise ValueError(f"Preceding main release {prior} is still unpublished. "
-                                 "Retry this run after that release has completed.")
-            time.sleep(30)
-            records = poll_release("Read preceding release", lambda: release_records(repo))
-            published = published_tags(records)
-    if prior is not None:
-        verify_tag(repo, published[prior], prior, required=True)
+    ancestors = first_parent_ancestors(commit)
+    is_merge = cache(merged_pull_request)
+    deadline = time.monotonic() + 80 * 60
+    announced = None
+    while prior := pending_predecessor(repo, commit, records, ancestors, is_merge):
+        if prior != announced:
+            print(f"Waiting for preceding main release {prior} before allocating {commit}.", flush=True)
+            announced = prior
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Preceding main release {prior} is still unpublished or its exception is unconfirmed. "
+                             "Retry this run after that predecessor is settled.")
+        time.sleep(120)
+        records = poll_release("Read preceding release", lambda: release_records(repo))
     return select_version(records, commit)
 
 
@@ -370,14 +444,26 @@ def upload_asset(repo, record, info, folder, assets, name):
             raise ValueError(f"{error or phase}: asset is missing after readback retries")
 
 
-def verify_tag(repo, tag, commit, *, required=False):
+def remote_tag_refs(repo, *patterns):
     output = subprocess.check_output(
         ["git", "ls-remote", "--tags", f"https://github.com/{repo}.git",
-         f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True, timeout=30)
-    refs = dict(line.split()[::-1] for line in output.splitlines())
+         *patterns], text=True, timeout=30)
+    return dict(line.split()[::-1] for line in output.splitlines())
+
+
+def verify_tag(repo, tag, commit, *, required=False):
+    refs = remote_tag_refs(repo, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     oid = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
     if (required and oid is None) or (oid is not None and oid != commit):
         raise ValueError("Existing release tag is missing or resolves to a different commit")
+
+
+def verify_publication_version(repo, info, records):
+    if select_version(records, info.commit) != info.version:
+        raise ValueError("Allocated release version changed after the Windows build")
+    prior = pending_predecessor(repo, info.commit, records, first_parent_ancestors(info.commit), merged_pull_request)
+    if prior is not None:
+        raise ValueError(f"Preceding main release {prior} is still unpublished or its exception is unconfirmed")
 
 
 def publish(repo, info, folder, assets):
@@ -395,8 +481,7 @@ def publish(repo, info, folder, assets):
         raise ValueError("The exact merge commit must be on main")
     verify_tag(repo, tag, commit)
     records = poll_release(f"Discover {tag}", lambda: release_records(repo))
-    if select_version(records, commit) != info.version:
-        raise ValueError("Allocated release version changed after the Windows build")
+    verify_publication_version(repo, info, records)
     discovered = release_record(repo, tag, records)
     if discovered is None:
         id_, expected_draft = create_draft(repo, info, assets, number)
@@ -411,6 +496,8 @@ def publish(repo, info, folder, assets):
         phase = f"Publish release ID {id_}"
         verify_record(release, repo, id_, info, assets, phase, draft=True, complete=True)
         verify_tag(repo, tag, commit)
+        records = poll_release("Recheck publication order", lambda: release_records(repo))
+        verify_publication_version(repo, info, records)
         try:
             public = release_request(phase, f"{API}/repos/{repo}/releases/{id_}", method="PATCH",
                                      payload={"draft": False, "make_latest": "false" if info.prerelease else "true"})
