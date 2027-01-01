@@ -1,0 +1,43 @@
+name: PR 42 one-shot native Windows diagnosis e1552
+on:
+  push:
+    branches: [diagnostics/pr42-f8-e1552]
+
+permissions:
+  contents: read
+
+jobs:
+  targeted-windows:
+    if: github.event.created && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b3e30593eddb50f4e4e720a4a852e4821f8194a3
+          path: exact-candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Install the previous Windows source-job dependencies
+        shell: pwsh
+        run: python -m pip --isolated install --only-binary=:all: pillow==11.3.0 websockets==15.0.1 numpy==2.0.2
+      - name: Run the two exact original tests once each
+        shell: pwsh
+        run: python -P harness/diagnostic/pr42_windows.py supervise exact-candidate sanitized-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr42-e1552-sanitized-windows-evidence
+          path: |
+            sanitized-evidence/summary.json
+            sanitized-evidence/*-result.json
+            sanitized-evidence/*-timeline.json
+          if-no-files-found: warn
+          retention-days: 14
