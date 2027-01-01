@@ -4,6 +4,8 @@ on:
     workflows: [Console CI and Windows release]
     types: [completed]
     branches: [main]
+  repository_dispatch:
+    types: [console-release-recheck]
 
 permissions:
   contents: read
@@ -12,8 +14,10 @@ jobs:
   recheck:
     if: >-
       github.repository == 'Zoneee/MugglesWand-Console' && github.ref == 'refs/heads/main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'repository_dispatch')
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+       (github.event_name == 'repository_dispatch' && github.event.sender.login == 'github-actions[bot]' &&
+        github.event.sender.type == 'Bot'))
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -31,6 +35,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check the first eligible deferred main release
+        id: reconcile
         run: python3 release/resume_windows.py
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Keep the accepted dispatch receipt if Actions has not listed the run
+        if: steps.reconcile.outputs.receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reconcile.outputs.receipt }}
+          path: ${{ runner.temp }}/console-release-dispatch.json
+          if-no-files-found: error

@@ -13,11 +13,13 @@ from urllib.parse import urlencode
 
 from build_windows import git
 from merged_main import MAIN, REPOSITORY, SHA, merged_pull_request
-from publish_windows import API, pending_predecessor, poll_release, release_records, release_request, report
-from release_version import FAILED_RELEASE_RUNS, published_tags
+from publish_windows import API, pending_predecessor, poll_release, release_records, release_request, report, verify_tag
+from release_version import FAILED_RELEASE_RUNS, published_tags, release_build
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
+RECHECK_WORKFLOW = ".github/workflows/windows-release-recheck.yml"
 EVENT = "console-release-resume"
+RECHECK_EVENT = "console-release-recheck"
 DEFERRED_STEP = "Record predecessor wait"
 ACTIONS = f"{API}/repos/{REPOSITORY}/actions"
 RUNS = f"{ACTIONS}/workflows/windows-offline.yml/runs"
@@ -54,8 +56,8 @@ def action_rows(url, key):
     return rows
 
 
-def trusted_run(run, event):
-    return (run.get("event") == event and run.get("path") == WORKFLOW
+def trusted_run(run, event, workflow=WORKFLOW):
+    return (run.get("event") == event and run.get("path") == workflow
             and run.get("head_branch") == "main"
             and all(isinstance(run.get(key), dict) and run[key].get("full_name") == REPOSITORY
                     for key in ("repository", "head_repository")))
@@ -122,13 +124,17 @@ def main_event(kind):
     return event
 
 
-def require_resume_source(commit=None):
+def bot_dispatch(action, workflow):
     event = main_event("repository_dispatch")
-    if (event.get("action") != EVENT or event.get("sender", {}).get("login") != "github-actions[bot]"
+    if (event.get("action") != action or event.get("sender", {}).get("login") != "github-actions[bot]"
             or event.get("sender", {}).get("type") != "Bot"
-            or os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{WORKFLOW}@{MAIN}"):
+            or os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{workflow}@{MAIN}"):
         raise ValueError("Untrusted release recovery dispatch")
-    payload = event["client_payload"]
+    return event["client_payload"]
+
+
+def require_resume_source(commit=None):
+    payload = bot_dispatch(EVENT, WORKFLOW)
     source = Source(payload["commit"], payload["run_id"], payload["attempt"])
     if commit is not None and source.commit != commit:
         raise ValueError("Recovery dispatch has a different candidate")
@@ -183,10 +189,6 @@ def matching_dispatches(source, since):
     return [run for run in runs if trusted_run(run, "repository_dispatch") and run.get("display_title") == source.title]
 
 
-def dispatched(source, since):
-    return any(consumes_dispatch(run) for run in matching_dispatches(source, since))
-
-
 def consumes_dispatch(run):
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         return True
@@ -205,53 +207,164 @@ def duplicate_recovery(source, run_id):
                for row in matching_dispatches(source, origin["created_at"]))
 
 
-def reconcile():
+def trusted_main_commits():
+    checkout = os.environ["GITHUB_SHA"]
+    if git("rev-parse", "HEAD") != checkout:
+        raise ValueError("Recovery must scan from the trusted main checkout")
+    git("fetch", "--no-tags", f"https://github.com/{REPOSITORY}.git", MAIN)
+    commits = git("rev-list", "--first-parent", "FETCH_HEAD").splitlines()
+    if checkout not in commits:
+        raise ValueError("Recovery checkout is outside current upstream main's first-parent history")
+    return commits
+
+
+def dispatch(event_type, **payload):
+    subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "POST",
+                    f"repos/{REPOSITORY}/dispatches", "--input", "-"],
+                   input=json.dumps(dict(event_type=event_type, client_payload=payload)),
+                   encoding="utf-8", check=True, timeout=20)
+
+
+def published_anchor(commit, commits, records):
+    if commit not in commits:
+        return False
+    matches = [identity for record in records
+               if (identity := release_build(record)) and identity.commit == commit
+               and not identity.draft and record.get("published_at")]
+    if len(matches) != 1:
+        return False
+    verify_tag(REPOSITORY, matches[0].tag, commit, required=True)
+    return True
+
+
+def signal_publication():
+    source = require_resume_source()
+    commits = trusted_main_commits()
+    records = publication_history(source.commit)
+    if not published_anchor(source.commit, commits, records):
+        raise ValueError(f"Recovery publication is not verified for {source.commit}")
+    if ready_source(commits, records) is None:
+        return
+    dispatch(RECHECK_EVENT, commit=source.commit, run_id=source.run_id, attempt=source.attempt,
+             recovery_run_id=int(os.environ["GITHUB_RUN_ID"]), recovery_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+    report(f"Requested next recheck after verified publication of {source.commit}.")
+
+
+def successful_recovery_signal(payload):
+    source = Source(payload["commit"], payload["run_id"], payload["attempt"])
+    run_id, attempt = payload["recovery_run_id"], payload["recovery_attempt"]
+    if any(type(value) is not int or value < 1 for value in (run_id, attempt)):
+        raise ValueError("Invalid publication signal run or attempt")
+    run = action_read(f"{ACTIONS}/runs/{run_id}")
+    if (not trusted_run(run, "repository_dispatch") or run.get("id") != run_id
+            or run.get("run_attempt") != attempt or run.get("display_title") != source.title
+            or not SHA.fullmatch(run.get("head_sha") or "")
+            or run.get("actor", {}).get("login") != "github-actions[bot]"):
+        raise ValueError("Publication signal does not match a trusted recovery attempt")
+    if (run.get("status"), run.get("conclusion")) not in (("in_progress", None), ("completed", "success")):
+        return None
+    # The notifier can still be running. Read the finished publish job for this exact attempt.
+    url = f"{ACTIONS}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    jobs = [job for job in action_rows(url, "jobs") if job.get("name") == "publish"]
+    if (len(jobs) == 1 and jobs[0].get("run_id") == run_id and jobs[0].get("run_attempt") == attempt
+            and jobs[0].get("head_sha") == run.get("head_sha")
+            and jobs[0].get("status") == "completed" and jobs[0].get("conclusion") == "success"):
+        return source.commit
+    return None
+
+
+def push_completion():
     event = main_event("workflow_run")
     signal = event["workflow_run"]
     if (event.get("action") != "completed" or signal.get("status") != "completed"
-            or not isinstance(run_id := signal.get("id"), int)
-            or signal.get("event") not in ("push", "repository_dispatch")
-            or not trusted_run(signal, signal["event"])):
+            or type(run_id := signal.get("id")) is not int or not trusted_run(signal, "push")):
         raise ValueError("Untrusted workflow completion")
     current = action_read(f"{ACTIONS}/runs/{run_id}")
-    if (current.get("id") != run_id or not trusted_run(current, signal["event"])
+    if (current.get("id") != run_id or not trusted_run(current, "push")
             or current.get("head_sha") != signal.get("head_sha")):
         raise ValueError("Workflow completion does not match GitHub readback")
     if current.get("status") != "completed" or current.get("run_attempt") != signal.get("run_attempt"):
         report(f"Awaiting current attempt of signal run {run_id}.")
+        return False
+    return True
+
+
+def publication_history(commit=None):
+    return poll_release("Read publication history for recovery", lambda: release_records(REPOSITORY),
+                        ready=lambda records: commit is None or commit in published_tags(records))
+
+
+def accepted_receipt(name):
+    query = urlencode(dict(name=name, per_page=100))
+    for artifact in action_rows(f"{ACTIONS}/artifacts?{query}", "artifacts"):
+        owner = artifact.get("workflow_run") or {}
+        if artifact.get("name") != name or artifact.get("expired") is not False or owner.get("head_branch") != "main":
+            continue
+        run_id = owner["id"]
+        if type(run_id) is not int or not SHA.fullmatch(owner.get("head_sha") or ""):
+            raise ValueError("Incomplete dispatch receipt provenance")
+        run = action_read(f"{ACTIONS}/runs/{run_id}")
+        if run.get("id") == run_id and run.get("head_sha") == owner.get("head_sha") and any(
+                trusted_run(run, event, RECHECK_WORKFLOW) for event in ("workflow_run", "repository_dispatch")):
+            return True
+    return False
+
+
+def reconcile():
+    published_commit = None
+    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
+        payload = bot_dispatch(RECHECK_EVENT, RECHECK_WORKFLOW)
+        published_commit = poll_release(
+            "Read recovery publish job", lambda: successful_recovery_signal(payload), ready=bool)
+        if not published_commit:
+            report("Recheck held: the recovery publish job is unverified.")
+            return
+    elif not push_completion():
         return
 
-    if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]:
-        raise ValueError("Recovery must scan the trusted main checkout")
-    commits = git("rev-list", "--first-parent", "HEAD").splitlines()
-    records = poll_release("Read publication history for recovery", lambda: release_records(REPOSITORY))
+    commits = trusted_main_commits()
+    records = publication_history(published_commit)
+    if published_commit and not published_anchor(published_commit, commits, records):
+        report(f"Recheck held: public release for {published_commit} is unverified.")
+        return
     if not (ready := ready_source(commits, records)):
         return
     source, run = ready
-    if dispatched(source, run["created_at"]):
+    previous = matching_dispatches(source, run["created_at"])
+    if any(consumes_dispatch(row) for row in previous):
         report(f"Recovery already requested for {source.commit}, {describe_run(run)}.")
         return
-    prior_ids = {row["id"] for row in matching_dispatches(source, run["created_at"])}
-    payload = dict(event_type=EVENT, client_payload=dict(commit=source.commit, run_id=source.run_id,
-                                                         attempt=source.attempt))
-    subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "POST",
-                    f"repos/{REPOSITORY}/dispatches", "--input", "-"],
-                   input=json.dumps(payload), encoding="utf-8", check=True, timeout=20)
-    # Bound the acknowledgement wait so the next observer normally sees this run
-    # before releasing another dispatch for the same source attempt.
-    for delay in (0, 2, 4, 8):
-        if delay:
-            time.sleep(delay)
-        if any(row.get("id") not in prior_ids for row in matching_dispatches(source, run["created_at"])):
-            report(f"Requested recovery for {source.commit}, {describe_run(run)}.")
-            return
-    raise ValueError(f"Recovery request for {source.commit} accepted but not yet visible in Actions")
+    prior_ids = {row["id"] for row in previous}
+    # A proven re-deferral opens a new generation; an unlisted run does not.
+    name = f"resume-accepted-{source.commit}-{source.run_id}-{source.attempt}-{max(prior_ids, default=0)}"
+    if accepted_receipt(name):
+        report(f"Recovery already accepted for {source.commit}; awaiting Actions visibility.")
+        return
+    dispatch(EVENT, commit=source.commit, run_id=source.run_id, attempt=source.attempt)
+    report(f"Recovery request accepted for {source.commit}, {describe_run(run)}.")
+    try:
+        for delay in (0, 2, 4, 8, 16):
+            if delay:
+                time.sleep(delay)
+            if any(row["id"] not in prior_ids for row in matching_dispatches(source, run["created_at"])):
+                return
+    except (ValueError, KeyError) as error:
+        report(f"Actions visibility read failed after dispatch acceptance: {error}")
+    report(f"Recovery run for {source.commit} is not yet visible; retaining its accepted dispatch receipt.")
+    receipt = Path(os.environ["RUNNER_TEMP"]) / "console-release-dispatch.json"
+    receipt.write_text(json.dumps(dict(commit=source.commit, run_id=source.run_id, attempt=source.attempt,
+                                       recheck_run_id=os.environ["GITHUB_RUN_ID"], prior_runs=sorted(prior_ids))),
+                       encoding="utf-8")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print(f"receipt={name}", file=output)
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--identify"]:
             source = require_resume_source()
+            if source.commit not in trusted_main_commits():
+                raise ValueError("Recovery candidate is outside current upstream main's first-parent history")
             if duplicate_recovery(source, int(os.environ["GITHUB_RUN_ID"])):
                 report(f"Recovery already owns {source.commit} from original run {source.run_id}.")
                 raise SystemExit(0)
@@ -260,6 +373,8 @@ if __name__ == "__main__":
                 raise ValueError("Recovery candidate is not a verified upstream main merge")
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 print(f"pull-request={number}\ncommit={source.commit}", file=output)
+        elif sys.argv[1:] == ["--signal-published"]:
+            signal_publication()
         elif not sys.argv[1:]:
             reconcile()
         else:
