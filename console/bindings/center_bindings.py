@@ -32,6 +32,7 @@ class BindingEditor:
         self._binding_preview_generation = 0
         self._binding_preview_timer = None
         self.effects_status = tk.StringVar(root)
+        self.binding_save_hint = tk.StringVar(root)
         self.binding_gesture = tk.StringVar(root, value="0")
         self.binding_enabled = tk.BooleanVar(root, value=True)
         self.binding_function = tk.StringVar(root, value=FUNCTIONS["none"])
@@ -150,7 +151,10 @@ class BindingEditor:
         self.color_bindings_button.pack(side="left", padx=5)
         self.bindings_save_button.pack(side="right")
         self.bind_label = tk.StringVar(value="请先查找魔杖或重新读取绑定")
-        ttk.Label(bar.master, textvariable=self.bind_label, style="Card.TLabel").pack(anchor="w", pady=2)
+        status_row = ttk.Frame(bar.master, style="Card.TFrame")
+        status_row.pack(fill="x")
+        ttk.Label(status_row, textvariable=self.binding_save_hint, style="CardMuted.TLabel").pack(side="right")
+        ttk.Label(status_row, textvariable=self.bind_label, style="Card.TLabel").pack(side="left")
         self.effects_status.set("仅更新手势功能与灯光。立即生效，关机保留，无需训练、编译或 OTA。")
         editor = self.binding_params.master
         editor.configure(padding=10)
@@ -711,27 +715,70 @@ class BindingEditor:
         table["bindings"][n] = deepcopy(self.draft.row(n))
         return table
 
-    def _save_bindings(self, reset=False):
+    def _binding_save_problem(self, reset=False):
         d = self.draft
-        if not d or self._binding_blocked or self._runtime_blocked() or d.uncertain:
+        if not self.linked:
+            if self.checked_session is not None and not self.checked_session.features.control:
+                return "当前连接未核实绑定管理能力，请重新检查或连接支持绑定的魔杖。"
+            return "魔杖未连接。草稿保留，请先查找或重新连接魔杖。"
+        if self.confirming:
+            return "请先完成当前确认。"
+        if self._device_job_active and getattr(self, "device_job", "") == "保存绑定到魔杖":
+            return "正在保存和核对绑定，请等待结果。"
+        if problem := self._mode_problem():
+            return problem
+        if self._runtime_blocked():
+            return "设备正忙，请等待当前任务结束。"
+        if not d or d.identity != self._wand_id or self._binding_blocked:
+            return "绑定尚未核实，请点击「重新读取绑定」。"
+        if d.uncertain:
+            return "上次写入结果未知。草稿保留，请点击「重新读取绑定」。"
+        if d.base.get("config_error") and not reset:
+            return "杖上配置损坏，请核对后使用「恢复损坏配置」。"
+        if not reset and not d.edits:
+            return "没有待保存的修改。"
+        if d.conflicts:
+            return "绑定存在冲突，请在对应手势选择保留哪一份。"
+        for n in range(13):
+            if problem := d.problem(n):
+                return f"手势 {n} · {problem}"
+        if not any(d.row(n)["enabled"] for n in range(13)):
+            return "至少保留一个启用的手势。"
+        return ""
+
+    def _save_bindings(self, reset=False):
+        if problem := self._binding_save_problem(reset):
+            self.effects_status.set(problem)
             return
+        d = self.draft
+        baseline = d.base
+        boot = self.boot()
+        generation = self._device_generation
         try:
             payload = d.payload()
-            if reset:
-                payload["reset"] = True
+            title = "确认恢复损坏配置" if reset else f"确认保存 {len(d.edits)} 项绑定"
+            detail = self._summary() + "\n\n仅写入绑定，模型、采集数据、固件与图案内容保持不变。"
+            self.confirming = True
+            try:
+                self._refresh_device_controls()
+                accepted = self.report(title, detail, confirm=True)
+            finally:
+                self.confirming = False
+                self._refresh_device_controls()
+            if not accepted:
+                return
+            if problem := self._binding_save_problem(reset):
+                self.effects_status.set(problem)
+                return
+            if (generation != self._device_generation or boot != self.boot()
+                    or d is not self.draft or baseline is not d.base or d.payload() != payload):
+                self.effects_status.set("设备或草稿已变化，请重新核对后确认保存。")
+                return
         except ValueError as exc:
             self.effects_status.set(str(exc))
             return
-        if self._mode_problem():
-            self.effects_status.set(self._mode_problem())
-            return
-        title = "确认恢复损坏配置" if reset else f"确认保存 {len(d.edits)} 项绑定"
-        detail = self._summary() + "\n\n仅写入绑定，模型、采集数据、固件与图案内容保持不变。"
-        if not self.report(title, detail, confirm=True):
-            return
-        if self._runtime_blocked() or d is not self.draft or self._mode_problem():
-            self.effects_status.set("设备状态变化，请重新核对")
-            return
+        if reset:
+            payload["reset"] = True
         identity = d.identity
         library = self.current_caps.get("pov_library_sha256")
         if not self._persist():
@@ -739,7 +786,7 @@ class BindingEditor:
         self.effects_status.set("正在核对设备、版本及全部绑定…")
 
         def work(c):
-            return bd.commit(c, identity, payload, library)
+            return bd.commit(c, identity, payload, library, baseline=baseline, expected_boot=boot)
 
         def apply(result):
             status, live = result
@@ -755,7 +802,7 @@ class BindingEditor:
                 self.effects_status.set(
                     f"已同步 · 版本 {live['revision']} · 立即生效，关机保留"
                     if status == "saved"
-                    else "配置版本已变化。独立行已合并，检查冲突后再保存。"
+                    else "杖上内容有变化。已保留待确认草稿，请查看修改或解决冲突。"
                 )
                 self.runtime.request()
                 self.asset_badge()

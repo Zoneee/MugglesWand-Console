@@ -8,7 +8,7 @@ import re
 
 from console.capture.gestures import GESTURES
 from console.device.device_client import DeviceError
-from console.device.identity import inspect_device, state_boot, verify_boot
+from console.device.identity import DeviceChanged, inspect_device, state_boot, verify_boot
 from console.bindings.effects import FUNCTIONS, LIGHTS, THEME_IDS, validate_bindings, validate_params, brightness_percent
 from console.storage.io import atomic_json
 
@@ -229,7 +229,9 @@ class Draft:
         for n in range(13):
             if self.problem(n):
                 raise ValueError(f"手势 {n} · {self.problem(n)}")
-            doc["bindings"][n] = validate_row(deepcopy(self.row(n)))
+            row = validate_row(deepcopy(self.row(n)))
+            if n in self.edits:
+                doc["bindings"][n] = row
         return validate_bindings(doc)
 
     def payload(self):
@@ -255,11 +257,13 @@ def read_table(client, expected):
     return result
 
 
-def commit(client, identity, payload, library_hash):
+def commit(client, identity, payload, library_hash, *, baseline=None, expected_boot=None):
     caps = inspect_device(client, identity)
     if library_hash and caps.get("pov_library_sha256") != library_hash:
         raise DeviceError("设备光绘库已变化，请重新读取后核对")
     state = client.state()
+    if expected_boot is not None and state_boot(state) != expected_boot:
+        raise DeviceChanged("魔杖已重启，请重新读取绑定后确认保存。")
     if (
         state.get("session_id")
         or state.get("transitioning")
@@ -267,7 +271,9 @@ def commit(client, identity, payload, library_hash):
     ):
         raise DeviceError("魔杖正在工作，请先结束当前会话或退出特殊模式")
     live = validate_bindings(client.bindings())
-    if live["revision"] != payload["expected_revision"]:
+    if live["revision"] != payload["expected_revision"] or (
+        baseline is not None and live["bindings"] != baseline["bindings"]
+    ):
         return "conflict", live
     if live.get("config_error") and not payload.get("reset"):
         raise DeviceError("绑定记录损坏，请先明确选择恢复")

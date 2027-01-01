@@ -914,7 +914,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                     self.network_panel.done(msg)
                 if name in ("读取设备状态", "魔杖检查"):
                     self.mark_offline(msg)
-                elif name == "读取设备绑定":
+                elif name == "读取设备绑定" or (name == "保存绑定到魔杖" and isinstance(error, dev.DeviceChanged)):
                     self._binding_blocked = True
                 if name in ("实机操作", "模拟操作"):
                     self.runtime.request()
@@ -1023,9 +1023,6 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         )
         d = self.draft
         count = len(d.edits) if d else 0
-        valid = bool(
-            d and not any(d.problem(i) for i in range(13)) and any(d.row(i)["enabled"] for i in range(13))
-        )
         pending = self._device_job_active or self.critical
         allow = not self.confirming and self._can_perform()
         for i, (home, play) in enumerate(zip(self.home_play, self.trigger_buttons)):
@@ -1051,20 +1048,15 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             allow and not d.problem(n),
             special or (d.problem(n) if d else "") or "请核实绑定",
         )
-        enable(
-            self.bindings_save_button,
-            count
-            and valid
-            and self.linked
-            and not special
-            and not blocked
-            and not self._binding_blocked
-            and not d.uncertain
-            and not d.base.get("config_error"),
-            special or "没有修改或存在待核对的行",
-        )
+        save_problem = self._binding_save_problem()
+        enable(self.bindings_save_button, not save_problem, save_problem)
+        save_hint = save_problem or f"{count} 项待保存，其余手势保持原样。"
+        if self.binding_save_hint.get() != save_hint:
+            self.binding_save_hint.set(save_hint)
         self.bindings_save_button.configure(text=f"保存绑定到魔杖 · {count} 项")
         if d and d.base.get("config_error"):
+            reset_problem = self._binding_save_problem(reset=True)
+            enable(self.bindings_reset_button, not reset_problem, reset_problem)
             self.bindings_reset_button.pack(side="right")
         else:
             self.bindings_reset_button.pack_forget()
