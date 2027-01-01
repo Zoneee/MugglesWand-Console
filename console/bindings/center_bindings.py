@@ -180,7 +180,7 @@ class BindingEditor:
         self.binding_tree.column("light", width=93)
         self.binding_tree.column("trigger", width=94)
         self.binding_tree.heading("enabled", text="状态")
-        self.binding_tree.heading("trigger", text="杖上手势")
+        self.binding_tree.heading("trigger", text="试播已保存")
         self.binding_tree.tag_configure("dirty", foreground="#a05212")
         self.binding_tree.tag_configure("invalid", foreground="#b91c1c")
         self.binding_tree.master.configure(padding=7)
@@ -222,13 +222,14 @@ class BindingEditor:
         )
         self.play_saved.pack(side="left", padx=4)
         self.preview_device = ttk.Button(
-            foot, text="试播当前草稿", style="Primary.TButton", command=lambda: self._perform("preview", origin="bottom")
+            foot, text="试播当前草稿", style="Primary.TButton",
+            command=lambda: self._perform("preview", origin="bottom")
         )
         self.preview_device.pack(side="left", padx=4)
         ttk.Button(foot, text="查看本次执行日志", command=self.open_trigger).pack(side="right")
         ttk.Button(foot, text="打开本地草稿", command=self._offline_draft).pack(side="right", padx=5)
         self.binding_play_hint = ttk.Label(foot, style="Muted.TLabel")
-        self.binding_play_hint.pack(side="left")
+        self.binding_play_hint.pack(side="left", fill="x", expand=True, padx=4)
 
     def _offline_draft(self):
         ids = [p.stem for p in self.drafts.glob("*.json")]
@@ -629,7 +630,7 @@ class BindingEditor:
             + ("    结果待核对，请重新读取" if d.uncertain else "")
         )
         self.comparison.set(
-            "杖上    "
+            "杖上已保存    "
             + bd.row_text(self._saved_rows[n], d.assets)
             + "\n草稿    "
             + (d.edits.get(n, {}).get("error") or bd.row_text(d.row(n), self._assets()))

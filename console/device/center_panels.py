@@ -254,7 +254,7 @@ class Panels:
         self.managed_buttons.append(btn(bar, "重置设备配置…", lambda: self.save_fields("reset")))
         btn(bar, "崩溃诊断 / 终端", self.open_terminal)
         self.management_note = tk.StringVar(value="4.3 固件可使用原网页控制台或终端，高级设置面板需 4.4。")
-        ttk.Label(parent, textvariable=self.management_note, wraplength=875).pack(anchor="w", padx=12, pady=4)
+        ttk.Label(general, textvariable=self.management_note, wraplength=875).pack(anchor="w", padx=12, pady=4)
         self.view_toggle = ttk.Checkbutton(
             monitor,
             text="查看运动数据 · 关闭后按偏好恢复",
@@ -278,6 +278,7 @@ class Panels:
         self.config_outcome_labels = {}
         self.config = None
         self.config_actions = []
+        self.config_action_hint = tk.StringVar(self.root)
         self.network_live = tk.StringVar(value="当前网络 · 尚未连接")
         self.services_live = tk.StringVar(value="服务状态 · 尚未连接")
         self.device_tabs.bind("<<NotebookTabChanged>>", lambda _: self.hide_passwords(), add="+")
@@ -309,8 +310,35 @@ class Panels:
                 style="CardMuted.TLabel",
                 textvariable=(self.network_live if panel is network else self.services_live),
             ).pack(anchor="w", padx=8)
+            row = ttk.Frame(box, style="Card.TFrame")
+            row.pack(side="bottom", fill="x", padx=8, pady=(3, 0))
+            self.config_actions.append(
+                btn(row, "保存设备设置", lambda items=keys: self.save_fields(items), "Primary.TButton")
+            )
+            self.config_actions.append(
+                btn(row, "放弃本页修改", lambda items=keys: self.discard_config(items))
+            )
+            self.config_actions.append(
+                btn(
+                    row,
+                    "清除家庭网络…" if clear == "clear-wifi" else "清除 MQTT…",
+                    lambda key=clear: self.save_fields(key),
+                )
+            )
+            ttk.Label(row, textvariable=self.config_action_hint, style="CardMuted.TLabel", wraplength=480).pack(
+                side="left", fill="x", padx=5
+            )
+            ttk.Label(box, textvariable=self.management_note, style="CardMuted.TLabel", wraplength=860).pack(
+                side="bottom", anchor="w", padx=8, pady=(3, 0)
+            )
+            ttk.Label(
+                box,
+                text="修改密码留空会保留原密码。需要核对时可点「显示」。",
+                style="CardMuted.TLabel",
+                wraplength=840,
+            ).pack(side="bottom", anchor="w", padx=8)
             form = ttk.Frame(box, style="Card.TFrame")
-            form.pack(fill="x", padx=8, pady=5)
+            form.pack(fill="x", padx=8, pady=3)
             form.columnconfigure(1, weight=1)
             i = 0
             for k in keys:
@@ -332,36 +360,16 @@ class Panels:
                     ).pack(side="left", fill="x", expand=True)
                     i += 1
                 ttk.Label(form, text="修改密码" if secret else dev.CONFIG[k], style="Card.TLabel").grid(
-                    row=i, column=0, sticky="w", pady=4, padx=8
+                    row=i, column=0, sticky="w", pady=1, padx=8
                 )
                 var = self.field_values[k] = tk.StringVar()
                 self.fields[k] = ttk.Entry(form, show="*" if secret else "", textvariable=var)
-                self.fields[k].grid(row=i, column=1, sticky="ew", pady=3)
+                self.fields[k].grid(row=i, column=1, sticky="ew", pady=1)
                 outcome = self.config_outcome_labels[k] = ttk.Label(form, style="CardMuted.TLabel")
                 outcome.grid(row=i, column=2, sticky="w", padx=(8, 0))
                 if secret:
                     var.trace_add("write", lambda *_, key=k: self._password_state(key))
                 i += 1
-            ttk.Label(
-                box,
-                text="修改密码留空会保留原密码。仅点「显示」后会显示对应的已保存密码。",
-                style="CardMuted.TLabel",
-                wraplength=840,
-            ).pack(anchor="w")
-            row = line(box, "Card.TFrame")
-            self.config_actions.append(
-                btn(row, "保存设备设置", lambda items=keys: self.save_fields(items), "Primary.TButton")
-            )
-            self.config_actions.append(
-                btn(row, "放弃本页修改", lambda items=keys: self.discard_config(items))
-            )
-            self.config_actions.append(
-                btn(
-                    row,
-                    "清除家庭网络…" if clear == "clear-wifi" else "清除 MQTT…",
-                    lambda key=clear: self.save_fields(key),
-                )
-            )
         self.managed_buttons.extend(w for key, w in self.controls.items() if key != "espnow")
         self.hide_passwords()
 
@@ -714,5 +722,5 @@ class Panels:
             "gesture 0..12   完整模拟手势      pov   图案目录      map list   功能列表\n"
             "ble / espnow   切换服务      network ap / network sta   切换网络\n"
             "config list   配置明文      reboot / sleep / shutdown   重启、休眠、关机\n"
-            "ota   仅进入升级模式。日常安装请在「模型与固件」中完成。",
+            "ota   仅进入升级模式。日常安装请在「模板与固件」中完成。",
         )
