@@ -8,6 +8,7 @@ from console.simulation.scenarios import SCENARIOS
 from console.storage.gesture_dataset import load_attempts
 from tests.fixtures.center import CenterFixture
 from tests.fixtures.firmware import app_image
+from tests.fixtures.training import defaults, personal
 from tests.gui.test_simulated_wand import button
 
 
@@ -47,6 +48,126 @@ class SimulationWorkflowsGUI(CenterFixture):
         with patch("tkinter.filedialog.askopenfilename", return_value=str(path)) as picker:
             button(self.app.pages["模型与固件"], "选择固件文件…").invoke()
         picker.assert_called_once()
+
+    def test_capture_and_trial_shortcuts_follow_the_visible_controls(self):
+        app = self.app
+        self.root.geometry("1150x768+0+0")
+        app.global_check.invoke()
+        self.ready()
+        self.page("手势训练")
+        stamp = 100
+
+        def key(name, action):
+            nonlocal stamp
+            stamp += 2
+            focus = self.root.focus_get()
+            self.assertIsNotNone(focus)
+            focus.event_generate(f"<Key{action}-{name}>", time=stamp)
+
+        def press(name):
+            key(name, "Press")
+            key(name, "Release")
+
+        def click(widget):
+            self.assertTrue(widget.instate(("!disabled",)), widget.cget("text"))
+            widget.focus_force()
+            self.pump()
+            widget.invoke()
+
+        def state(name):
+            self.pump(lambda: app.manual_state == name and app.session is not None)
+
+        app.training_shell.focus_force()
+        self.pump()
+        self.assertEqual(app.stop_button.cget("text"), "停止采集")
+        self.assertTrue(app.stop_button.instate(("disabled",)))
+        press("Escape")
+        self.assertIsNone(app.busy)
+
+        click(app.capture_buttons[0])
+        state("ready")
+        self.assertEqual(app.begin_button.cget("text"), "开始本次 [Space]")
+        press("space")
+        state("recording")
+        self.assertEqual(app.cancel_recording_button.cget("text"), "取消本次 [Esc]")
+        click(app.cancel_recording_button)
+        state("ready")
+        click(app.begin_button)
+        state("recording")
+        press("Escape")
+        state("ready")
+
+        key("space", "Press")
+        state("recording")
+        key("space", "Press")  # Windows sends another press while the key is held.
+        self.pump(lambda: len(app.session.recording) >= 47)
+        self.assertEqual(app.manual_state, "recording")
+        key("space", "Release")
+        press("space")
+        state("preview")
+        self.assertTrue(app.save_button.instate(("!disabled",)), app.feedback.get())
+        press("a")
+        self.pump(lambda: app.manual_state == "ready" and app.statuses[0].count == 1 and not app.critical)
+        self.pump(lambda: app._device_state["actual_mode"] == "capture")
+        self.assertEqual(app.stop_button.cget("text"), "停止采集 [Esc]")
+        press("Escape")
+        self.pump(lambda: app.busy is None)
+
+        app.train_tabs[2].invoke()
+        self.pump(lambda: app.trial_button.instate(("!disabled",)))
+        self.assertEqual(app.trial_button.cget("text"), "进入电脑试练")
+        self.assertTrue(app.begin_button.instate(("disabled",)))
+        press("space")
+        self.assertIsNone(app.busy)
+        click(app.trial_button)  # Do not manually move focus after entering trial.
+        state("ready")
+        self.assertEqual(app.stop_button.cget("text"), "停止试练 [Esc]")
+        self.assertEqual(app.begin_button.cget("text"), "开始本次 [Space]")
+        press("space")
+        state("recording")
+        self.assertEqual(app.end_button.cget("text"), "结束本次 [Space]")
+        self.pump(lambda: len(app.session.recording) >= 75)
+        press("space")
+        self.pump(lambda: app.manual_state == "preview" and app.last_trial)
+        self.assertEqual(app.retry_button.cget("text"), "重录 [R]")
+        press("r")
+        state("ready")
+        click(app.begin_button)
+        state("recording")
+        self.pump(lambda: len(app.session.recording) >= 75)
+        click(app.end_button)
+        self.pump(lambda: app.manual_state == "preview" and app.last_trial)
+        press("Escape")
+        self.pump(lambda: app.busy is None and app.trial_button.instate(("!disabled",)))
+        self.assertEqual(app.phase.get(), "试练已停止")
+        click(app.trial_button)
+        state("ready")
+        click(app.stop_button)
+        self.pump(lambda: app.busy is None)
+        directory = app.sample_directory(app.directory.get())
+        self.assertEqual([row["status"] for row in load_attempts(directory, 0)], ["saved"])
+
+    def test_simulated_legacy_training_shows_sample_status_and_mode_limit(self):
+        app = self.app
+        default = self.tmp / "original"
+        defaults(default)
+        self.enterContext(patch("console.training.training_recipe.DEFAULT_ORIGINAL_DIR", default))
+        app.global_check.invoke()
+        self.ready()
+        self.page("手势训练")
+        app.train_tabs[1].invoke()
+        directory = app.sample_directory(app.directory.get())
+        for index in range(5):
+            personal(directory, number=index)
+        app.target.set("6")
+        app.refresh_button.invoke()
+        self.pump(lambda: "手势 0 已采纳 5/6 条" in app.readiness.get())
+        self.assertTrue(app.train_button.instate(("disabled",)))
+        app.target.set("5")
+        app.refresh_button.invoke()
+        self.pump(lambda: "13 类已覆盖" in app.readiness.get())
+        self.assertIn("请切换实机模式", app.readiness.get())
+        self.assertTrue(app.train_button.instate(("disabled",)))
 
     def test_long_capture_explicit_adoption_demo_trial_and_template_readback(self):
         app = self.app

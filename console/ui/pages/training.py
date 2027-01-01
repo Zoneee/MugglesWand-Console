@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 from console.app.tasks import start_capture_job
 from console.storage.paths import DEFAULT_ORIGINAL_DIR, round_directory
 from console.ui.components.capture_keys import CaptureKeys
+from console.ui.components.controls import enable
 from console.ui.components.gesture_reference import GUIDE_REGIONS, GUIDE_TEXT
 from console.ui.components.sound import FeedbackSound
 from console.ui.dialogs.common import choose_directory
@@ -91,7 +92,11 @@ class TrainingCapture:
         self.mode.trace_add("write", self._schedule_refresh)
         self.seconds.trace_add("write", self._schedule_refresh)
         self.root.bind("<FocusIn>", self._focus_refresh, add=True)
-        self.capture_keys = CaptureKeys(self.training_shell.master, self._capture_key_button)
+        self.capture_keys = CaptureKeys(self.training_shell.master, self._capture_key_button, (
+            self.begin_button, self.end_button, self.save_button, self.discard_button, self.retry_button,
+            self.cancel_recording_button, self.stop_button, self.trial_button,
+            self.previous_gesture, self.next_gesture, *self.capture_buttons, *self.recollect_buttons,
+        ))
         self.notebook.bind("<<NotebookTabChanged>>", self._focus_capture_page, add=True)
         self.root.after(50, self._poll)
 
@@ -266,7 +271,7 @@ class TrainingCapture:
         self.discard_button.grid(row=0, column=0, padx=(0, 6))
         self.cancel_recording_button = ttk.Button(secondary, text="取消本次", command=lambda: self._manual("cancel"))
         self.cancel_recording_button.grid(row=0, column=1, padx=(0, 6))
-        self.stop_button = ttk.Button(secondary, text="停止任务", command=self._stop)
+        self.stop_button = ttk.Button(secondary, text="停止采集", command=self._stop_motion)
         self.stop_button.grid(row=0, column=2)
         self.promote_button = ttk.Button(primary, text="加入补采样本", style="Save.TButton", command=self._promote)
         self.promote_button.grid(row=0, column=4, sticky="w")
@@ -285,7 +290,7 @@ class TrainingCapture:
         self.train_button.grid(row=2, column=0, padx=(0, 8))
         self.upload_button = ttk.Button(bottom, text="上传本轮模型…" if BUNDLE else "前往安装模型", command=self._upload_model)
         self.upload_button.grid(row=2, column=1, padx=(0, 10))
-        self.trial_button = ttk.Button(bottom, text="开始电脑试练", style="Primary.TButton", command=self._trial)
+        self.trial_button = ttk.Button(bottom, text="进入电脑试练", style="Primary.TButton", command=self._trial)
         self.trial_button.grid(row=2, column=2, sticky="w", padx=(0, 8))
         self.actual_template_example = ttk.Button(
             bottom, text="实际模板匹配样例", command=self._actual_template_example
@@ -338,12 +343,13 @@ class TrainingCapture:
             else:
                 self.result_path, model_text = current
                 self.model.set(model_text)
-            self.readiness.set(problem or "训练配方就绪 · 未采类使用原版数据 · 小样本效果需独立试练")
-            self.train_button.configure(state="normal" if not self.busy and not problem else "disabled")
+            self._training_readiness(problem)
             self.upload_button.configure(state="normal" if not self.busy and self.result_path else "disabled")
             diagnostic, _ = diagnostic_info if not live else (self.diagnostic_path, "")
-            self.trial_button.configure(state="normal" if not self.busy and self.capabilities and (self.diagnostic_path or diagnostic or
-                                             getattr(self.device_access, "demo_trial", False)) else "disabled")
+            model_available = self.diagnostic_path or diagnostic or getattr(self.device_access, "demo_trial", False)
+            enable(self.trial_button, not self.busy and self.capabilities and model_available,
+                   "请先结束当前任务" if self.busy else "请先检查魔杖的采集通道" if not self.capabilities
+                   else "请先训练模型，或选择完整历史模型")
             self.restore_button.configure(state="disabled" if self.busy else "normal")
             self.archive_button.configure(state="disabled" if self.busy else "normal")
             self.recover_button.configure(state="disabled" if self.busy else "normal")
@@ -359,8 +365,8 @@ class TrainingCapture:
                 text = "设备识别上限待检查"
             self.duration_status.set(f"本轮最长 {seconds:g} 秒 · {text}")
         except (ValueError, OSError, RuntimeError) as error:
-            self.readiness.set(str(error))
-            for button in [self.train_button, self.upload_button, self.trial_button, *self.capture_buttons, *self.recollect_buttons]:
+            self._training_readiness(str(error))
+            for button in [self.upload_button, self.trial_button, *self.capture_buttons, *self.recollect_buttons]:
                 button.configure(state="disabled")
         for control in self.settings_controls:
             control.configure(state="disabled" if self.busy else "readonly" if control is self.mode_combo else "normal")
@@ -372,11 +378,22 @@ class TrainingCapture:
         self._update_counter()
         self._manual_buttons()
 
+    def _training_readiness(self, problem):
+        simulated_training = self.simulated and self.train_section.get() == "模型训练"
+        note = "模拟场景暂不运行旧模型训练，请切换实机模式。\n" if simulated_training else ""
+        self.readiness.set(note + (problem or "样本核对通过 · 13 类已覆盖，未采类使用原版数据"))
+        self.train_button.configure(state="disabled" if problem or self.simulated else "normal")
+        self.train_button.disabled_reason = problem or ""
+
     def _manual_buttons(self):
         capture_page = self.train_section.get() == "手势采集"
-        capture_ready = (self.busy == "采集" and self.mode.get() == "手动"
-                         and not self.capture_command_pending and not self.critical)
-        active = self.session is not None and not self.cancel.is_set() and (self.busy == "试练" or capture_ready)
+        trial_page = self.train_section.get() == "识别试练"
+        capture = capture_page and self.busy == "采集"
+        trial = trial_page and self.busy == "试练"
+        stoppable = (capture or trial) and not self.critical and not self.cancel.is_set()
+        manual = capture and self.mode.get() == "手动"
+        active = (stoppable and self.session is not None and not self.capture_command_pending
+                  and (manual or trial))
         ready = active and self.manual_state == "ready"
         recording = active and self.manual_state == "recording"
         preview = active and self.manual_state == "preview"
@@ -384,27 +401,30 @@ class TrainingCapture:
         savable = (preview and capture_page and self.busy == "采集" and self.preview is not None
                    and self.preview.get("status") == "preview" and not self.preview.get("invalid_reasons")
                    and self.view_mode == "preview" and self.displayed_attempt_id == self.preview.get("id"))
-        navigate = capture_page and (not self.busy or capture_ready and ready)
+        navigate = capture_page and (not self.busy or manual and ready)
+        stop_label = "停止试练" if trial_page else "停止采集"
+        if (capture or trial) and self.critical:
+            stop_label = "写入中，请等待"
         actions = (
             (self.begin_button, begin, "开始本次", "Space"),
             (self.end_button, recording, "结束本次", "Space"),
             (self.save_button, savable, "采纳本次", "A"),
             (self.discard_button, preview and capture_page, "放弃本次", "D"),
             (self.retry_button, preview, "重录", "R"),
-            (self.cancel_recording_button, recording and capture_page, "取消本次", "Esc"),
+            (self.cancel_recording_button, recording and capture, "取消本次", "Esc"),
             (self.previous_gesture, navigate, "上个手势", "Q"),
             (self.next_gesture, navigate, "下个手势", "E"),
+            (self.stop_button, stoppable, stop_label,
+             "Esc" if self._capture_key_button("escape") is self.stop_button else ""),
         )
         for button, enabled, label, key in actions:
-            available_key = enabled and (capture_page or key == "Space")
-            button.configure(state="normal" if enabled else "disabled",
-                             text=f"{label} [{key}]" if available_key else label)
-        stoppable = self.busy and not self.critical and not self.cancel.is_set()
-        self.stop_button.configure(state="normal" if stoppable else "disabled",
-                                   text="写入中，请等待" if self.critical else "停止任务")
+            state = "normal" if enabled else "disabled"
+            caption = f"{label} [{key}]" if enabled and key else label
+            if button.cget("text") != caption or str(button.cget("state")) != state:
+                button.configure(state=state, text=caption)
         if hasattr(self, "promote_button"):
-            self.promote_button.configure(state="normal" if self.last_trial and (not self.busy or self.busy == "试练" and preview)
-                                          and self.displayed_attempt_id == self.last_trial.get("id") else "disabled")
+            enable(self.promote_button, self.last_trial and (not self.busy or trial and preview)
+                   and self.displayed_attempt_id == self.last_trial.get("id"))
 
     def _can_start_capture(self):
         return (not self.busy and not self.critical and not self.closing and self.mode.get() == "手动"
@@ -414,17 +434,27 @@ class TrainingCapture:
                 and self.capture_buttons[self.selected].instate(("!disabled",)))
 
     def _capture_key_button(self, key):
-        if self.train_section.get() != "手势采集":
-            if self.train_section.get() != "识别试练" or key != "space":
-                return None
-        return {
+        section = self.train_section.get()
+        if section not in ("手势采集", "识别试练"):
+            return None
+        shared = {
             "space": self.end_button if self.busy and self.manual_state == "recording" else self.begin_button,
+            "r": self.retry_button,
+            "escape": self.stop_button,
+        }
+        if section == "识别试练":
+            return shared.get(key)
+        if self.busy == "采集" and self.mode.get() == "手动":
+            if self.manual_state == "recording":
+                shared["escape"] = self.cancel_recording_button
+            elif self.manual_state == "preview":
+                shared["escape"] = None  # Keep the preview available for A, D or R.
+        return {
+            **shared,
             "a": self.save_button,
             "d": self.discard_button,
-            "r": self.retry_button,
             "q": self.previous_gesture,
             "e": self.next_gesture,
-            "escape": self.cancel_recording_button,
         }[key]
 
     def _focus_capture_page(self, _event=None):
@@ -433,8 +463,15 @@ class TrainingCapture:
             return
         focus = self.root.focus_get()
         if focus and focus.winfo_toplevel() == self.root:
-            if focus in (self.root, self.notebook, *self.nav_buttons.values()) or not focus.winfo_ismapped():
-                self.trace.wave.focus_set()
+            if focus in (self.root, self.notebook, *self.nav_buttons.values(), *self.train_tabs) or not focus.winfo_ismapped():
+                self._focus_motion_controls()
+
+    def _focus_motion_controls(self):
+        focus = self.root.focus_get()
+        if (self.training_shell.winfo_ismapped() and self.root.grab_current() is None
+                and focus and focus.winfo_toplevel() == self.root):
+            # The wave canvas can shrink out of view on short windows.
+            self.training_shell.focus_set()
 
     def _begin_capture(self):
         if self.busy:
@@ -582,6 +619,8 @@ class TrainingCapture:
         }[command]
         if button.instate(("disabled",)):
             return
+        if self.root.focus_get() is button:
+            self._focus_motion_controls()
         if self.busy == "采集":
             self.capture_command_pending = command
             if command == "save":
@@ -608,10 +647,7 @@ class TrainingCapture:
         self.live_frames, self.live_filtered, self.preview = [], [], None
         self.view_mode, self.manual_state = "live", "connecting"
         self.trace.reset_view()
-        if self.training_shell.winfo_ismapped() and self.root.grab_current() is None:
-            focus = self.root.focus_get()
-            if focus and focus.winfo_toplevel() == self.root:
-                self.trace.wave.focus_set()
+        self._focus_motion_controls()
         mode = "manual" if self.mode.get() == "手动" else "auto"
         expected_id = self.capabilities.get("device_id")
         access, lifetime = self.device_access, self.connection_epoch.lifetime
@@ -717,6 +753,7 @@ class TrainingCapture:
         self.trace.reset_view()
         expected_id = (self.capabilities or {}).get("device_id")
         self.trial_info.set("电脑模型试练 · 正在核对模型和设备")
+        self._focus_motion_controls()
 
         access, lifetime = self.device_access, self.connection_epoch.lifetime
 
@@ -843,7 +880,8 @@ class TrainingCapture:
                 self._manual_buttons()
                 if self.begin_on_connect and self.manual_state == "ready":
                     self.begin_on_connect = False
-                    if self.capture_keys.accepts(self.trace.wave, "space"):
+                    focus = self.root.focus_get()
+                    if focus in (self.training_shell, self.trace.wave) and self.capture_keys.accepts(focus, "space"):
                         self.begin_button.invoke()
             elif event == "phase":
                 finalized_trial = (self.busy == "试练" and self.manual_state == "preview" and self.last_trial
@@ -884,7 +922,12 @@ class TrainingCapture:
                 self.begin_on_connect = False
                 next_gesture, self.next_capture_gesture = self.next_capture_gesture, None
                 self.progressbar.stop(); self.progressbar.configure(mode="determinate")
-                if event == "failed":
+                if name in ("采集", "试练") and self.linked:
+                    self.connection_epoch.invalidate_status()
+                    self.next_status = 0
+                if name in ("采集", "试练") and self.cancel.is_set() and (event == "done" or payload.get("cancelled")):
+                    self.phase.set("试练已停止" if name == "试练" else "采集已停止，已采纳样本保留")
+                elif event == "failed":
                     if payload.get("cancelled"):
                         self.phase.set("任务已停止，已保存记录保留")
                     else:
@@ -1020,8 +1063,12 @@ class TrainingCapture:
     def _stop(self):
         if self.busy and not self.critical:
             self.cancel.set()
-            self.phase.set("正在停止；已成功保存的样本会保留")
+            self.phase.set("正在停止试练…" if self.busy == "试练" else "正在停止；已成功保存的样本会保留")
             self._manual_buttons()
+
+    def _stop_motion(self):
+        if self.busy in ("采集", "试练") and not self.stop_button.instate(("disabled",)):
+            self._stop()
 
     def _log(self, message):
         text = f"[{datetime.now():%H:%M:%S}] {message}\n"

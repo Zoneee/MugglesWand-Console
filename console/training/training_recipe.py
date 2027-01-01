@@ -78,7 +78,8 @@ def _default_inventory(path_text, sha256):
             output.append({"label": label, "group_id": "original:" + identity, "training_only": False})
             seen.add(identity)
     if len(output) < 3:
-        raise ValueError(f"默认手势 {label} 不足 3 条独立样本")
+        raise ValueError(f"手势 {label} 的原版数据只有 {len(output)} 条独立样本，需要 3 条。"
+                         "请恢复原版数据，或为该手势采足个人样本。")
     return output
 
 
@@ -101,11 +102,19 @@ def source_overview(directory, target=5, max_seconds=3, default_dir=None):
     directory = Path(directory).expanduser().resolve()
     original = Path(default_dir or DEFAULT_ORIGINAL_DIR).expanduser().resolve()
     personal = _personal(directory)
+    needed = max(3, target)
+    counts = personal["counts"]
+    short = [
+        f"手势 {label} 已采纳 {counts[str(label)]}/{needed} 条"
+        for label in range(13)
+        if counts[str(label)] < needed and (counts[str(label)] or label in personal.get("recollect_required", []))
+    ]
+    if short:
+        next_step = "请先把采集目标设为至少 3，再补采。" if target < 3 else "请回到「手势采集」补足并采纳样本。"
+        raise ValueError("、".join(short) + "。" + next_step)
     descriptors, classes = [], {}
     for label in range(13):
-        count = personal["counts"][str(label)]
-        if (count == 0 and label in personal.get("recollect_required", [])) or (0 < count < max(3, target)):
-            raise ValueError(f"手势 {label} 已开始或标记重采，须采足 {max(3, target)} 条；当前 {count} 条")
+        count = counts[str(label)]
         if count:
             selected = [sample for sample in personal["samples"] if sample["gesture"] == label]
             for sample in selected:
@@ -116,7 +125,11 @@ def source_overview(directory, target=5, max_seconds=3, default_dir=None):
             classes[str(label)] = {"source": "personal", "count": count}
         else:
             path = original / f"{label}.csv"
-            defaults = _default_inventory(str(path), file_hash(path))
+            try:
+                defaults = _default_inventory(str(path), file_hash(path))
+            except FileNotFoundError as error:
+                raise ValueError(f"缺少手势 {label} 的原版数据，无法覆盖 13 类。"
+                                 "请恢复项目原版数据，或为该手势采足个人样本。") from error
             descriptors.extend(defaults)
             classes[str(label)] = {"source": "default", "count": len(defaults)}
     _splits(descriptors, 42)
@@ -177,7 +190,8 @@ def _splits(samples, seed):
             target.append(key)
         rng.shuffle(eligible)
         if len(eligible) < 2:
-            raise ValueError(f"手势 {label} 至少需要 2 条独立的普通采集样本用于验证和测试；纠错样本仅用于训练")
+            raise ValueError(f"手势 {label} 已有 {len(eligible)} 条独立的普通采集样本，"
+                             "至少需要 2 条用于验证和测试。请重新独立录制同一手势并采纳样本。")
         for key in forced:
             result["train"].extend(groups[key])
         if len(eligible) >= 3:
@@ -187,7 +201,8 @@ def _splits(samples, seed):
         elif forced:
             assignments = {"test": eligible[:1], "validation": eligible[1:2], "train": []}
         else:
-            raise ValueError(f"手势 {label} 需要至少 3 个独立动作；重复样本不能充当独立验证")
+            raise ValueError(f"手势 {label} 只有 {len(eligible)} 个独立动作，需要至少 3 个。"
+                             "请重新独立录制同一手势并采纳样本。")
         for partition, keys in assignments.items():
             for key in keys:
                 result[partition].extend(groups[key])

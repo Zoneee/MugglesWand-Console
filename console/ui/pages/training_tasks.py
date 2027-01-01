@@ -201,8 +201,8 @@ class Training(TrainingCapture):
             b.configure(style="Primary.TButton" if b.cget("text") == current else "TButton")
         self._show_field(self.training_body, not training)
         if not self.busy and trial and self.last_trial is None:
-            self.phase.set("选择左侧手势，点击「开始电脑试练」")
-            self.feedback.set("电脑试练不会执行杖上功能。完成后可确认标签加入补采。")
+            self.phase.set("选择左侧手势，点击「进入电脑试练」")
+            self.feedback.set("连接就绪后，用「开始本次」记录一个动作。电脑试练不会执行杖上功能。")
         elif not self.busy and not training and not trial:
             self.phase.set("选择左侧手势后开始采集" if self.capabilities else "请查找魔杖并核对采集通道")
             self.feedback.set("样本保存到上方手势目录。手动录制结束后预览并确认保存。")
@@ -237,6 +237,7 @@ class Training(TrainingCapture):
                 self._show_field(w, not trial)
         if self._controls_ready:
             self.refresh()
+            self._focus_capture_page()
 
     def _train(self):
         if self.simulated:
@@ -534,7 +535,6 @@ class Training(TrainingCapture):
             else:
                 button.pack_forget()
         if self.simulated:
-            self.train_button.configure(state="disabled")
             self.train_button.disabled_reason = "当前模拟场景尚未提供模型训练。"
         if self.background:
             self.train_button.configure(state="disabled")
@@ -555,9 +555,12 @@ class Training(TrainingCapture):
             self.train_button.disabled_reason = "快照训练中，可以继续采集。"
         motion_problem = self._motion_problem()
         if motion_problem and not self.busy:
+            if self._check_state_pending or (self._device_job_active and self.device_job == "读取设备状态"):
+                motion_problem = "正在核对设备状态，请稍候"
             for w in (*self.capture_buttons, *self.recollect_buttons, self.trial_button):
                 w.configure(state="disabled")
                 w.disabled_reason = motion_problem
+        self._manual_buttons()
         if self.page_name.get() == "手势训练" and self.busy in ("采集", "试练"):
             self.notice(self.phase.get())
         self.refresh_upgrade()
