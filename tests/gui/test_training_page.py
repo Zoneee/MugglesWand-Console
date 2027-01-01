@@ -170,6 +170,9 @@ class TrainingPageTests(unittest.TestCase):
 
 
     def show_capture_window(self):
+        # These tests exercise keyboard routing at the original full layout.
+        # The compact startup window has its own reachability regression.
+        self.root.geometry("1440x980")
         self.root.deiconify()
         self.root.update()
         self.app.trace.wave.focus_force()
@@ -224,6 +227,7 @@ class TrainingPageTests(unittest.TestCase):
             self.assertEqual(capture_snapshot(), before)
 
             if feedback is not None:
+                self.pump(lambda: not feedback._working)
                 current = {row["id"]: row for row in feedback.store.records()}
                 self.assertEqual({key: current[key] for key in records}, records)
                 created = [row for key, row in current.items() if key not in records]

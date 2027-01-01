@@ -43,13 +43,42 @@ def exercise(app, profile, facts):
         panel.arm_button.invoke()
 
     def f8(expected_page):
-        store = app.feedback_records.store
-        before = len(store.records())
+        feedback = app.feedback_records
+        probe = feedback.acceptance_probe
+        if probe is not None:
+            probe.mark("f8.focus.request")
         app.global_host.focus_force()
-        app.global_host.event_generate("<KeyPress-F8>")
-        rows = store.records()
+        if probe is not None:
+            probe.mark("f8.focus.return")
+        last_layout = feedback._layout_version
+        quiet_since = monotonic()
+
+        def ready_to_capture():
+            nonlocal last_layout, quiet_since
+            layout = feedback._layout_version
+            if (layout != last_layout or app.page_name.get() != expected_page
+                    or app.root.focus_get() is not app.global_host):
+                last_layout = layout
+                quiet_since = monotonic()
+                return False
+            return monotonic() - quiet_since >= 0.10
+
+        # A user sees the settled page before pressing F8. The simulator can
+        # reach its device or recording milestone before Tk has drawn it.
+        yield f"feedback layout · {expected_page}", ready_to_capture
+        before = len(feedback.store.records())
+        receipts = feedback._saved_count
+        if probe is not None:
+            probe.mark("f8.dispatch")
+        app.global_host.event_generate("<KeyPress-F8>", when="tail")
+        yield f"feedback record · {expected_page}", lambda: (
+            not feedback._working and feedback._saved_count > receipts
+        )
+        rows = feedback.store.records()
         require(len(rows) == before + 1 and rows[-1]["context"]["page"] == expected_page,
                 f"F8 did not save one record on {expected_page}")
+        require(rows[-1]["screenshot"] == "saved" and rows[-1]["png"],
+                f"F8 did not save a window screenshot on {expected_page}")
         return rows[-1]
 
     real_marker = profile / "windows-ci-real-marker"
@@ -69,7 +98,7 @@ def exercise(app, profile, facts):
     app.global_check.invoke()
     yield "device overview and recovery", linked
     require(app.device_access.scenario == "no_device" and "76%" in app.headline.get(), "Wrong recovered device")
-    overview = f8("魔杖总览")
+    overview = yield from f8("魔杖总览")
 
     app.nav_buttons["魔杖设置"].invoke()
     app.recognition_switch.invoke()
@@ -145,7 +174,7 @@ def exercise(app, profile, facts):
     yield "retake started", lambda: app.manual_state == "recording" and app.session
     app.password_values["wifi-pass"].set(SECRET)
     require(app.password_values["wifi-pass"].get() == SECRET, "Missing F8 redaction input")
-    capture = f8("手势训练")
+    capture = yield from f8("手势训练")
     require(capture["context"]["capture_phase"] == "recording" and app.manual_state == "recording",
             "F8 changed capture")
     yield "retake with four seconds of input", lambda: app.session and len(app.session.recording) >= 405

@@ -55,6 +55,76 @@ class SimulatedWandGUI(CenterFixture):
         self.app.nav_buttons[name].invoke()
         self.pump(lambda: self.app.page_name.get() == name)
 
+    def test_direct_connection_explains_unavailable_and_confirms_hotspot_write(self):
+        app, panel = self.app, self.panel
+        quick = app.quick_services[1]
+        self.assertTrue(quick.instate(["disabled"]))
+        self.assertIn("查找魔杖", app.espnow_hint.get())
+        app.global_check.invoke()
+        self.ready()
+        self.assertEqual(app.radio_channel, 6)
+        self.assertIn("热点正常", app.espnow_hint.get())
+        self.assertTrue(quick.instate(["disabled"]))
+        quick.invoke()
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 0)
+
+        panel.scenario.set(SCENARIOS["hotspot"])
+        panel.load_button.invoke()
+        app.global_check.invoke()
+        self.ready()
+        self.assertEqual(app.radio_channel, 1)
+        self.assertIn("已关闭", quick.cget("text"))
+        quick.invoke()
+        self.assertTrue(app._device_job_active)
+        self.assertIn("等待魔杖确认", app.espnow_hint.get())
+        self.assertIn("已关闭", quick.cget("text"))
+        self.pump(lambda: not app._device_job_active and app.telemetry.get("espnow") is True)
+        self.assertIn("已开启", quick.cget("text"))
+        self.assertIn("已确认", app.espnow_hint.get())
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 1)
+        self.page("魔杖设置")
+        app.device_tabs.select(3)
+        second = app.controls["espnow"]
+        self.assertEqual(second.cget("text"), quick.cget("text"))
+        second.invoke()
+        self.pump(lambda: not app._device_job_active and app.telemetry.get("espnow") is False)
+        self.assertIn("已关闭", quick.cget("text"))
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 2)
+
+    def test_direct_connection_unknown_state_and_unconfirmed_command(self):
+        from console.device.device_client import DeviceError
+
+        app, panel = self.app, self.panel
+        quick = app.quick_services[1]
+        panel.scenario.set(SCENARIOS["hotspot"])
+        panel.load_button.invoke()
+        app.global_check.invoke()
+        self.ready()
+
+        known = app.telemetry.pop("espnow")
+        app.update_home()
+        self.assertTrue(quick.instate(["disabled"]))
+        self.assertIn("暂未读到", app.espnow_hint.get())
+        self.assertIn("状态未知", quick.cget("text"))
+        app.telemetry["espnow"] = known
+        app.update_home()
+
+        with patch("console.device.center_device.action", side_effect=DeviceError(
+            "测试未确认", payload={"error": "unconfirmed"},
+        )) as action:
+            quick.invoke()
+            self.pump(lambda: not app._device_job_active)
+            action.assert_called_once()
+        self.assertIn("暂未确认", app.espnow_hint.get())
+        self.assertIn("已关闭", quick.cget("text"))
+        self.assertTrue(quick.instate(["disabled"]))
+
+        refresh = button(app.pages["魔杖总览"], "刷新状态")
+        refresh.invoke()
+        self.ready()
+        self.assertTrue(quick.instate(["!disabled"]))
+        self.assertEqual(app.device_access.writes["/api/device/actions"], 0)
+
     def test_overview_bindings_logs_settings_and_reboot_readback(self):
         app, panel = self.app, self.panel
         real_storage, _, real_round, _ = app._real_profile

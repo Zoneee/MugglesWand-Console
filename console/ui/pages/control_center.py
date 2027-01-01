@@ -80,8 +80,15 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.restore_selection = None
         self.root = root
         root.title(f"魔杖控制中心 · {get_build_info().display}")
-        root.geometry("1440x980")
-        root.minsize(1150, 850)
+        width = min(1440, root.winfo_screenwidth() - 32)
+        height = min(980, root.winfo_screenheight() - 80)
+        root.geometry(f"{width}x{height}")
+        root.minsize(min(width, 1150), min(height, 850))
+        if root.tk.call("tk", "windowingsystem") == "win32":
+            # Keep the small initial size, while preserving the normal layout
+            # when this window is resized or moved to a larger monitor.
+            max_width, max_height = root.maxsize()
+            root.maxsize(max(max_width, 1440), max(max_height, 980))
         root.configure(background=BG)
         self._initialize_device(root, history_path)
         self._initialize_training(root, DEFAULT_DIRECTORY if directory is None else directory)
@@ -188,11 +195,13 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         )
         foot = ttk.Frame(root, padding=(10, 4), style="Card.TFrame")
         foot.pack(side="bottom", fill="x")
-        self.task_cancel = btn(foot, "取消任务", self.cancel_task, side="right")
-        self.global_stop = btn(foot, "停止效果 / 退出模式", lambda: self._perform("stop"), side="right")
-        self.feedback_records = Feedback(self, foot, PAGES, legacy_version=globals().get("VERSION"))
+        actions = ttk.Frame(foot, style="Card.TFrame")
+        actions.pack(fill="x")
+        self.task_cancel = btn(actions, "取消任务", self.cancel_task, side="right")
+        self.global_stop = btn(actions, "停止效果 / 退出模式", lambda: self._perform("stop"), side="right")
+        self.feedback_records = Feedback(self, actions, PAGES, status_parent=foot, legacy_version=globals().get("VERSION"))
         self.foot_text = tk.StringVar()
-        ttk.Label(foot, textvariable=self.foot_text, style="Card.TLabel", wraplength=650).pack(anchor="w")
+        ttk.Label(actions, textvariable=self.foot_text, style="Card.TLabel", wraplength=650).pack(fill="x")
         self.notebook = ttk.Notebook(root, style="Pages.TNotebook")
         self.notebook.pack(fill="both", expand=True, padx=3, pady=4)
         self.pages = {}
@@ -206,9 +215,26 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self._layout_pov(self.pages["灯光与光绘"])
         self._layout_settings(self.pages["魔杖设置"])
         self._layout_upgrade(self.pages["模型与固件"])
-        self._layout_home(self.pages[PAGES[0]])
+        self._layout_home(self._overview_view(self.pages[PAGES[0]]))
         self.config_host_entry = self.global_host
         self.notebook.bind("<<NotebookTabChanged>>", self._page_changed)
+
+    def _overview_view(self, parent):
+        view = tk.Canvas(parent, bg=BG, highlightthickness=0)
+        view.feedback_viewport = True
+        bar = ttk.Scrollbar(parent, orient="vertical", command=view.yview, takefocus=True)
+        bar.pack(side="right", fill="y")
+        view.pack(side="left", fill="both", expand=True)
+        view.configure(yscrollcommand=bar.set)
+        contents = ttk.Frame(view)
+        item = view.create_window(0, 0, window=contents, anchor="nw")
+        contents.bind("<Configure>", lambda _: view.configure(scrollregion=view.bbox(item)))
+        view.bind("<Configure>", lambda event: view.itemconfigure(item, width=event.width))
+        bar.bind("<Up>", lambda _: view.yview_scroll(-1, "units"))
+        bar.bind("<Down>", lambda _: view.yview_scroll(1, "units"))
+        bar.bind("<Prior>", lambda _: view.yview_scroll(-1, "pages"))
+        bar.bind("<Next>", lambda _: view.yview_scroll(1, "pages"))
+        return contents
 
     def _layout_home(self, parent):
         self.home_vars = {}
@@ -238,7 +264,8 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             w.pack(side="left", padx=6)
             self.switches.append(w)
         self.quick_services = [btn(bar, key, lambda k=key: self.service(k)) for key in ("ble", "espnow")]
-        self.managed_buttons.extend(self.quick_services)
+        self.managed_buttons.append(self.quick_services[0])
+        self._layout_espnow_hint(parent)
         btn(bar, "刷新状态", self._read_device, side="right")
         self.home_resume = btn(bar, "恢复识别偏好", self._resume, side="right")
         current = block(parent, "最近识别与当前响应")
@@ -510,12 +537,10 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         for (a, b), (one, two) in zip(self.home_vars.values(), cards):
             a.set(one)
             b.set(two)
-        for k, b in zip(("ble", "espnow"), self.quick_services):
-            title = ("BLE" if k == "ble" else "ESP-NOW") + (
-                " · 开" if t.get(k) else " · 关" if k in t else " · —"
-            )
-            for w in (b, self.controls[k]):
-                w.configure(text=title)
+        title = "BLE" + (" · 开" if t.get("ble") else " · 关" if "ble" in t else " · —")
+        for w in (self.quick_services[0], self.controls["ble"]):
+            w.configure(text=title)
+        self._refresh_espnow()
         for i, w in enumerate(self.home_play):
             desc = "待读取"
             if self._saved_rows and self._binding_id == self._wand_id:
@@ -627,6 +652,9 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             self.telemetry_error = value.get("telemetry_error", "")
             self.network_error = value.get("network_error", "")
             self.radio_channel = self._device_state.get("network", {}).get("channel")
+            outcome = self._espnow_result
+            if outcome and outcome[1] == "channel" and self.telemetry.get("espnow_allowed") is True:
+                self._espnow_result = None
         if self.current_caps.get("management_version") != 1:
             self.reset_config(clear=True, reason="当前固件未提供")
             self.management_note.set("当前固件未提供设备配置接口，可使用原网页控制台或终端。")
@@ -648,6 +676,11 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
         self.reset_config(reason="正在读取")
 
         def apply(value):
+            outcome = self._espnow_result
+            received = value.get("telemetry", {}).get("espnow")
+            if outcome and outcome[0] == self._device_generation and outcome[1] == "unconfirmed":
+                if type(received) is bool and received is not outcome[2]:
+                    self._espnow_result = None
             self._apply_device(value)
             self.want_bindings = True
             self.runtime.request()
@@ -882,6 +915,12 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
                     error = exc
             if error:
                 self.feedback_records.error("device_job", error)
+                if name == dev.ESPNOW_JOB:
+                    payload = getattr(error, "payload", None)
+                    code = payload.get("error") if isinstance(payload, dict) else None
+                    _, _, expected = self._espnow_result
+                    self._espnow_result = (self._device_generation,
+                                          code if code in ("channel", "unconfirmed") else "failed", expected)
                 msg = str(error)
                 self.notice(msg)
                 if name in ("查看密码", "读取配置", "保存设备设置", "核验安装与绑定"):
@@ -992,6 +1031,7 @@ class GestureApp(BindingEditor, Panels, Training, Library, Upgrade, BackgroundTa
             )
         for w in self.managed_buttons:
             enable(w, managed, "需要 4.4 固件及空闲设备")
+        self._refresh_espnow()
         editable = managed and self._config_current() and self.background != "编译"
         for w in self.config_actions:
             enable(w, editable, "请先刷新设备设置并结束占用任务")

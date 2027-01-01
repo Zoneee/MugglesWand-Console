@@ -2,6 +2,8 @@
 import ctypes as C
 import struct
 import sys
+from contextlib import nullcontext
+from dataclasses import dataclass
 from io import BytesIO
 
 from PIL import Image
@@ -9,20 +11,43 @@ from PIL import Image
 MASK = (49, 57, 70)
 
 
-def screenshot(window, regions, *, grab=None):
-    """Only explicitly approved static UI rectangles can contribute pixels."""
+@dataclass(frozen=True)
+class WindowCapture:
+    window_id: int
+    width: int
+    height: int
+    display: str
+    regions: tuple
+
+
+def prepare_capture(window, regions):
+    """Read Tk only on its owning thread. The worker gets plain values."""
+    width, height = window.winfo_width(), window.winfo_height()
+    if not window.winfo_viewable() or not regions or not (1 < width <= 4096 and 1 < height <= 4096):
+        return None
+    if sys.platform != "win32" and not (
+        sys.platform.startswith("linux") and window.tk.call("tk", "windowingsystem") == "x11"
+    ):
+        return None
+    return WindowCapture(window.winfo_id(), width, height, window.winfo_screen(), tuple(regions))
+
+
+def screenshot(plan, *, trace=None):
+    """Grab native client pixels and mask them before returning from the worker."""
+    width, height = plan.width, plan.height
     try:
-        width, height = window.winfo_width(), window.winfo_height()
-        if not window.winfo_viewable() or not regions or not (1 < width <= 4096 and 1 < height <= 4096):
-            return None
-        with (grab or _grab_client)(window, width, height) as source:
+        with trace.span("f8.capture") if trace else nullcontext():
+            source = _grab_client(plan, width, height)
+        with source, trace.span("f8.encode") if trace else nullcontext():
             if source.size != (width, height):
                 return None
             with Image.new("RGB", source.size, MASK) as safe:
-                for box in regions:
-                    safe.paste(source.crop(box), box[:2])
-                # A successful native call can still return a blank window.
-                if not any(source.crop(box).getbbox() for box in regions):
+                seen = False
+                for box in plan.regions:
+                    with source.crop(box) as pixels:
+                        safe.paste(pixels, box[:2])
+                        seen = seen or bool(pixels.getbbox())
+                if not seen:
                     return None
                 output = BytesIO()
                 safe.save(output, format="PNG")
@@ -31,11 +56,11 @@ def screenshot(window, regions, *, grab=None):
         return None
 
 
-def _grab_client(window, width, height):
+def _grab_client(plan, width, height):
     if sys.platform == "win32":
-        return _windows_client(window.winfo_id(), width, height)
-    if sys.platform.startswith("linux") and window.tk.call("tk", "windowingsystem") == "x11":
-        return _x11_client(window.winfo_screen(), window.winfo_id(), width, height)
+        return _windows_client(plan.window_id, width, height)
+    if sys.platform.startswith("linux"):
+        return _x11_client(plan.display, plan.window_id, width, height)
     raise OSError("No trusted window capture backend")
 
 
