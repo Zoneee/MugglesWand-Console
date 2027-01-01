@@ -12,6 +12,47 @@ from console.bindings.effects import LIGHTS, FUNCTIONS
 from tests.fixtures.center import CenterFixture
 
 
+class ShortBindingLayoutTests(CenterFixture):
+    def setUp(self):
+        original_tk = tk.Tk
+
+        def scaled_root():
+            root = original_tk()
+            self.original_scaling = root.tk.call("tk", "scaling")
+            root.tk.call("tk", "scaling", 2.0)
+            return root
+
+        with patch("tests.fixtures.center.tk.Tk", side_effect=scaled_root):
+            super().setUp()
+        self.addCleanup(self.root.tk.call, "tk", "scaling", self.original_scaling)
+
+    def test_trial_toolbar_moves_above_the_editor_and_returns_on_a_tall_desktop(self):
+        app = self.app
+        app.device_mode_button.invoke()
+        app.find_button.invoke()
+        self.pump(lambda: app.linked and app.draft and not app.want_bindings and not app._device_job_active)
+        app.go("手势与效果")
+        self.pump()
+        toolbar = app.play_saved.master
+        panes = app.binding_tree.master.master
+        minimum = self.root.minsize()
+
+        for screen_height, desktop_limit in ((1080, 1040), (768, 732), (1080, 1040)):
+            with self.subTest(screen_height=screen_height):
+                with patch.object(self.root, "winfo_screenheight", return_value=screen_height), patch.object(
+                    self.root, "maxsize", return_value=(1366, desktop_limit)
+                ):
+                    self.root.event_generate("<Configure>")
+                    self.pump()
+                self.assertEqual(self.root.minsize(), minimum)
+                self.assertEqual(toolbar.winfo_y() < panes.winfo_y(), screen_height == 768)
+                self.assertIs(app.play_saved.tk_focusNext(), app.preview_device)
+                for button in (app.play_saved, app.preview_device):
+                    self.assertTrue(button.winfo_viewable())
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertTrue(button.instate(["!disabled"]))
+
+
 class BindingConfirmationTests(CenterFixture):
     def setUp(self):
         super().setUp()

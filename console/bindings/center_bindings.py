@@ -45,7 +45,7 @@ class BindingEditor:
 
     def _layout_bindings(self, parent):
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(1, weight=1)
+        parent.rowconfigure(2, weight=1)
         head = ttk.Frame(parent,padding=(12,8),style="Card.TFrame")
         head.grid(row=0,column=0,sticky="ew",padx=16,pady=8)
         row = ttk.Frame(head, style="Card.TFrame"); row.pack(fill="x", pady=(6, 0))
@@ -56,7 +56,7 @@ class BindingEditor:
         self.color_bindings_button = ttk.Button(row, text="载入 13 款纯灯效", command=self._load_color_bindings)
         ttk.Label(head, textvariable=self.effects_status, style="CardMuted.TLabel", wraplength=1100).pack(anchor="w", pady=(8, 0))
         body = ttk.Panedwindow(parent, orient="horizontal")
-        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+        body.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 16))
         listing = ttk.Frame(body, padding=12, style="Card.TFrame")
         editor = ttk.Frame(body, padding=16, style="Card.TFrame")
         body.add(listing, weight=1); body.add(editor, weight=2)
@@ -214,7 +214,7 @@ class BindingEditor:
         self.resolve_button = ttk.Button(actions, text="解决冲突", command=self._resolve)
         self.install_asset = ttk.Button(actions, text="前往安装光绘", command=self._upload_pov)
         foot = ttk.Frame(parent)
-        foot.grid(row=2, column=0, padx=10, pady=5, sticky="ew")
+        foot.grid(row=3, column=0, padx=10, pady=5, sticky="ew")
         self.play_saved = ttk.Button(
             foot,
             text="试播已保存绑定",
@@ -230,6 +230,24 @@ class BindingEditor:
         ttk.Button(foot, text="打开本地草稿", command=self._offline_draft).pack(side="right", padx=5)
         self.binding_play_hint = ttk.Label(foot, style="Muted.TLabel")
         self.binding_play_hint.pack(side="left", fill="x", expand=True, padx=4)
+
+        def position_trial_controls(event=None):
+            if event is not None and event.widget is not self.root:
+                return
+            # A short desktop can have less room than the Console's minimum window height.
+            available = min(self.root.winfo_screenheight(), self.root.maxsize()[1])
+            required = max(self.root.winfo_height(), self.root.minsize()[1])
+            row = 1 if available < required else 3
+            if int(foot.grid_info()["row"]) != row:
+                foot.grid_configure(row=row)
+                # Tk follows sibling stacking order when traversing focus.
+                if row == 1:
+                    foot.lower(body)
+                else:
+                    foot.lift(body)
+
+        position_trial_controls()
+        self.root.bind("<Configure>", position_trial_controls, add="+")
 
     def _offline_draft(self):
         ids = [p.stem for p in self.drafts.glob("*.json")]
