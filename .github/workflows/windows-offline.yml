@@ -70,10 +70,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  windows-zip:
+  release-version:
     needs: merged-main
+    if: needs.merged-main.outputs.pull-request != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      # GitHub only includes existing release drafts for callers with push access.
+      contents: write
+      pull-requests: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the version from upstream main and release history
+        id: resolve
+        run: python3 release/publish_windows.py --resolve-version --commit "$CANDIDATE_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+
+  windows-zip:
+    needs: [merged-main, release-version]
     # PRs have no merged-main job but need the same software acceptance.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (needs.merged-main.outputs.pull-request == '' || needs.release-version.result == 'success') }}
     runs-on: windows-2025
     timeout-minutes: 65
     outputs:
@@ -86,6 +110,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
+      - name: Resolve a rehearsal version from synthetic history
+        if: needs.merged-main.outputs.pull-request == ''
+        id: rehearsal
+        run: python release/publish_windows.py --resolve-version --commit "$env:CANDIDATE_SHA"
       - run: python release/build_windows.py --check-inputs
       - run: >-
           python -m pip --isolated install --index-url https://pypi.org/simple
@@ -94,8 +122,10 @@ jobs:
         id: build
         shell: pwsh
         run: |
-          python release/build_windows.py --output dist --github-output "$env:GITHUB_OUTPUT" --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
+          python release/build_windows.py --version "$env:CONSOLE_VERSION" --output dist --github-output "$env:GITHUB_OUTPUT" --missing-launcher (Join-Path $env:RUNNER_TEMP 'launcher-missing-runtime.exe')
           "candidate-artifact=offline-windows-$($env:CANDIDATE_SHA)-$($env:GITHUB_RUN_ATTEMPT)" >> $env:GITHUB_OUTPUT
+        env:
+          CONSOLE_VERSION: ${{ needs.release-version.outputs.version || steps.rehearsal.outputs.version }}
       - name: Accept the exact pair on an isolated Windows profile
         shell: pwsh
         run: >-
@@ -108,7 +138,9 @@ jobs:
           MUGGLESWAND_ALPHA_RECEIPT: ${{ github.workspace }}/dist/verified-alpha-feedback.json
       - name: Verify the Windows software receipt and ZIPs
         shell: pwsh
-        run: python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA"
+        run: python release/publish_windows.py --candidate dist --commit "$env:CANDIDATE_SHA" --version "$env:CONSOLE_VERSION"
+        env:
+          CONSOLE_VERSION: ${{ needs.release-version.outputs.version || steps.rehearsal.outputs.version }}
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         with:
@@ -129,7 +161,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [merged-main, tests, windows-zip]
+    needs: [merged-main, tests, release-version, windows-zip]
     if: needs.merged-main.outputs.pull-request != ''
     runs-on: ubuntu-latest
     permissions:
@@ -147,7 +179,8 @@ jobs:
         with:
           name: ${{ needs.windows-zip.outputs.candidate-artifact }}
           path: candidate
-      - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --publish
+      - run: python3 release/publish_windows.py --candidate candidate --commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+          CONSOLE_VERSION: ${{ needs.release-version.outputs.version }}

@@ -15,11 +15,12 @@ from urllib.parse import unquote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from build_windows import (BUNDLE_MANIFEST, COMPONENT, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
+from build_windows import (BUNDLE_MANIFEST, COMPONENT, CONSOLE_VERSION, MANIFEST, MAX_BYTES, PACKAGE_LAYOUT, RELEASE,
                            TrainingAsset, asset_url, audit_package, candidate_build, git, is_digest,
                            package_fingerprint, read, sha)
 from console.build_info import version_order
 from merged_main import REPOSITORY, merged_pull_request, require_main_push
+from release_version import predecessor, published_tags, select_version
 
 WINDOWS_CHECKS = (
     "gui", "build_identity", "system_runtime", "simulated_missing_runtime", "interrupted_download",
@@ -44,10 +45,10 @@ def verified_file_versions(info, versions):
         raise ValueError("Windows executable properties differ from the candidate build")
 
 
-def validated_candidate(folder, commit):
+def validated_candidate(folder, commit, version=CONSOLE_VERSION):
     if not is_digest(commit, 40) or git("rev-parse", "HEAD") != commit:
         raise ValueError("Release commit differs from the checked-out candidate")
-    info = candidate_build(commit)
+    info = candidate_build(commit, version)
     console_name, training_name = info.archive("Console"), info.archive("Training")
     receipt = read(folder / "verified-windows.json")
     fingerprint = package_fingerprint()
@@ -167,21 +168,62 @@ def release_request(phase, url, *, method="GET", payload=None, archive=None):
                                   transient=True) from None
 
 
-def release_record(repo, tag):
-    phase = f"Discover release for {tag}"
-    matches = []
+def release_records(repo):
+    phase = "List Console releases"
+    releases = []
     page = 1
     while True:
         records = release_request(phase, f"{API}/repos/{repo}/releases?per_page=100&page={page}")
         if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
             raise ValueError(f"{phase}: invalid release list")
-        matches.extend(record for record in records if record.get("tag_name") == tag)
+        releases.extend(records)
         if len(records) < 100:
             break
         page += 1
+    return releases
+
+
+def release_record(repo, tag, records=None):
+    records = release_records(repo) if records is None else records
+    matches = [record for record in records if record.get("tag_name") == tag]
     if len(matches) > 1:
         raise ValueError("Multiple releases exist for the same commit tag")
     return matches[0] if matches else None
+
+
+def allocate_version(repo, commit):
+    require_main_push(commit)
+    if repo != REPOSITORY or git("rev-parse", "HEAD") != commit:
+        raise ValueError("Version allocation requires the upstream main checkout at the event SHA")
+    number = merged_pull_request(commit)
+    if number is None or str(number) != os.environ.get("MERGED_PULL_REQUEST"):
+        raise ValueError("Version allocation requires the exact merged main pull request identified by CI")
+
+    records = poll_release("Read version history", lambda: release_records(repo))
+    published = published_tags(records)
+    if commit in published:
+        return select_version(records, commit)
+    prior = predecessor(git("rev-list", "--first-parent", commit).splitlines()[1:],
+                        published, merged_pull_request)
+    if prior is not None and prior not in published:
+        print(f"Waiting for preceding main release {prior} before allocating {commit}.", flush=True)
+        deadline = time.monotonic() + 80 * 60
+        while prior not in published:
+            if time.monotonic() >= deadline:
+                raise ValueError(f"Preceding main release {prior} is still unpublished. "
+                                 "Retry this run after that release has completed.")
+            time.sleep(30)
+            records = poll_release("Read preceding release", lambda: release_records(repo))
+            published = published_tags(records)
+    if prior is not None:
+        verify_tag(repo, published[prior], prior, required=True)
+    return select_version(records, commit)
+
+
+def rehearsal_version(commit):
+    previous = candidate_build(commit)
+    return select_version([{"tag_name": previous.release_tag, "target_commitish": previous.commit,
+                            "prerelease": previous.prerelease, "draft": False}], None)
 
 
 def poll_release(phase, lookup, ready=lambda record: True, *, retry_404=False):
@@ -352,7 +394,10 @@ def publish(repo, info, folder, assets):
             or comparison.get("merge_base_commit", {}).get("sha") != commit):
         raise ValueError("The exact merge commit must be on main")
     verify_tag(repo, tag, commit)
-    discovered = poll_release(f"Discover {tag}", lambda: release_record(repo, tag))
+    records = poll_release(f"Discover {tag}", lambda: release_records(repo))
+    if select_version(records, commit) != info.version:
+        raise ValueError("Allocated release version changed after the Windows build")
+    discovered = release_record(repo, tag, records)
     if discovered is None:
         id_, expected_draft = create_draft(repo, info, assets, number)
     else:
@@ -389,12 +434,26 @@ def publish(repo, info, folder, assets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", required=True, type=Path)
+    parser.add_argument("--candidate", type=Path)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--version")
+    parser.add_argument("--resolve-version", action="store_true",
+                        help="Allocate for a verified main merge, otherwise use synthetic release history")
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     try:
-        info, assets = validated_candidate(args.candidate, args.commit)
+        if args.resolve_version:
+            if args.candidate or args.publish or args.version:
+                parser.error("--resolve-version only takes --commit")
+            version = (allocate_version(os.environ["GITHUB_REPOSITORY"], args.commit)
+                       if os.environ.get("MERGED_PULL_REQUEST") else rehearsal_version(args.commit))
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                print(f"version={version}", file=output)
+            report(f"Windows candidate version: `{version}` from `{args.commit}`.")
+            return
+        if not args.candidate or (args.publish and not args.version):
+            parser.error("Windows verification requires --candidate and publication also requires --version")
+        info, assets = validated_candidate(args.candidate, args.commit, args.version or CONSOLE_VERSION)
         report(f"## Windows software acceptance passed\n\nConsole `{info.build_id}` from `{info.commit}`.\n\n"
                + "\n".join(f"- {name} ({asset['bytes']:,} bytes), SHA-256 `{asset['sha256']}`"
                             for name, asset in assets.items())

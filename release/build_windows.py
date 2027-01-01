@@ -26,7 +26,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from build_manual import GUIDE, SOURCE as MANUAL_SOURCE, build as build_manual, render as render_manual
-from console.build_info import BUNDLE_MANIFEST, VERSION as CONSOLE_VERSION, BuildInfo
+from console.build_info import BUNDLE_MANIFEST, VERSION as CONSOLE_VERSION, BuildInfo, version_series
 from console.training.training_runtime import COMPONENT, MANIFEST, MAX_BYTES, VERSION, TrainingAsset, asset_url
 from windows_native import build_launcher, is_runtime, stage_system_runtime, write_version_files
 
@@ -84,10 +84,12 @@ def git(*command):
     return subprocess.check_output(["git", "-C", str(ROOT), *command]).decode("utf-8").strip()
 
 
-def candidate_build(commit):
+def candidate_build(commit, version=CONSOLE_VERSION):
+    if version_series(version) != version_series(CONSOLE_VERSION):
+        raise ValueError("Candidate version belongs to a different Console release series")
     timestamp = int(git("show", "-s", "--format=%ct", commit))
     build_date = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
-    return BuildInfo(CONSOLE_VERSION, build_date, commit)
+    return BuildInfo(version, build_date, commit)
 
 
 def fingerprint_sources():
@@ -370,10 +372,18 @@ def stage_console_sources(scripts: Path) -> None:
     build_manual(scripts / GUIDE, copy_images=True)
 
 
+def write_version_hook(work, info):
+    version_hook = work / "console_version_hook.py"
+    version_hook.write_text(
+        f"from console import build_info\nbuild_info.VERSION = {info.version!r}\n", encoding="ascii")
+    return version_hook
+
+
 def stage_console(inputs, work, info, asset, training_imports, python_license, *, test_only=False, missing_launcher=None):
     version_file = write_version_files(work, info)
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
         "--name", "MugglesWand-Console", "--version-file", version_file,
+        "--runtime-hook", write_version_hook(work, info),
         "--workpath", work / "freeze", "--specpath", work,
         "--distpath", work / "dist", ROOT / "main.py", cwd=ROOT,
         env=dict(os.environ, SOURCE_DATE_EPOCH=git("show", "-s", "--format=%ct", asset.console_commit),
@@ -412,13 +422,13 @@ def stage_console(inputs, work, info, asset, training_imports, python_license, *
     return bundle
 
 
-def build(inputs, output, *, test_only=False, missing_launcher=None):
+def build(inputs, output, *, version=CONSOLE_VERSION, test_only=False, missing_launcher=None):
     check_inputs(inputs)
     if sys.platform != "win32" or platform.python_version() != VERSION or platform.machine().upper() != "AMD64":
         raise ValueError("Packaging requires Windows x64 and Python 3.12.10")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Build the ZIPs from a clean, committed Console checkout")
-    info = candidate_build(git("rev-parse", "HEAD"))
+    info = candidate_build(git("rev-parse", "HEAD"), version)
     console_name, training_name = info.archive("Console"), info.archive("Training")
     output.mkdir(parents=True, exist_ok=True)
     for name in (console_name, training_name):
@@ -446,6 +456,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--check-inputs", action="store_true")
     parser.add_argument("--test-only", action="store_true")
+    parser.add_argument("--version", default=CONSOLE_VERSION, help="Version allocated by release CI")
     parser.add_argument("--missing-launcher", type=Path)
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
@@ -454,7 +465,7 @@ if __name__ == "__main__":
         if args.check_inputs:
             check_inputs(inputs)
         else:
-            info = build(inputs, args.output.resolve(), test_only=args.test_only,
+            info = build(inputs, args.output.resolve(), version=args.version, test_only=args.test_only,
                          missing_launcher=args.missing_launcher.resolve() if args.missing_launcher else None)
             if args.github_output:
                 with args.github_output.open("a", encoding="utf-8", newline="\n") as results:

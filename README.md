@@ -324,3 +324,4 @@ python3 3.Software/4.GestureTrainer/release/check_console.py --with-companion
 - `release/build_windows.py` 先根据现有的 Python 3.12.10、Windows CPU wheels 和固定许可材料构建训练组件，再把该 ZIP 的版本、地址、大小和 SHA-256 锁入 Console。两个 ZIP 都使用 Windows 系统安装的 Visual C++ 运行库。基础固件、固件源码、ESP32 工具链及 PlatformIO 均独立交付。 [Windows 构建与许可记录](release/windows-dependencies.md)
 - Linux 和 Windows 执行 Console 单测。Windows runner 从中文和空格路径解压同一候选的双 ZIP，使用空白用户目录和本机模拟发行地址，验收实际点击、首次下载、中断与校验失败、取消与并行准备、断网重启、CPU 训练、实际推理、离线手册和模型安装 v1 回环。回环还覆盖旧固件、丢失上传响应后的恢复以及拒绝错误模型回读。PR 和直接推送的 ZIP 留在 runner 上。
 - 自动发包仅由真实 PR 合并到 `main` 的提交触发，要求本仓 Linux 和 Windows 单测通过，且同一提交的双 ZIP 通过 Windows 软件验收。`alpha`、`beta` 和 `rc` 均在 GitHub 标记为预发布，保留已有的 Latest 发行版。发布前核对两份 ZIP 与回执中的构建信息、EXE 属性、大小和 SHA-256，发布后读回标签和资产。每个附件必须小于 2 GiB。实机 OTA、离线手势识别和掉电恢复仍未验证。
+- 发布前按 `main` 的合并顺序从已发布版本分配下一个序号。Alpha 继续同一版本系列的序号（例如 `5.0.0-alpha.1` → `5.0.0-alpha.2`），正式版继续同一主、次版本的修订号。已发布和已有草稿的同一提交沿用原版号。如果前一项符合发布条件的合并仍未发布，后续合并最多等待 80 分钟。超时后可在前一项发布完成后重跑。PR 使用合成发布历史演练这个分配过程。
