@@ -24,6 +24,21 @@ env:
   CANDIDATE_SHA: ${{ github.sha }}
 
 jobs:
+  actions-evidence-auth:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Read the exact rehearsal run with its job token
+        shell: bash
+        run: >-
+          gh api --hostname github.com "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          | jq -e --arg repository "$GITHUB_REPOSITORY" --argjson id "$GITHUB_RUN_ID"
+          '.id == $id and .event == "pull_request" and .repository.full_name == $repository'
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   tests:
     if: github.event_name != 'repository_dispatch'
     strategy:
@@ -68,6 +83,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -91,6 +107,14 @@ jobs:
         run: python3 release/resume_windows.py --identify
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Record the rate-limited recovery
+        if: failure() && steps.resume.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.resume.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
 
   release-version:
     needs: merged-main
@@ -100,6 +124,7 @@ jobs:
     env:
       CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit }}
     permissions:
+      actions: read
       # GitHub only includes existing release drafts for callers with push access.
       contents: write
       pull-requests: read
@@ -121,6 +146,14 @@ jobs:
       - name: Record predecessor wait
         if: steps.resolve.outputs.deferred == 'true'
         run: echo "Deferred before packaging. The workflow completion observer will recheck eligible main builds."
+      - name: Record the rate-limited recovery
+        if: failure() && steps.resolve.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.resolve.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
 
   windows-zip:
     needs: [merged-main, release-version]
@@ -204,6 +237,7 @@ jobs:
        (github.event_name == 'repository_dispatch' && needs.tests.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     env:
@@ -227,13 +261,22 @@ jobs:
         with:
           name: ${{ needs.windows-zip.outputs.candidate-artifact }}
           path: candidate
-      - run: >-
+      - id: publish
+        run: >-
           python3 release/publish_windows.py --candidate candidate --source accepted-source
           --commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
           CONSOLE_VERSION: ${{ needs.release-version.outputs.version }}
+      - name: Record the rate-limited recovery
+        if: failure() && steps.publish.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.publish.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
 
   signal-recheck:
     needs: publish
@@ -241,6 +284,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     steps:
