@@ -442,7 +442,9 @@ class PublicationTests(unittest.TestCase):
         self.public = dict(self.complete, draft=False)
         self.expectations = []
         self.addCleanup(self.assertEqual, self.expectations, [])
-        self.start_patch(patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42"))
+        self.start_patch(patch.dict(os.environ, MERGED_PULL_REQUEST="1", GITHUB_RUN_ID="42",
+                                    GITHUB_SHA=self.commit))
+        self.start_patch(patch.object(recovery, "tag_preflight", return_value=False))
         self.start_patch(patch.object(release, "require_main_push"))
         self.start_patch(patch.object(release, "candidate_version_seed", return_value=BUILD.version))
         self.start_patch(patch.object(release, "merged_pull_request", return_value=1))

@@ -9,6 +9,7 @@ from console.build_info import BuildInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import publish_windows as publisher
+import resume_windows as recovery
 from release_version import FAILED_RELEASE_RUNS, published_tags, select_version
 
 DATE = "2026-12-30"
@@ -263,9 +264,11 @@ class VersionSequenceTests(unittest.TestCase):
             ([run_list, job_list, retry], False),
         ):
             with (self.subTest(responses=responses),
-                  patch.object(publisher, "release_request", side_effect=responses) as api):
+                  patch.object(recovery, "action_read", side_effect=responses) as api):
                 self.assertIs(publisher.failed_main_run(publisher.REPOSITORY, PR43, run_id), expected)
-                self.assertTrue(all(call.kwargs == {"authenticated": False} for call in api.call_args_list))
+                self.assertTrue(all(not call.kwargs for call in api.call_args_list))
+                if expected:
+                    self.assertIn(f"/runs/{run_id}/attempts/1/jobs?", api.call_args_list[1].args[0])
 
 class CandidateSeedTests(unittest.TestCase):
     def test_pr_rehearsal_freezes_first_beta_without_advancing_the_stage(self):

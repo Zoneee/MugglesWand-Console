@@ -24,6 +24,21 @@ env:
   CANDIDATE_SHA: ${{ github.sha }}
 
 jobs:
+  actions-evidence-auth:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Read the exact rehearsal run with its job token
+        shell: bash
+        run: >-
+          gh api --hostname github.com "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          | jq -e --arg repository "$GITHUB_REPOSITORY" --argjson id "$GITHUB_RUN_ID"
+          '.id == $id and .event == "pull_request" and .repository.full_name == $repository'
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   tests:
     if: github.event_name != 'repository_dispatch'
     strategy:
@@ -68,12 +83,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
-      pull-request: ${{ steps.lookup.outputs.pull-request || steps.resume.outputs.pull-request }}
-      commit: ${{ steps.lookup.outputs.commit || steps.resume.outputs.commit }}
+      pull-request: ${{ steps.lookup.outputs.pull-request || steps.resume.outputs.pull-request || steps.inline1.outputs.pull-request || steps.inline2.outputs.pull-request || steps.inline3.outputs.pull-request }}
+      commit: ${{ steps.lookup.outputs.commit || steps.resume.outputs.commit || steps.inline1.outputs.commit || steps.inline2.outputs.commit || steps.inline3.outputs.commit }}
+      retries-started: ${{ steps.inline3.outputs.started || steps.inline2.outputs.started || steps.inline1.outputs.started || github.event.client_payload.retry || '0' }}
     steps:
+      - name: Start the recovery job budget
+        if: github.event_name == 'repository_dispatch'
+        run: |
+          python3 -c 'import time; print("CONSOLE_RELEASE_JOB_STARTED=" + str(time.monotonic()))' >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -88,9 +109,48 @@ jobs:
       - name: Verify the completed original main checks and deferred candidate
         if: github.event_name == 'repository_dispatch'
         id: resume
+        continue-on-error: ${{ github.event_name == 'repository_dispatch' }}
         run: python3 release/resume_windows.py --identify
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 1
+        id: inline1
+        if: steps.resume.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.resume.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 2
+        id: inline2
+        if: steps.inline1.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline1.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 3
+        id: inline3
+        if: steps.inline2.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline2.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Record the rate-limited recovery
+        if: steps.inline3.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inline3.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Stop unverified release evidence
+        if: >-
+          !cancelled() && steps.resume.outcome == 'failure' &&
+          steps.inline1.outputs.completed != 'true' && steps.inline2.outputs.completed != 'true' &&
+          steps.inline3.outputs.completed != 'true'
+        run: exit 1
 
   release-version:
     needs: merged-main
@@ -98,14 +158,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+      CONSOLE_RETRIES_STARTED: ${{ needs.merged-main.outputs.retries-started }}
       CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit }}
     permissions:
+      actions: read
       # GitHub only includes existing release drafts for callers with push access.
       contents: write
       pull-requests: read
     outputs:
-      version: ${{ steps.resolve.outputs.version }}
+      version: ${{ steps.resolve.outputs.version || steps.inline1.outputs.version || steps.inline2.outputs.version || steps.inline3.outputs.version }}
+      retries-started: ${{ steps.inline3.outputs.started || steps.inline2.outputs.started || steps.inline1.outputs.started || needs.merged-main.outputs.retries-started }}
     steps:
+      - name: Start the recovery job budget
+        if: github.event_name == 'repository_dispatch'
+        run: |
+          python3 -c 'import time; print("CONSOLE_RELEASE_JOB_STARTED=" + str(time.monotonic()))' >> "$GITHUB_ENV"
       # Recovery uses release policy from the trusted main event checkout.
       - uses: actions/checkout@v4
         with:
@@ -114,13 +182,52 @@ jobs:
           persist-credentials: false
       - name: Resolve the version from upstream main and release history
         id: resolve
+        continue-on-error: ${{ github.event_name == 'repository_dispatch' }}
         run: python3 release/publish_windows.py --resolve-version --commit "$CANDIDATE_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+      - name: Retry rate-limited release evidence 1
+        id: inline1
+        if: steps.resolve.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.resolve.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 2
+        id: inline2
+        if: steps.inline1.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline1.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 3
+        id: inline3
+        if: steps.inline2.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline2.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Record the rate-limited recovery
+        if: steps.inline3.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inline3.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Record predecessor wait
-        if: steps.resolve.outputs.deferred == 'true'
+        if: steps.resolve.outputs.deferred == 'true' || steps.inline1.outputs.deferred == 'true' || steps.inline2.outputs.deferred == 'true' || steps.inline3.outputs.deferred == 'true'
         run: echo "Deferred before packaging. The workflow completion observer will recheck eligible main builds."
+      - name: Stop unverified release evidence
+        if: >-
+          !cancelled() && steps.resolve.outcome == 'failure' &&
+          steps.inline1.outputs.completed != 'true' && steps.inline2.outputs.completed != 'true' &&
+          steps.inline3.outputs.completed != 'true'
+        run: exit 1
 
   windows-zip:
     needs: [merged-main, release-version]
@@ -130,7 +237,7 @@ jobs:
       (github.event_name == 'pull_request' ||
        (github.event_name == 'push' && needs.merged-main.result == 'success' &&
         needs.merged-main.outputs.pull-request == '') ||
-       needs.release-version.outputs.version != '')
+       (needs.release-version.result == 'success' && needs.release-version.outputs.version != ''))
     runs-on: windows-2025
     timeout-minutes: 65
     env:
@@ -199,19 +306,28 @@ jobs:
     needs: [merged-main, tests, release-version, windows-zip]
     if: >-
       !cancelled() && needs.merged-main.result == 'success' &&
-      needs.windows-zip.result == 'success' && needs.release-version.outputs.version != '' &&
+      needs.windows-zip.result == 'success' && needs.release-version.result == 'success' &&
+      needs.release-version.outputs.version != '' &&
       (needs.tests.result == 'success' ||
        (github.event_name == 'repository_dispatch' && needs.tests.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     env:
+      MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
+      CONSOLE_RETRIES_STARTED: ${{ needs.release-version.outputs.retries-started }}
+      CONSOLE_VERSION: ${{ needs.release-version.outputs.version }}
       CANDIDATE_SHA: ${{ needs.merged-main.outputs.commit }}
     concurrency:
       group: windows-release-${{ needs.release-version.outputs.version }}
       cancel-in-progress: false
     steps:
+      - name: Start the recovery job budget
+        if: github.event_name == 'repository_dispatch'
+        run: |
+          python3 -c 'import time; print("CONSOLE_RELEASE_JOB_STARTED=" + str(time.monotonic()))' >> "$GITHUB_ENV"
       # Run current main's release policy; verify the packages against their exact source.
       - uses: actions/checkout@v4
         with:
@@ -227,13 +343,53 @@ jobs:
         with:
           name: ${{ needs.windows-zip.outputs.candidate-artifact }}
           path: candidate
-      - run: >-
+      - id: publish
+        continue-on-error: ${{ github.event_name == 'repository_dispatch' }}
+        run: >-
           python3 release/publish_windows.py --candidate candidate --source accepted-source
           --commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish
         env:
           GH_TOKEN: ${{ github.token }}
           MERGED_PULL_REQUEST: ${{ needs.merged-main.outputs.pull-request }}
           CONSOLE_VERSION: ${{ needs.release-version.outputs.version }}
+      - name: Retry rate-limited release evidence 1
+        id: inline1
+        if: steps.publish.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.publish.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 2
+        id: inline2
+        if: steps.inline1.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline1.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Retry rate-limited release evidence 3
+        id: inline3
+        if: steps.inline2.outputs.rate_receipt != ''
+        uses: ./.github/actions/release-inline-retry
+        with:
+          rate-receipt: ${{ steps.inline2.outputs.rate_receipt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Record the rate-limited recovery
+        if: steps.inline3.outputs.rate_receipt != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inline3.outputs.rate_receipt }}
+          path: ${{ runner.temp }}/console-release-rate.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Stop unverified release evidence
+        if: >-
+          !cancelled() && steps.publish.outcome == 'failure' &&
+          steps.inline1.outputs.completed != 'true' && steps.inline2.outputs.completed != 'true' &&
+          steps.inline3.outputs.completed != 'true'
+        run: exit 1
 
   signal-recheck:
     needs: publish
@@ -241,6 +397,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     steps:

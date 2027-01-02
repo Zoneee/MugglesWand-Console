@@ -284,12 +284,12 @@ def release_record(repo, tag, records=None):
 
 
 def failed_main_run(repo, commit, run_id):
-    # Actions exposes these public reads without additional workflow token permissions.
+    from resume_windows import action_read
+
     base = f"{API}/repos/{repo}/actions"
     query = urlencode(dict(head_sha=commit, branch="main", event="push", per_page=100))
     runs_url = f"{base}/workflows/windows-offline.yml/runs?{query}"
-    phase = f"Check failed main run {run_id} at {commit}"
-    runs = release_request(phase, runs_url, authenticated=False)
+    runs = action_read(runs_url)
     if not isinstance(runs, dict) or runs.get("total_count") != 1:
         return False
     rows = runs.get("workflow_runs")
@@ -302,8 +302,7 @@ def failed_main_run(repo, commit, run_id):
     if any(run.get(key) != value for key, value in expected.items()) or type(attempt) is not int or attempt < 1:
         return False
 
-    jobs = release_request(phase, f"{base}/runs/{run_id}/jobs?filter=latest&per_page=100",
-                           authenticated=False)
+    jobs = action_read(f"{base}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     if not isinstance(jobs, dict) or not isinstance(rows := jobs.get("jobs"), list):
         return False
     if jobs.get("total_count") != len(rows):
@@ -320,7 +319,7 @@ def failed_main_run(repo, commit, run_id):
             or not tests <= {"success", "failure"} or "failure" not in tests):
         return False
     # Detect a new run or retry that started while its jobs were being read.
-    return release_request(phase, runs_url, authenticated=False) == runs
+    return action_read(runs_url) == runs
 
 
 def first_parent_ancestors(commit):
@@ -667,7 +666,7 @@ def require_release_source(commit):
     return None
 
 
-def publish(repo, info, folder, assets):
+def publication_preflight(repo, info):
     if repo != REPOSITORY:
         raise ValueError("Unexpected publication repository")
     commit, tag = info.commit, info.release_tag
@@ -682,19 +681,29 @@ def publish(repo, info, folder, assets):
         raise ValueError("The exact merge commit must be on main")
     pinned_tag = verify_tag(repo, tag, commit) is not None
     records = poll_release(f"Discover {tag}", lambda: release_records(repo))
-    guarded_retry = False
     if source is not None:
-        from resume_windows import PUBLISH_READ_FAILURE_SOURCE, require_clean_publish_recovery
+        from resume_windows import PUBLISH_READ_FAILURE_SOURCE, require_clean_publish_recovery, tag_preflight
 
-        guarded_retry = source == PUBLISH_READ_FAILURE_SOURCE
-        if guarded_retry:
-            require_clean_publish_recovery(commit, records, info.version)
+        required = tag_preflight(commit, os.environ["GITHUB_SHA"], info.version)
+        if required and not pinned_tag:
+            raise ValueError("Existing release tag is missing for the historical workflow tree")
+        if source == PUBLISH_READ_FAILURE_SOURCE:
+            require_clean_publish_recovery(commit, records, info.version, pinned=required)
     verify_publication_version(repo, info, records)
-    discovered = release_record(repo, tag, records)
+    return source, number, pinned_tag, release_record(repo, tag, records)
+
+
+def publish(repo, info, folder, assets):
+    from resume_windows import EvidenceThrottled, record_recovery_throttle
+
+    commit, tag = info.commit, info.release_tag
+    try:
+        source, number, pinned_tag, discovered = publication_preflight(repo, info)
+    except EvidenceThrottled as error:
+        record_recovery_throttle(error)
+        raise
     if discovered is None:
         pinned_tag = verify_tag(repo, tag, commit, required=pinned_tag) is not None
-        if guarded_retry and pinned_tag:
-            raise ValueError("A tag appeared before the Alpha.11 recovery could create its draft")
         id_, expected_draft = create_draft(repo, info, assets, number, pinned_tag=pinned_tag)
     else:
         id_, expected_draft = release_id(discovered, f"Select release for {tag}"), None
@@ -758,8 +767,14 @@ def main():
             if args.candidate or args.publish or args.version:
                 parser.error("--resolve-version only takes --commit")
             try:
-                version = (allocate_version(os.environ["GITHUB_REPOSITORY"], args.commit)
-                           if os.environ.get("MERGED_PULL_REQUEST") else rehearsal_version(args.commit))
+                from resume_windows import EvidenceThrottled, record_recovery_throttle
+
+                try:
+                    version = (allocate_version(os.environ["GITHUB_REPOSITORY"], args.commit)
+                               if os.environ.get("MERGED_PULL_REQUEST") else rehearsal_version(args.commit))
+                except EvidenceThrottled as error:
+                    record_recovery_throttle(error)
+                    raise
             except PublicationDeferred as error:
                 report(str(error))
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

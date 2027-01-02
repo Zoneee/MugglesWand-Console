@@ -6,6 +6,8 @@ on:
     branches: [main]
   repository_dispatch:
     types: [console-release-recheck]
+  schedule:
+    - cron: '3-58/5 * * * *'
 
 permissions:
   contents: read
@@ -16,11 +18,13 @@ jobs:
       github.repository == 'Zoneee/MugglesWand-Console' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository) ||
+       github.event_name == 'schedule' ||
        (github.event_name == 'repository_dispatch' && github.event.sender.login == 'github-actions[bot]' &&
         github.event.sender.type == 'Bot'))
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     concurrency:
@@ -46,3 +50,16 @@ jobs:
           name: ${{ steps.reconcile.outputs.receipt }}
           path: ${{ runner.temp }}/console-release-dispatch.json
           if-no-files-found: error
+      - name: Reserve the next Windows release retry
+        if: steps.reconcile.outputs.retry_reservation != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reconcile.outputs.retry_reservation }}
+          path: ${{ runner.temp }}/console-release-retry.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Dispatch the reserved Windows release retry
+        if: steps.reconcile.outputs.retry_reservation != ''
+        run: python3 release/resume_windows.py --dispatch-rate-retry
+        env:
+          GH_TOKEN: ${{ github.token }}

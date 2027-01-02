@@ -1,9 +1,10 @@
 """Recheck deferred Windows publications after a trusted main workflow completes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -17,6 +18,9 @@ from publish_windows import (API, RETRY_DELAYS, ReleaseRequestError, candidate_v
                              poll_release, release_records, release_request, remote_tag_refs, report,
                              verify_public_recovery, verify_tag)
 from release_version import FAILED_RELEASE_RUNS, published_tags, release_build, select_version
+from release_retry import (INLINE_STEP, INLINE_STOP, MAX_RETRIES, RATE_RECORD, RETRY_PLAN, SCHEDULE,
+                           UPLOAD_PLAN, UPLOAD_RATE, EvidenceThrottled, emit_record, rate_name, read_archive,
+                           record_throttle, reservation_name, retry_time)
 
 WORKFLOW = ".github/workflows/windows-offline.yml"
 RECHECK_WORKFLOW = ".github/workflows/windows-release-recheck.yml"
@@ -28,7 +32,6 @@ ACTIONS = f"{API}/repos/{REPOSITORY}/actions"
 RUNS = f"{ACTIONS}/workflows/windows-offline.yml/runs"
 ACTION_READ_BACKOFF = (2, 5, 10, 0)
 ACTION_READ_WAIT_BUDGET = 45
-ACTION_RATE_LIMIT_WAIT_BUDGET = 120
 
 
 @dataclass(frozen=True)
@@ -69,12 +72,14 @@ PUBLISH_READ_FAILURE_JOB = 164633319686
 PUBLISH_READ_FAILURE_ARTIFACT = 18410813706
 PUBLISH_READ_FAILURE_ARTIFACT_DIGEST = "sha256:3444fb6d1405792a85d11231c248b314ce7ab6a598b6ca679d4cbe99fafa0105"
 PUBLISH_READ_FAILURE_VERSION = "5.0.0-alpha.11"
+ALPHA11_FIRST_RETRY = 53167824157
+ALPHA11_FIRST_RETRY_JOB = 164642799077
+ALPHA11_FIRST_RETRY_CHECKOUT = "16582601a9847fbf0943a108710011878d9624c5"
 PUBLISH_STEP = ('Run python3 release/publish_windows.py --candidate candidate --source accepted-source '
                 '--commit "$CANDIDATE_SHA" --version "$CONSOLE_VERSION" --publish')
 
 
 def action_read(url):
-    # Keep public Actions evidence reads on the existing anonymous API route.
     route = urlsplit(url)
     upstream = urlsplit(ACTIONS)
     if ((route.scheme, route.netloc) != (upstream.scheme, upstream.netloc)
@@ -85,16 +90,16 @@ def action_read(url):
     waited = 0
     for fallback in ACTION_READ_BACKOFF:
         try:
-            return release_request(phase, url, authenticated=False)
+            return release_request(phase, url)
         except ReleaseRequestError as error:
+            if error.status in (403, 429):
+                if error.transient and error.retry_after is not None and math.isfinite(error.retry_after):
+                    raise EvidenceThrottled(phase, error) from None
+                raise
             if not fallback or not error.transient:
                 raise
-            is_throttle = error.status in (403, 429) and error.retry_after is not None
-            if error.status in (403, 429) and not is_throttle:
-                raise
-            budget = ACTION_RATE_LIMIT_WAIT_BUDGET if is_throttle else ACTION_READ_WAIT_BUDGET
             delay = max(fallback, error.retry_after or 0)
-            if waited + delay > budget:
+            if waited + delay > ACTION_READ_WAIT_BUDGET:
                 report(f"{error}; server retry delay exceeds the remaining evidence-read budget.")
                 raise
             report(f"{error}; retrying evidence read in {delay:g}s.")
@@ -231,6 +236,23 @@ def require_resume_source(commit=None):
     return source
 
 
+def record_recovery_throttle(error):
+    # No state is persisted for pull requests, push builds, or other actors.
+    if os.environ.get("GITHUB_EVENT_NAME") != "repository_dispatch":
+        return
+    payload = bot_dispatch(EVENT, WORKFLOW)
+    source = Source(payload["commit"], payload["run_id"], payload["attempt"])
+    dispatched = payload.get("retry", 0)
+    started = int(os.environ.get("CONSOLE_RETRIES_STARTED") or dispatched)
+    if type(dispatched) is not int or not 0 <= dispatched <= started <= MAX_RETRIES:
+        raise ValueError("Unexpected Windows release retry count")
+    due = record_throttle(source, started, error)
+    if due is None:
+        report(f"{error}; {source.title} exhausted its retry budget.")
+    else:
+        report(f"{error}; retained {source.title}; next eligible {datetime.fromtimestamp(due, timezone.utc).isoformat()}.")
+
+
 def describe_run(run):
     if run is None:
         return "run unknown"
@@ -238,7 +260,7 @@ def describe_run(run):
         f"{run.get('status') or 'unknown'} / {run.get('conclusion') or 'no conclusion'}"
 
 
-def ready_source(commits, records):
+def ready_source(commits, records, *, prove=True):
     """Consider just the first unreleased eligible merge past the last public anchor."""
     published = published_tags(records)
     unpublished = []
@@ -254,7 +276,7 @@ def ready_source(commits, records):
             report(f"Recovery held at {commit}: {describe_run(run)}. A completed source run is required.")
             return None
         source = Source(commit, run["id"], run["run_attempt"])
-        if not deferred_source(source, run):
+        if prove and not deferred_source(source, run):
             report(f"Recovery held at {commit}: {describe_run(run)}. No verified unbuilt release with passing checks.")
             return None
         prior = pending_predecessor(REPOSITORY, commit, records, commits[commits.index(commit) + 1:],
@@ -262,12 +284,8 @@ def ready_source(commits, records):
         if prior is not None:
             report(f"Recovery held for {commit} by predecessor {prior}: {describe_run(source_run(prior))}.")
             return None
-        if source == PUBLISH_READ_FAILURE_SOURCE:
-            version = select_version(records, commit, seed=candidate_version_seed(commit))
-            require_clean_publish_recovery(commit, records, version)
-            if git("rev-parse", f"{commits[0]}:.github/workflows") != git(
-                    "rev-parse", f"{commit}:.github/workflows"):
-                raise ValueError("Alpha.11 recovery requires the same upstream workflow tree")
+        if prove and source == PUBLISH_READ_FAILURE_SOURCE:
+            retry_tag_preflight(source, commits, records)
         if source in (VERSION_FAILURE_SOURCE, EVIDENCE_FAILURE_SOURCE):
             if any((identity := release_build(record)) and identity.commit == commit for record in records):
                 raise ValueError("The known prebuild failure unexpectedly already has a release record")
@@ -289,15 +307,35 @@ def matching_dispatches(source, since):
     return [run for run in runs if trusted_run(run, "repository_dispatch") and run.get("display_title") == source.title]
 
 
-def require_clean_publish_recovery(commit, records, version):
+def require_clean_publish_recovery(commit, records, version, *, pinned=False):
     tag = f"v{PUBLISH_READ_FAILURE_VERSION}"
     if version != PUBLISH_READ_FAILURE_VERSION or any(
             record.get("tag_name") == tag or record.get("target_commitish") == commit
             or ((identity := release_build(record)) and identity.commit == commit) for record in records):
         raise ValueError("The Alpha.11 recovery already has a Release or a different allocation")
     refs = remote_tag_refs(REPOSITORY)
-    if f"refs/tags/{tag}" in refs or commit in refs.values():
+    expected = {f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"} if pinned else set()
+    if ((not pinned and f"refs/tags/{tag}" in refs)
+            or any(ref not in expected and oid == commit for ref, oid in refs.items())):
         raise ValueError("The Alpha.11 recovery already has a tag")
+
+
+def tag_preflight(commit, checkout, version):
+    changed = git("diff", "--name-only", "--no-renames", "--diff-filter=AM", checkout, commit,
+                  "--", ".github/workflows/")
+    if changed:
+        report(f"Workflow compatibility requires v{version} to already point at {commit}.")
+    return bool(changed)
+
+
+def retry_tag_preflight(source, commits, records, *, reopen=False):
+    version = select_version(records, source.commit, seed=candidate_version_seed(source.commit))
+    pinned = tag_preflight(source.commit, commits[0], version)
+    verify_tag(REPOSITORY, f"v{version}", source.commit, required=pinned)
+    if source == PUBLISH_READ_FAILURE_SOURCE:
+        require_clean_publish_recovery(source.commit, records, version, pinned=pinned)
+    elif reopen and any((identity := release_build(record)) and identity.commit == source.commit for record in records):
+        raise ValueError("Rate-limited recovery already has a release or draft")
 
 
 def pinned_publish_read_failure(run):
@@ -384,18 +422,263 @@ def consumes_dispatch(run, source=None):
                 and passed_step(jobs["release-version"], DEFERRED_STEP))
 
 
-def duplicate_recovery(source, run_id):
+def duplicate_recovery(source, run_id, retry=0, *, commits=()):
     origin = read_source(source)
     if not matches_source(origin, source):
         raise ValueError("The original main run changed before recovery")
     previous = [row for row in matching_dispatches(source, origin["created_at"]) if row["id"] < run_id]
+    if retry:
+        plan = rate_plan(source, previous, commits=commits, permitted=retry, active_run=run_id)
+        approved = reservation(source, retry, commits)
+        if (plan is None or approved is None or plan["ordinal"] != retry
+                or any(approved.get(key) != value for key, value in plan.items())
+                or time.time() < plan["due"]):
+            raise ValueError("No valid due reservation for the Windows release retry")
+        return False
     return prior_dispatch_consumes(source, previous)
 
 
 def prior_dispatch_consumes(source, previous):
-    if source == PUBLISH_READ_FAILURE_SOURCE and not any(pinned_publish_read_failure(row) for row in previous):
-        raise ValueError("Missing the pinned Alpha.11 failed recovery")
+    if source == PUBLISH_READ_FAILURE_SOURCE:
+        if (not any(pinned_publish_read_failure(row) for row in previous)
+                or not any(row.get("id") == ALPHA11_FIRST_RETRY for row in previous)):
+            raise ValueError("Missing the pinned Alpha.11 recovery history; retry budget is preserved")
+        # Both dispatches are known to have already happened. Only a verified
+        # rate receipt/reservation in the common path may move this source.
+        return True
     return any(consumes_dispatch(row, source) for row in previous)
+
+
+def retry_artifact(name, *, rows=None):
+    if rows is None:
+        query = urlencode(dict(name=name, per_page=100))
+        rows = action_rows(f"{ACTIONS}/artifacts?{query}", "artifacts")
+    else:
+        rows = [row for row in rows if row.get("name") == name]
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0].get("name") != name or rows[0].get("expired") is not False:
+        raise ValueError(f"Ambiguous or expired trusted retry record: {name}")
+    artifact, = rows
+    owner = artifact.get("workflow_run") or {}
+    if (any(type(value) is not int or value < 1 for value in (artifact.get("id"), owner.get("id")))
+            or owner.get("repository_id") != 1503319384 or owner.get("head_repository_id") != 1503319384
+            or owner.get("head_branch") != "main" or not SHA.fullmatch(owner.get("head_sha") or "")):
+        raise ValueError("Untrusted Windows release retry artifact owner")
+    digest = artifact.get("digest")
+    if not isinstance(digest, str) or not digest.startswith("sha256:") or len(digest) != 71:
+        raise ValueError("Missing Windows release retry artifact digest")
+    return artifact["id"], owner, digest
+
+
+def artifact_record(artifact, filename):
+    return read_archive(f"{ACTIONS}/artifacts/{artifact[0]}/zip", filename, artifact[2])
+
+
+def required_rate_job(jobs, phase, *, documentary=False):
+    earlier = {"merged-main": (), "release-version": ("merged-main",),
+               "publish": ("merged-main", "release-version", "windows-zip")}
+    failing_step = {"merged-main": "Verify the completed original main checks and deferred candidate",
+                    "release-version": ALLOCATE_STEP, "publish": PUBLISH_STEP}
+    if phase not in earlier:
+        return False
+    stages = {"merged-main", "release-version", "windows-zip", "publish"}
+    job = jobs.get(phase, {})
+    state = job.get("conclusion") if documentary else "failure"
+    if state not in ("failure", "cancelled", "timed_out"):
+        return False
+    expected = {name: "success" if name in earlier[phase] else state if name == phase else "skipped"
+                for name in stages}
+    if not job_conclusions(jobs, expected | {"tests": "skipped", "signal-recheck": "skipped"}):
+        return False
+    if not documentary:
+        return step_ended(job, failing_step[phase], "failure")
+    entered = any(step.get("name", "").startswith(INLINE_STEP) and step.get("started_at")
+                  and step.get("conclusion") != "skipped" for step in job.get("steps", []))
+    return entered and (step_ended(job, INLINE_STOP, "failure") or state in ("cancelled", "timed_out"))
+
+
+def historical_alpha11_rate(source, latest):
+    if source != PUBLISH_READ_FAILURE_SOURCE or latest.get("id") != ALPHA11_FIRST_RETRY:
+        return None
+    if latest.get("head_sha") != ALPHA11_FIRST_RETRY_CHECKOUT or latest.get("conclusion") != "failure":
+        raise ValueError("Alpha.11 historical recovery checkout differs")
+    jobs = completed_jobs(ALPHA11_FIRST_RETRY, ALPHA11_FIRST_RETRY_CHECKOUT, attempt=1)
+    if (not required_rate_job(jobs, "merged-main")
+            or jobs["merged-main"].get("id") != ALPHA11_FIRST_RETRY_JOB
+            or action_rows(f"{ACTIONS}/runs/{ALPHA11_FIRST_RETRY}/artifacts?per_page=100", "artifacts")):
+        raise ValueError("The known Alpha.11 read-only failure no longer matches")
+    observed = int(datetime.fromisoformat(jobs["merged-main"]["completed_at"]).timestamp())
+    # The precise anonymous reset was not logged. Preserve that prior dispatch as retry 1,
+    # wait out a full anonymous quota window, and read the original evidence anew.
+    return dict(started=1, due=retry_time(observed, observed + 3600, 1))
+
+
+def recovery_rate(source, latest):
+    if (not trusted_run(latest, "repository_dispatch") or latest.get("display_title") != source.title
+            or latest.get("actor", {}).get("login") != "github-actions[bot]"
+            or latest.get("status") != "completed" or latest.get("run_attempt") != 1
+            or latest.get("conclusion") not in ("failure", "cancelled", "timed_out")):
+        return None
+    if migrated := historical_alpha11_rate(source, latest):
+        return migrated
+    run_id = latest["id"]
+    rows = action_rows(f"{ACTIONS}/runs/{run_id}/artifacts?per_page=100", "artifacts")
+    artifact = None
+    documentary = True
+    for ordinal in reversed(range(MAX_RETRIES + 1)):
+        if artifact := retry_artifact(rate_name(run_id, 1, ordinal), rows=rows):
+            break
+    if artifact is None:
+        documentary = False
+        artifact = retry_artifact(rate_name(run_id, 1), rows=rows)
+    if artifact is None:
+        return None
+    _, owner, _ = artifact
+    if owner["id"] != run_id or owner["head_sha"] != latest["head_sha"]:
+        raise ValueError("Rate-limit evidence came from another recovery")
+    receipt = artifact_record(artifact, RATE_RECORD)
+    if (receipt.get("source") != asdict(source) or receipt.get("run_id") != run_id
+            or receipt.get("attempt") != 1 or receipt.get("status") not in (403, 429)):
+        raise ValueError("Wrong source in Windows release throttle receipt")
+    phase = receipt.get("phase")
+    jobs = completed_jobs(run_id, latest["head_sha"], attempt=1)
+    if (not required_rate_job(jobs, phase, documentary=documentary)
+            or (not documentary and not passed_step(jobs[phase], UPLOAD_RATE))):
+        raise ValueError("Rate-limit receipt was not produced by the failed proof job")
+    started = receipt.get("started")
+    if documentary and started != ordinal:
+        raise ValueError("Rate-limit receipt ordinal differs from its official artifact")
+    completed = datetime.fromisoformat(jobs[phase]["completed_at"]).timestamp()
+    observed, reset = receipt.get("observed"), receipt.get("reset")
+    beginning = datetime.fromisoformat(jobs[phase]["started_at"]).timestamp()
+    if type(observed) is not int or not beginning <= observed <= completed + 1:
+        raise ValueError("Rate-limit observation is outside the official job window")
+    due = None if type(started) is int and started == MAX_RETRIES else retry_time(observed, reset, started)
+    if receipt.get("due") != due:
+        raise ValueError("Inconsistent Windows release retry deadline")
+    # Revalidate attempt after reading its jobs and artifact.
+    current = action_read(f"{ACTIONS}/runs/{run_id}")
+    if any(current.get(key) != latest.get(key) for key in (
+            "id", "run_attempt", "head_sha", "status", "conclusion", "display_title")):
+        raise ValueError("Recovery attempt changed while reading its rate-limit receipt")
+    return receipt
+
+
+def retry_ancestry(source, checkout, commits):
+    return checkout in commits and source.commit in commits[commits.index(checkout):]
+
+
+def reservation(source, ordinal, commits):
+    artifact = retry_artifact(reservation_name(source, ordinal))
+    if artifact is None:
+        return None
+    _, owner, _ = artifact
+    if not retry_ancestry(source, owner["head_sha"], commits):
+        raise ValueError("Windows release reservation is outside trusted main history")
+    run = action_read(f"{ACTIONS}/runs/{owner['id']}")
+    ingress = run.get("event")
+    if (owner["id"] != run.get("id") or owner["head_sha"] != run.get("head_sha")
+            or (ingress == "repository_dispatch" and run.get("actor", {}).get("login") != "github-actions[bot]")):
+        raise ValueError("Untrusted release retry reservation run")
+    plan = artifact_record(artifact, RETRY_PLAN)
+    if (plan.get("source") != asdict(source) or plan.get("ordinal") != ordinal
+            or plan.get("recheck") != owner["id"] or plan.get("attempt") != run.get("run_attempt")):
+        raise ValueError("Windows release retry reservation identity mismatch")
+    phase = plan.get("inline")
+    if phase is None:
+        if ingress not in ("workflow_run", "schedule", "repository_dispatch") or not trusted_run(
+                run, ingress, RECHECK_WORKFLOW):
+            raise ValueError("Untrusted release retry reservation workflow")
+    elif (phase not in ("merged-main", "release-version", "publish") or ingress != "repository_dispatch"
+          or not trusted_run(run, ingress) or run.get("display_title") != source.title
+          or plan.get("previous_run") != run.get("id")):
+        raise ValueError("Untrusted inline release retry reservation workflow")
+    rows = action_rows(f"{ACTIONS}/runs/{owner['id']}/attempts/{plan['attempt']}/jobs?per_page=100", "jobs")
+    def recorded_step(job):
+        if phase is None:
+            return passed_step(job, UPLOAD_PLAN)
+        return any(step.get("name", "").startswith(INLINE_STEP) and step.get("started_at")
+                   and step.get("conclusion") != "skipped" for step in job.get("steps", []))
+
+    if not any(job.get("name") == (phase or "recheck") and job.get("run_id") == owner["id"]
+               and job.get("run_attempt") == plan["attempt"] and job.get("head_sha") == owner["head_sha"]
+               and recorded_step(job) for job in rows):
+        raise ValueError("Windows release retry reservation upload is not verified")
+    return plan
+
+
+def rate_plan(source, history, *, commits, permitted=None, active_run=None):
+    if not history:
+        return None
+    latest = max(history, key=lambda run: run["id"])
+    if not (rate := recovery_rate(source, latest)):
+        return None
+    if not retry_ancestry(source, latest.get("head_sha"), commits):
+        raise ValueError("Windows release throttle receipt is outside trusted main history")
+    if (latest["id"] == ALPHA11_FIRST_RETRY and source == PUBLISH_READ_FAILURE_SOURCE
+            and not any(verified_publish_read_failure(row) for row in history if row["id"] == PUBLISH_READ_FAILURE_RUN)):
+        raise ValueError("Missing verified original Alpha.11 publisher and native ZIP evidence")
+    started = rate["started"]
+    for ordinal in range(1, MAX_RETRIES + 1):
+        expected = ordinal <= started and not (source == PUBLISH_READ_FAILURE_SOURCE and ordinal == 1)
+        previous = reservation(source, ordinal, commits)
+        if (previous is not None and active_run is not None and previous.get("inline")
+                and previous.get("recheck") == active_run):
+            previous = None  # The current run is proving its earlier cross-job admission.
+        if expected:
+            issuer = previous.get("previous_run", latest["id"] + 1) if previous else latest["id"] + 1
+            if issuer > latest["id"] or (issuer == latest["id"] and not previous.get("inline")):
+                raise ValueError("A prior Windows release retry reservation is missing, expired or inconsistent")
+        if not expected and previous is not None and ordinal != permitted:
+            report(f"Retry {ordinal} is already reserved for {source.title}.")
+            return None
+    if started == MAX_RETRIES:
+        report(f"{source.title} exhausted its three evidence retries.")
+        return None
+    return dict(source=asdict(source), ordinal=started + 1, due=rate["due"], previous_run=latest["id"])
+
+
+def dispatch_reserved_retry():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{RECHECK_WORKFLOW}@{MAIN}":
+        raise ValueError("Windows release retries require the trusted recheck workflow")
+    if event == "schedule":
+        require_retry_schedule()
+    elif event == "repository_dispatch":
+        bot_dispatch(RECHECK_EVENT, RECHECK_WORKFLOW)
+    elif event == "workflow_run":
+        if not push_completion():
+            raise ValueError("The retry signal is no longer the official main completion")
+    else:
+        raise ValueError("Untrusted Windows release retry invocation")
+    plan = json.loads((Path(os.environ["RUNNER_TEMP"]) / RETRY_PLAN).read_bytes())
+    source = Source(**plan["source"])
+    ordinal = plan["ordinal"]
+    if (type(ordinal) is not int or not 1 <= ordinal <= MAX_RETRIES
+            or plan.get("recheck") != int(os.environ["GITHUB_RUN_ID"])
+            or plan.get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]) or time.time() < plan["due"]):
+        raise ValueError("Invalid or early Windows release retry reservation")
+    commits = trusted_main_commits()
+    if reservation(source, ordinal, commits) != plan:
+        raise ValueError("The Windows release retry was not durably reserved")
+    records = publication_history()
+    ready = ready_source(commits, records)
+    if ready is None or ready[0] != source:
+        raise ValueError("The reserved Windows release retry is no longer the queue head")
+    history = matching_dispatches(source, ready[1]["created_at"])
+    if not history or max(row["id"] for row in history) != plan["previous_run"]:
+        raise ValueError("A newer Windows release recovery already owns the slot")
+    retry_tag_preflight(source, commits, records, reopen=True)
+    dispatch(EVENT, **plan["source"], retry=ordinal)
+    report(f"Requested Windows release retry {ordinal}/{MAX_RETRIES} for {source.title}.")
+
+
+def require_retry_schedule():
+    if (os.environ.get("GITHUB_REF") != MAIN or os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
+            or os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{RECHECK_WORKFLOW}@{MAIN}"
+            or json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()).get("schedule") != SCHEDULE):
+        raise ValueError("Untrusted Windows release retry schedule")
 
 
 def trusted_main_commits():
@@ -522,9 +805,14 @@ def accepted_receipt(name):
 
 
 def reconcile():
-    publication_signal = os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch"
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    publication_signal = event == "repository_dispatch"
     if publication_signal:
         payload = bot_dispatch(RECHECK_EVENT, RECHECK_WORKFLOW)
+    elif event == "schedule":
+        # A scheduled invocation has no ordinary push or publication to authorize; use it
+        # only to revisit a proven due rate-limit record for the first-parent queue head.
+        require_retry_schedule()
     elif not push_completion():
         return
 
@@ -540,13 +828,31 @@ def reconcile():
     if published_commit and not published_anchor(published_commit, commits, records):
         report(f"Recheck held: public release for {published_commit} is unverified.")
         return
-    if not (ready := ready_source(commits, records)):
+    if not (ready := ready_source(commits, records, prove=False)):
         return
     source, run = ready
     previous = matching_dispatches(source, run["created_at"])
+    if plan := rate_plan(source, previous, commits=commits):
+        if time.time() < plan["due"]:
+            report(f"Windows release retry {plan['ordinal']} for {source.commit} is held until UTC epoch {plan['due']}.")
+            return
+        if not deferred_source(source, run):
+            raise ValueError("The rate-limited candidate no longer has passing original evidence")
+        retry_tag_preflight(source, commits, records, reopen=True)
+        plan.update(recheck=int(os.environ["GITHUB_RUN_ID"]), attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+        emit_record("retry_reservation", RETRY_PLAN, reservation_name(source, plan["ordinal"]), plan)
+        return
+    if event == "schedule":
+        return
     if prior_dispatch_consumes(source, previous):
         report(f"Recovery already requested for {source.commit}, {describe_run(run)}.")
         return
+    if not previous and any(reservation(source, n, commits) for n in range(1, MAX_RETRIES + 1)):
+        raise ValueError("A Windows release retry remains reserved despite missing recovery history")
+    if not deferred_source(source, run):
+        report(f"Recovery held at {source.commit}: no verified unbuilt release with passing checks.")
+        return
+    retry_tag_preflight(source, commits, records)
     prior_ids = {row["id"] for row in previous}
     # A proven re-deferral opens a new generation; an unlisted run does not.
     name = f"resume-accepted-{source.commit}-{source.run_id}-{source.attempt}-{max(prior_ids, default=0)}"
@@ -576,9 +882,13 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--identify"]:
             source = require_resume_source()
-            if source.commit not in trusted_main_commits():
+            commits = trusted_main_commits()
+            if source.commit not in commits:
                 raise ValueError("Recovery candidate is outside current upstream main's first-parent history")
-            if duplicate_recovery(source, int(os.environ["GITHUB_RUN_ID"])):
+            retry = bot_dispatch(EVENT, WORKFLOW).get("retry", 0)
+            if type(retry) is not int or not 0 <= retry <= MAX_RETRIES:
+                raise ValueError("Invalid Windows release retry ordinal")
+            if duplicate_recovery(source, int(os.environ["GITHUB_RUN_ID"]), retry, commits=commits):
                 report(f"Recovery already owns {source.commit} from original run {source.run_id}.")
                 raise SystemExit(0)
             number = merged_pull_request(source.commit)
@@ -588,9 +898,15 @@ if __name__ == "__main__":
                 print(f"pull-request={number}\ncommit={source.commit}", file=output)
         elif sys.argv[1:] == ["--signal-published"]:
             signal_publication()
+        elif sys.argv[1:] == ["--dispatch-rate-retry"]:
+            dispatch_reserved_retry()
         elif not sys.argv[1:]:
             reconcile()
         else:
             raise ValueError("Unexpected recovery operation")
+    except EvidenceThrottled as error:
+        if sys.argv[1:] == ["--identify"]:
+            record_recovery_throttle(error)
+        raise SystemExit(f"Windows release recovery stopped: {error}") from None
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Windows release recovery stopped: {error}") from None
