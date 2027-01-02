@@ -418,14 +418,14 @@ def consumes_dispatch(run, source=None):
                 and passed_step(jobs["release-version"], DEFERRED_STEP))
 
 
-def duplicate_recovery(source, run_id, retry=0):
+def duplicate_recovery(source, run_id, retry=0, *, commits=()):
     origin = read_source(source)
     if not matches_source(origin, source):
         raise ValueError("The original main run changed before recovery")
     previous = [row for row in matching_dispatches(source, origin["created_at"]) if row["id"] < run_id]
     if retry:
-        plan = rate_plan(source, origin, previous, permitted=retry)
-        approved = reservation(source, retry)
+        plan = rate_plan(source, origin, previous, commits=commits, permitted=retry)
+        approved = reservation(source, retry, commits)
         if (plan is None or approved is None or plan["ordinal"] != retry
                 or any(approved.get(key) != value for key, value in plan.items())
                 or time.time() < plan["due"]):
@@ -533,11 +533,17 @@ def recovery_rate(source, latest):
     return receipt
 
 
-def reservation(source, ordinal):
+def retry_ancestry(source, checkout, commits):
+    return checkout in commits and source.commit in commits[commits.index(checkout):]
+
+
+def reservation(source, ordinal, commits):
     artifact = retry_artifact(reservation_name(source, ordinal))
     if artifact is None:
         return None
     _, owner, _ = artifact
+    if not retry_ancestry(source, owner["head_sha"], commits):
+        raise ValueError("Windows release reservation is outside trusted main history")
     run = action_read(f"{ACTIONS}/runs/{owner['id']}")
     ingress = run.get("event")
     if (ingress not in ("workflow_run", "schedule", "repository_dispatch")
@@ -557,12 +563,14 @@ def reservation(source, ordinal):
     return plan
 
 
-def rate_plan(source, origin, history, *, permitted=None):
+def rate_plan(source, origin, history, *, commits, permitted=None):
     if not history:
         return None
     latest = max(history, key=lambda run: run["id"])
     if not (rate := recovery_rate(source, latest)):
         return None
+    if not retry_ancestry(source, latest.get("head_sha"), commits):
+        raise ValueError("Windows release throttle receipt is outside trusted main history")
     if (latest["id"] == ALPHA11_FIRST_RETRY and source == PUBLISH_READ_FAILURE_SOURCE
             and not any(verified_publish_read_failure(row) for row in history if row["id"] == PUBLISH_READ_FAILURE_RUN)):
         raise ValueError("Missing verified original Alpha.11 publisher and native ZIP evidence")
@@ -571,7 +579,7 @@ def rate_plan(source, origin, history, *, permitted=None):
     started = rate["started"]
     for ordinal in range(1, MAX_RETRIES + 1):
         expected = ordinal <= started and not (source == PUBLISH_READ_FAILURE_SOURCE and ordinal == 1)
-        previous = reservation(source, ordinal)
+        previous = reservation(source, ordinal, commits)
         if expected and (previous is None or previous.get("previous_run", latest["id"]) >= latest["id"]):
             raise ValueError("A prior Windows release retry reservation is missing or inconsistent")
         if not expected and previous is not None and ordinal != permitted:
@@ -603,9 +611,9 @@ def dispatch_reserved_retry():
             or plan.get("recheck") != int(os.environ["GITHUB_RUN_ID"])
             or plan.get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]) or time.time() < plan["due"]):
         raise ValueError("Invalid or early Windows release retry reservation")
-    if reservation(source, ordinal) != plan:
-        raise ValueError("The Windows release retry was not durably reserved")
     commits = trusted_main_commits()
+    if reservation(source, ordinal, commits) != plan:
+        raise ValueError("The Windows release retry was not durably reserved")
     records = publication_history()
     ready = ready_source(commits, records)
     if ready is None or ready[0] != source:
@@ -776,7 +784,7 @@ def reconcile():
         return
     source, run = ready
     previous = matching_dispatches(source, run["created_at"])
-    if plan := rate_plan(source, run, previous):
+    if plan := rate_plan(source, run, previous, commits=commits):
         if time.time() < plan["due"]:
             report(f"Windows release retry {plan['ordinal']} for {source.commit} is held until UTC epoch {plan['due']}.")
             return
@@ -824,12 +832,13 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--identify"]:
             source = require_resume_source()
-            if source.commit not in trusted_main_commits():
+            commits = trusted_main_commits()
+            if source.commit not in commits:
                 raise ValueError("Recovery candidate is outside current upstream main's first-parent history")
             retry = bot_dispatch(EVENT, WORKFLOW).get("retry", 0)
             if type(retry) is not int or not 0 <= retry <= MAX_RETRIES:
                 raise ValueError("Invalid Windows release retry ordinal")
-            if duplicate_recovery(source, int(os.environ["GITHUB_RUN_ID"]), retry):
+            if duplicate_recovery(source, int(os.environ["GITHUB_RUN_ID"]), retry, commits=commits):
                 report(f"Recovery already owns {source.commit} from original run {source.run_id}.")
                 raise SystemExit(0)
             number = merged_pull_request(source.commit)

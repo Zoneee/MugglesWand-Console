@@ -64,7 +64,7 @@ class RateRetryTests(unittest.TestCase):
                     self.assertEqual(plan["ordinal"], 1)
                     self.assertEqual(plan["due"], base_time + 1080)
                     self.assertIn(retry.reservation_name(self.source, 1), outputs.read_text())
-                    reservation.side_effect = lambda _source, ordinal: plan if ordinal == 1 else None
+                    reservation.side_effect = lambda _source, ordinal, _commits: plan if ordinal == 1 else None
                     recovery.dispatch_reserved_retry()
                     recovery.reconcile()  # New process sees the immutable reservation.
                 dispatch.assert_called_once_with(recovery.EVENT, commit=NEXT, run_id=22, attempt=1, retry=1)
@@ -78,15 +78,17 @@ class RateRetryTests(unittest.TestCase):
                            return_value=datetime.fromisoformat(origin["created_at"]).timestamp() + 300)):
             for started in range(4):
                 record.return_value = dict(started=started, due=10000 if started < 3 else None)
-                reservation.side_effect = lambda _source, ordinal: {
+                reservation.side_effect = lambda _source, ordinal, _commits: {
                     "previous_run": 45
                 } if ordinal <= started else None
-                plan = recovery.rate_plan(self.source, origin, later)
+                plan = recovery.rate_plan(self.source, origin, later, commits=[LAST, NEXT])
                 self.assertEqual(plan["ordinal"] if plan else None, started + 1 if started < 3 else None)
             reservation.side_effect = None
             reservation.return_value = None
             with self.assertRaisesRegex(ValueError, "reservation is missing"):
-                recovery.rate_plan(self.source, origin, later)
+                recovery.rate_plan(self.source, origin, later, commits=[LAST, NEXT])
+            with self.assertRaisesRegex(ValueError, "outside trusted main"):
+                recovery.rate_plan(self.source, origin, later, commits=[NEXT, LAST])
 
     def test_rate_record_retains_real_job_identity_and_daily_budget(self):
         with TemporaryDirectory() as temp:
