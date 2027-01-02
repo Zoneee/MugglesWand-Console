@@ -1,0 +1,58 @@
+name: Prepare and run one inline release evidence retry
+description: Persist the current rate receipt and claim exactly one due retry in the existing recovery job.
+inputs:
+  rate-receipt:
+    description: Name of the confirmed rate-limit receipt produced by the prior proof step.
+    required: true
+outputs:
+  rate_receipt:
+    description: Receipt from a further confirmed limit.
+    value: ${{ steps.execute.outputs.rate_receipt }}
+  started:
+    description: Shared retry ordinal started here.
+    value: ${{ steps.execute.outputs.started }}
+  completed:
+    description: The original proof command completed successfully.
+    value: ${{ steps.execute.outputs.completed }}
+  pull-request:
+    description: Verified merged pull request from identification.
+    value: ${{ steps.execute.outputs.pull-request }}
+  commit:
+    description: Verified commit from identification.
+    value: ${{ steps.execute.outputs.commit }}
+  version:
+    description: Version from the normal allocation gate.
+    value: ${{ steps.execute.outputs.version }}
+  deferred:
+    description: The normal allocation gate is waiting on a predecessor.
+    value: ${{ steps.execute.outputs.deferred }}
+runs:
+  using: composite
+  steps:
+    - id: rate
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.rate-receipt }}
+        path: ${{ runner.temp }}/console-release-rate.json
+        if-no-files-found: error
+        retention-days: 30
+    - id: reserve
+      shell: bash
+      run: python3 release/release_retry.py reserve
+      env:
+        RATE_ARTIFACT_ID: ${{ steps.rate.outputs.artifact-id }}
+    - id: claim
+      if: steps.reserve.outputs.inline_claim != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.reserve.outputs.inline_claim }}
+        path: ${{ runner.temp }}/console-release-retry.json
+        if-no-files-found: error
+        retention-days: 30
+    - id: execute
+      if: steps.claim.outputs.artifact-id != ''
+      shell: bash
+      run: python3 release/release_retry.py execute
+      env:
+        RATE_ARTIFACT_ID: ${{ steps.rate.outputs.artifact-id }}
+        CLAIM_ARTIFACT_ID: ${{ steps.claim.outputs.artifact-id }}

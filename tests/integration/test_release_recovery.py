@@ -68,7 +68,7 @@ class RecoveryTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(recovery, "candidate_version_seed", return_value=ALPHA + "1"))
         self.enterContext(patch.object(publisher, "candidate_version_seed", return_value=ALPHA + "1"))
-        self.enterContext(patch.object(recovery, "retry_artifact", return_value=None))
+        self.enterContext(patch.object(recovery, "recovery_rate", return_value=None))
 
     def test_actions_reads_authenticate_and_only_confirmed_rate_limits_defer(self):
         url = recovery.ACTIONS + "/runs/53153667942"

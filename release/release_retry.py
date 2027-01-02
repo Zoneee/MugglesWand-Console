@@ -6,6 +6,8 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -16,15 +18,20 @@ from publish_windows import NoRedirect, ReleaseRequestError
 from merged_main import REPOSITORY
 
 MAX_RETRIES = 3
-# The release queue stops if records can have expired, even if an API list no
-# longer includes them. Existing releases and their original checks stay intact.
-MAX_SOURCE_AGE = 7 * 86400
 RATE_RECORD = "console-release-rate.json"
 RETRY_PLAN = "console-release-retry.json"
 SCHEDULE = "3-58/5 * * * *"
 PHASES = {"merged-main", "release-version", "publish"}
 UPLOAD_RATE = "Record the rate-limited recovery"
 UPLOAD_PLAN = "Reserve the next Windows release retry"
+INLINE_STEP = "Retry rate-limited release evidence"
+INLINE_STOP = "Stop unverified release evidence"
+# A runner must still be able to upload the claim, re-read the original
+# evidence and leave its outputs. Start the clock before checkout.
+JOB_SECONDS = {"merged-main": 180, "release-version": 300, "publish": 21600}
+FINISH_RESERVE = 65
+CLAIM_RESERVE = 20
+OUTPUT_RESERVE = 15
 
 
 class EvidenceThrottled(ReleaseRequestError):
@@ -42,8 +49,9 @@ def retry_time(observed, reset, started):
     return max(observed + 60 * (2 ** started), reset)
 
 
-def rate_name(run_id, attempt):
-    return f"console-release-rate-{run_id}-{attempt}"
+def rate_name(run_id, attempt, started=None):
+    base = f"console-release-rate-{run_id}-{attempt}"
+    return base if started is None else f"{base}-{started}"
 
 
 def reservation_name(source, ordinal):
@@ -61,13 +69,108 @@ def record_throttle(source, started, error):
     run_id = int(os.environ["GITHUB_RUN_ID"])
     attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     phase = os.environ["GITHUB_JOB"]
-    if phase not in PHASES or not 0 <= started <= MAX_RETRIES:
+    if phase not in PHASES or type(started) is not int or not 0 <= started <= MAX_RETRIES:
         raise ValueError("Unexpected Windows release throttle producer")
     due = retry_time(error.observed, error.reset, started) if started < MAX_RETRIES else None
-    emit_record("rate_receipt", RATE_RECORD, rate_name(run_id, attempt),
+    emit_record("rate_receipt", RATE_RECORD, rate_name(run_id, attempt, started),
                 dict(source=asdict(source), run_id=run_id, attempt=attempt, phase=phase, started=started,
                      observed=error.observed, reset=error.reset, due=due, status=error.status))
     return due
+
+
+def preserved_record(source):
+    record = json.loads((Path(os.environ["RUNNER_TEMP"]) / RATE_RECORD).read_bytes())
+    if (record.get("source") != source or record.get("run_id") != int(os.environ["GITHUB_RUN_ID"])
+            or record.get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"])
+            or record.get("phase") != os.environ["GITHUB_JOB"]):
+        raise ValueError("Inline retry does not match this recovery job")
+    return record
+
+
+def remaining_budget():
+    phase = os.environ["GITHUB_JOB"]
+    try:
+        started = float(os.environ["CONSOLE_RELEASE_JOB_STARTED"])
+    except (KeyError, ValueError):
+        return 0
+    elapsed = time.monotonic() - started
+    return JOB_SECONDS[phase] - elapsed if math.isfinite(elapsed) and elapsed >= 0 else 0
+
+
+def wait_to_reserve(record):
+    due = record["due"]
+    if due is None:
+        return False
+    delay = max(0, due - time.time())
+    remaining = remaining_budget()
+    reserve = FINISH_RESERVE + CLAIM_RESERVE
+    if delay + reserve > remaining:
+        print(f"Retained release rate receipt for trusted recheck at UTC epoch {due}: "
+              f"{math.ceil(delay)}s wait plus {reserve}s reserved exceeds the "
+              f"{max(0, math.floor(remaining))}s job budget.", flush=True)
+        return False
+    print(f"Waiting {math.ceil(delay)}s in the original job for release retry {record['started'] + 1}.", flush=True)
+    while (delay := due - time.time()) > 0:
+        if delay + reserve > remaining_budget():
+            return False
+        time.sleep(delay)
+    return remaining_budget() >= reserve
+
+
+def inline_command(phase):
+    if phase == "merged-main":
+        return [sys.executable, "release/resume_windows.py", "--identify"]
+    command = [sys.executable, "release/publish_windows.py", "--commit", os.environ["CANDIDATE_SHA"]]
+    if phase == "release-version":
+        return [*command, "--resolve-version"]
+    if phase == "publish":
+        return [*command, "--candidate", "candidate", "--source", "accepted-source",
+                "--version", os.environ["CONSOLE_VERSION"], "--publish"]
+    raise ValueError("Unexpected inline release retry phase")
+
+
+def inline_retry(mode):
+    # Import lazily: resume_windows also owns the trusted dispatcher and source type.
+    from resume_windows import EVENT, WORKFLOW, Source, bot_dispatch
+
+    payload = bot_dispatch(EVENT, WORKFLOW)
+    source = Source(payload["commit"], payload["run_id"], payload["attempt"])
+    record = preserved_record(asdict(source))
+    if record["attempt"] != 1:
+        raise ValueError("Inline release retries require the original recovery workflow attempt")
+    artifact_id = os.environ.get("RATE_ARTIFACT_ID", "")
+    if not artifact_id.isdecimal() or int(artifact_id) < 1:
+        raise ValueError("The rate-limit receipt was not durably uploaded")
+    if record.get("due") is None:
+        return
+    ordinal = record["started"] + 1
+    plan = dict(source=asdict(source), ordinal=ordinal, due=record["due"], previous_run=record["run_id"],
+                recheck=record["run_id"], attempt=record["attempt"], inline=record["phase"])
+    if mode == "reserve":
+        if wait_to_reserve(record):
+            emit_record("inline_claim", RETRY_PLAN, reservation_name(source, ordinal), plan)
+        return
+    claim_id = os.environ.get("CLAIM_ARTIFACT_ID", "")
+    persisted = json.loads((Path(os.environ["RUNNER_TEMP"]) / RETRY_PLAN).read_bytes())
+    if (not claim_id.isdecimal() or int(claim_id) < 1 or persisted != plan or time.time() < plan["due"]):
+        raise ValueError("The inline retry has no valid durable reservation")
+    remaining = remaining_budget()
+    if remaining < FINISH_RESERVE:
+        raise ValueError("Reserved inline retry ran out of budget before revalidation; leaving its claim intact")
+
+    path = Path(os.environ["RUNNER_TEMP"]) / RATE_RECORD
+    path.unlink()
+    result = subprocess.run(inline_command(record["phase"]),
+                            env=dict(os.environ, CONSOLE_RETRIES_STARTED=str(ordinal)),
+                            timeout=remaining - OUTPUT_RESERVE, check=False)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print(f"started={ordinal}", file=output)
+        if result.returncode == 0:
+            print("completed=true", file=output)
+            return
+    if path.exists() and preserved_record(asdict(source)).get("started") == ordinal:
+        return  # The next round can persist this new, explicitly confirmed limit.
+    raise ValueError("The reserved inline release retry failed without new rate-limit evidence")
 
 
 def read_archive(url, filename, digest):
@@ -104,3 +207,14 @@ def read_archive(url, filename, digest):
     if not isinstance(record, dict):
         raise ValueError("Invalid Actions retry record")
     return record
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] not in (["reserve"], ["execute"]):
+            raise ValueError("Expected a trusted inline retry operation")
+        inline_retry(sys.argv[1])
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Inline release proof reached its deadline; its durable reservation remains occupied") from None
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise SystemExit(f"Inline release retry stopped: {error}") from None
