@@ -69,6 +69,7 @@ class RecoveryTests(unittest.TestCase):
         self.enterContext(patch.object(recovery, "candidate_version_seed", return_value=ALPHA + "1"))
         self.enterContext(patch.object(publisher, "candidate_version_seed", return_value=ALPHA + "1"))
         self.enterContext(patch.object(recovery, "recovery_rate", return_value=None))
+        self.enterContext(patch.object(recovery, "reservation", return_value=None))
 
     def test_actions_reads_authenticate_and_only_confirmed_rate_limits_defer(self):
         url = recovery.ACTIONS + "/runs/53153667942"
@@ -133,9 +134,7 @@ class RecoveryTests(unittest.TestCase):
             with (self.subTest(updates=updates, history=historical, native=native, readback=readback),
                   patch.object(recovery, "completed_jobs", return_value=jobs | updates) as read_jobs,
                   patch.object(recovery, "action_read", side_effect=[native, readback])):
-                self.assertIs(recovery.prior_dispatch_consumes(source, [historical])
-                              if recovery.pinned_publish_read_failure(historical)
-                              else recovery.consumes_dispatch(historical, source), consumed)
+                self.assertIs(recovery.consumes_dispatch(historical, source), consumed)
                 if not consumed:
                     read_jobs.assert_called_once_with(run_id, checkout, attempt=1)
                 self.assertTrue(recovery.consumes_dispatch(newer, source))
@@ -145,7 +144,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(recovery.matches_source(run(source.commit, source.run_id, attempt=2),
                                                 recovery.Source(source.commit, source.run_id, 2)))
 
-    def test_alpha11_once_only_dispatch_and_no_release_or_tag_overlap(self):
+    def test_alpha11_history_cannot_be_lost_or_overlap_a_release_or_tag(self):
         source = recovery.PUBLISH_READ_FAILURE_SOURCE
         version = recovery.PUBLISH_READ_FAILURE_VERSION
         origin = run(source.commit, source.run_id)
@@ -154,11 +153,6 @@ class RecoveryTests(unittest.TestCase):
         anchor = record(ALPHA + "10", ANCHOR, short=True)
         refs = {f"refs/tags/v{ALPHA}10": ANCHOR}
         chain = [LAST, source.commit, ANCHOR]
-
-        def dispatch_event(event, **arguments):
-            self.assertEqual(event, recovery.EVENT)
-            self.assertEqual(arguments, dict(commit=source.commit, run_id=source.run_id, attempt=1))
-            previous.insert(0, dict(previous[0], id=previous[0]["id"] + 1, status="queued", conclusion=None))
 
         with (patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run"),
               patch.object(recovery, "push_completion", return_value=True),
@@ -176,7 +170,7 @@ class RecoveryTests(unittest.TestCase):
               patch.object(recovery, "verified_publish_read_failure",
                            side_effect=recovery.pinned_publish_read_failure),
               patch.object(recovery, "accepted_receipt", return_value=False),
-              patch.object(recovery, "dispatch", side_effect=dispatch_event) as dispatched):
+              patch.object(recovery, "dispatch") as dispatched):
             with self.assertRaisesRegex(ValueError, "already has a Release"):
                 recovery.ready_source(chain, [anchor, record(version, source.commit, draft=True, short=True)])
             refs["refs/tags/alternate"] = source.commit
@@ -190,10 +184,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(recovery.ready_source(chain, [anchor])[0], source)
             del refs[f"refs/tags/v{version}"]
             git.return_value = ""
+            with self.assertRaisesRegex(ValueError, "history; retry budget is preserved"):
+                recovery.reconcile()
+            previous.append(dict(previous[0], id=recovery.ALPHA11_FIRST_RETRY))
             recovery.reconcile()
-            self.assertFalse(recovery.duplicate_recovery(source, previous[0]["id"]))
-            recovery.reconcile()
-            dispatched.assert_called_once()
+            dispatched.assert_not_called()
 
     def test_only_the_recorded_unbuilt_evidence_failure_releases_one_dispatch_slot(self):
         source = recovery.EVIDENCE_FAILURE_SOURCE

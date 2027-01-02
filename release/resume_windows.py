@@ -439,8 +439,13 @@ def duplicate_recovery(source, run_id, retry=0, *, commits=()):
 
 
 def prior_dispatch_consumes(source, previous):
-    if source == PUBLISH_READ_FAILURE_SOURCE and not any(pinned_publish_read_failure(row) for row in previous):
-        raise ValueError("Missing the pinned Alpha.11 failed recovery")
+    if source == PUBLISH_READ_FAILURE_SOURCE:
+        if (not any(pinned_publish_read_failure(row) for row in previous)
+                or not any(row.get("id") == ALPHA11_FIRST_RETRY for row in previous)):
+            raise ValueError("Missing the pinned Alpha.11 recovery history; retry budget is preserved")
+        # Both dispatches are known to have already happened. Only a verified
+        # rate receipt/reservation in the common path may move this source.
+        return True
     return any(consumes_dispatch(row, source) for row in previous)
 
 
@@ -842,6 +847,8 @@ def reconcile():
     if prior_dispatch_consumes(source, previous):
         report(f"Recovery already requested for {source.commit}, {describe_run(run)}.")
         return
+    if not previous and any(reservation(source, n, commits) for n in range(1, MAX_RETRIES + 1)):
+        raise ValueError("A Windows release retry remains reserved despite missing recovery history")
     if not deferred_source(source, run):
         report(f"Recovery held at {source.commit}: no verified unbuilt release with passing checks.")
         return
